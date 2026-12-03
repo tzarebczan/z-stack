@@ -46,7 +46,7 @@ type Wallet = HardwareWalletHandle & {
   unverifiedTransparentHeights?: () => string;
   verifyTransparentCompactBucket?: (blob: Uint8Array, trustedEndHashHex?: string) => number;
   privateTransparent?: (operation: PrivateTransparentOperation, bytes: Uint8Array) => Uint8Array;
-  privateTransparentSnapshot?: (checkpointId: string) => unknown;
+  privateTransparentSnapshot?: (checkpointId: string, binary?: boolean) => unknown;
   privateEnhance?: (operation: PrivateEnhanceOperation, bytes: Uint8Array, time: number) => Uint8Array;
   memoEnhancementTxids?: (limit: number) => string;
   rewindTo?: (height: number) => number;
@@ -71,6 +71,7 @@ type Wallet = HardwareWalletHandle & {
   proveShield?: (mnemonic: string, thresholdZat: number) => string;
   snapshotJson: (server: string) => string;
   toSnapshot: () => Uint8Array;
+  toBinarySnapshot?: () => Uint8Array;
   history: (limit: number) => string;
   historyQuery?: (limit: number, status: string, txid: string) => string;
   abandonExpired?: (txid: string) => boolean;
@@ -130,6 +131,7 @@ type Req = {
   appVersion?: string;
   txid?: string;
   trustedEndHashHex?: string;
+  binarySnapshot?: boolean;
 };
 
 let wasm: InitMod | null = null;
@@ -353,7 +355,8 @@ async function handle(msg: Req): Promise<void> {
       case "privateTransparentSnapshot": {
         const w = needWallet();
         if (!w.privateTransparentSnapshot || !msg.checkpointId) throw new Error("WASM needs a transactional transparent PIR upgrade");
-        const candidate: unknown = w.privateTransparentSnapshot(msg.checkpointId);
+        if (msg.binarySnapshot && !w.toBinarySnapshot) throw new Error("WASM needs binary snapshot support");
+        const candidate: unknown = w.privateTransparentSnapshot(msg.checkpointId, msg.binarySnapshot);
         if (!Array.isArray(candidate) || candidate.length !== 2 || !(candidate[0] instanceof Uint8Array) || typeof candidate[1] !== "string")
           throw new Error("transparent_pir_engine_invalid");
         const snapshot = candidate[0].slice().buffer;
@@ -532,7 +535,8 @@ async function handle(msg: Req): Promise<void> {
       case "persistenceSnapshot": {
         const w = needWallet();
         // Capture both synchronously; a queued apply cannot race the preview.
-        const snapshot = w.toSnapshot();
+        if (msg.binarySnapshot && !w.toBinarySnapshot) throw new Error("WASM needs binary snapshot support");
+        const snapshot = msg.binarySnapshot ? w.toBinarySnapshot!() : w.toSnapshot();
         const json = w.snapshotJson("");
         post({ id: msg.id, snapshot: snapshot.buffer, json }, [snapshot.buffer]);
         return;

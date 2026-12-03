@@ -192,6 +192,7 @@ export function bindPersistOnHide(): void {
 export type WasmWalletHandle = {
   free?: () => void;
   toSnapshot: () => Uint8Array;
+  toBinarySnapshot?: () => Uint8Array;
   applyCompactBlocks: (blob: Uint8Array) => string;
   applyCompactBlocksSummary?: (blob: Uint8Array) => string;
   applyTreeState?: (json: string) => void;
@@ -420,6 +421,7 @@ export function rescanBirthdayHeight(
 export type WasmClientOpts = {
   /** Public Wallet always requires checkpoints. Raw storage-free lab clients are ephemeral. */
   requirePersistence?: true;
+  binarySnapshots?: boolean;
   /** Public browser façade requires explicit replacement; raw engine tools manage their own slot. */
   requireExplicitReplacement?: boolean;
   network: Network;

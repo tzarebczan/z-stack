@@ -44,6 +44,8 @@ export type WalletCreateOptions = {
 export type WalletOptions = {
   /** Local storage only. Remote encrypted backups are a separate optional service. */
   storage?: WalletStorage;
+  /** Opt in to binary scan checkpoints. Read support for older JSON checkpoints is retained. */
+  binarySnapshots?: boolean;
   /**
    * Optional 32-byte key (or AES-GCM-256 `CryptoKey`) that encrypts everything
    * this wallet writes to `storage`. Without it the store is unencrypted, as
@@ -307,6 +309,7 @@ export async function createWallet(opts: WalletOptions): Promise<Wallet> {
         network: opts.network,
         transport,
         requirePersistence: true,
+        binarySnapshots: opts.binarySnapshots === true,
         ...(lightUrl ? { lightUrl } : {}),
         allowDeepSync: opts.deepSync ?? transport.kind === "lwd-pipe",
         verifyChainTip: opts.verifyChainTip,

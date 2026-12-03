@@ -12,7 +12,11 @@ impl WasmWallet {
     /// Exact checkpoint persistence candidate. Live canonical state is unchanged
     /// until the host confirms the durable key with the owned `ack` operation.
     #[wasm_bindgen(js_name = privateTransparentSnapshot)]
-    pub fn private_transparent_snapshot(&mut self, id: &str) -> Result<js_sys::Array, JsValue> {
+    pub fn private_transparent_snapshot(
+        &mut self,
+        id: &str,
+        binary: Option<bool>,
+    ) -> Result<js_sys::Array, JsValue> {
         let state = self
             .private_transparent
             .as_ref()
@@ -23,13 +27,11 @@ impl WasmWallet {
             .filter(|checkpoint| checkpoint.checkpoint_id == id)
             .ok_or_else(|| js_err("transparent_pir_checkpoint_mismatch"))?;
         let json = serde_json::to_string(checkpoint).map_err(js_err)?;
-        let (bytes, preview) = match state.pass.accepted_rewind().map_err(js_err)? {
-            Some(witness) => self
-                .inner
-                .transparent_pir_checkpoint_snapshot_with_rewind(&json, witness),
-            None => self.inner.transparent_pir_checkpoint_snapshot(&json),
-        }
-        .map_err(js_err)?;
+        let rewind = state.pass.accepted_rewind().map_err(js_err)?;
+        let (bytes, preview) = self
+            .inner
+            .transparent_pir_persistence_candidate(&json, rewind, binary.unwrap_or(false))
+            .map_err(js_err)?;
         let result = js_sys::Array::new();
         result.push(&js_sys::Uint8Array::from(bytes.as_slice()));
         result.push(&JsValue::from_str(&preview));

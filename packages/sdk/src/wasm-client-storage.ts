@@ -140,7 +140,7 @@ export function createStorageController(ctx: Pick<WasmClientContext, "savedRevis
             // Called while the phase is held; retiring also rejects its old waiters.
             retireOwned();
             return "retire";
-          });
+          }, ctx.opts.binarySnapshots);
         } catch (error) {
           if (typeof error === "object" && error !== null && authorityFailures.has(error)) throw authorityFailures.get(error);
           throw error;
@@ -162,7 +162,7 @@ export function createStorageController(ctx: Pick<WasmClientContext, "savedRevis
           if (source.persistenceRevision?.() === revision) return;
         }
         const captureRevision = source.persistenceRevision?.();
-        const { bytes, previewJson } = await source.persistenceSnapshot();
+        const { bytes, previewJson } = await source.persistenceSnapshot(ctx.opts.binarySnapshots);
         const stable = captureRevision !== undefined && captureRevision === source.persistenceRevision?.();
         // Recheck after worker serialization AND after opening IndexedDB. Wipe,
         // forget and replacement invalidate even pagehide/explicit saves.

@@ -21,6 +21,53 @@ import {
 
 const gen = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "generated", "z_wasm_bg.wasm");
 
+test("opt-in binary checkpoints migrate and reopen the same wallet through IndexedDB", async () => {
+  const { memoryIndexedDb } = await import("./idb-fixture.ts");
+  const { createWasmClient, peekSnapshotBytes } = await import("../src/wasm-client.ts");
+  const { readSavedSnapshot } = await import("../src/snapshot-storage.ts");
+  await initialize({ wasmModule: readFileSync(gen), prewarmProvingKey: false, prewarmProveWorker: false });
+  const db = memoryIndexedDb();
+  const oldDb = Object.getOwnPropertyDescriptor(globalThis, "indexedDB");
+  const oldRange = Object.getOwnPropertyDescriptor(globalThis, "IDBKeyRange");
+  Object.defineProperty(globalThis, "indexedDB", { value: db.indexedDB, configurable: true });
+  Object.defineProperty(globalThis, "IDBKeyRange", { value: db.IDBKeyRange, configurable: true });
+  const newClient = (binarySnapshots: boolean) => createWasmClient({ binarySnapshots, network: "regtest", transport: {
+    kind: "fixture", label: "offline", tip: async () => 1, blocks: async () => new Uint8Array(),
+  } });
+  const unframe = (bytes: Uint8Array) => new TextDecoder().decode(bytes.subarray(0, 8));
+  let client = newClient(false);
+  try {
+    const restored = await client.restore(REGTEST_FAUCET_MNEMONIC, "regtest", 1);
+    const legacy = await readSavedSnapshot();
+    assert.ok(legacy && unframe(legacy).startsWith("{"));
+    await client.dispose();
+
+    client = newClient(true);
+    const loaded = await client.loadSavedWallet();
+    assert.equal(loaded?.unifiedAddress, restored.unifiedAddress);
+    const rotated = await client.nextAddress();
+    const saved = await readSavedSnapshot();
+    assert.ok(saved);
+    assert.equal(unframe(saved), "ZSTKCBR1");
+    assert.equal(peekSnapshotBytes(saved)?.unifiedAddress, rotated.unifiedAddress);
+    assert.equal(peekSnapshotBytes(saved)?.spendReady, false);
+    assert.equal(peekSnapshotBytes(saved.subarray(0, 12)), null);
+    await client.dispose();
+
+    client = newClient(false);
+    assert.equal((await client.loadSavedWallet())?.unifiedAddress, rotated.unifiedAddress);
+    await client.nextAddress();
+    const json = await readSavedSnapshot();
+    assert.ok(json && unframe(json).startsWith("{"));
+  } finally {
+    await client.dispose();
+    if (oldDb) Object.defineProperty(globalThis, "indexedDB", oldDb);
+    else Reflect.deleteProperty(globalThis, "indexedDB");
+    if (oldRange) Object.defineProperty(globalThis, "IDBKeyRange", oldRange);
+    else Reflect.deleteProperty(globalThis, "IDBKeyRange");
+  }
+});
+
 test("real Rust branch schedule matches Mainnet NU7 and refuses stale-node spending", async () => {
   await initialize({ wasmModule: readFileSync(gen), prewarmProvingKey: false, prewarmProveWorker: false });
   const { requireBindings } = await import("../src/wasm-client-runtime.ts");
