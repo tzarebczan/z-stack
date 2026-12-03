@@ -79,7 +79,7 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
   estimateTexFee?: (to: string, amountZec: string) => Promise<string>;
   supportsTransparentSend?: () => Promise<boolean>;
   maxSend: (to?: string) => Promise<string>;
-  snapshotJson: (server: string) => Promise<string>;
+  snapshotJson: (server: string, summaryOnly?: boolean) => Promise<string>;
   toSnapshot: () => Promise<Uint8Array>;
   persistenceSnapshot: (binary?: boolean) => Promise<{ bytes: Uint8Array; previewJson: string }>;
   /** Conservative session revision; undefined while a mutation is in flight. */
@@ -154,6 +154,7 @@ type WalletHandle = HardwareWalletHandle & {
   proveTexSend?: (mnemonic: string, to: string, amountZec: string, maxFeeZat?: string) => string;
   maxSend?: (to?: string) => string;
   snapshotJson: (server: string) => string;
+  summaryJson?: (server: string) => string;
   toSnapshot: () => Uint8Array;
   toBinarySnapshot?: () => Uint8Array;
   history: (limit: number) => string;
@@ -394,14 +395,17 @@ export function localScanSession(
       if (typeof cur.maxSend !== "function") throw new Error("this wasm build cannot estimate max send");
       return cur.maxSend(to);
     },
-    snapshotJson: async (server) => w().snapshotJson(server),
+    snapshotJson: async (server, summaryOnly) => {
+      const cur = w();
+      return (summaryOnly ? cur.summaryJson?.(server) : undefined) ?? cur.snapshotJson(server);
+    },
     toSnapshot: async () => w().toSnapshot(),
     persistenceSnapshot: async (binary) => {
       const cur = w();
       // No await between serialization and preview: both describe one wallet state.
       if (binary && !cur.toBinarySnapshot) throw new Error("WASM needs binary snapshot support");
       const bytes = binary ? cur.toBinarySnapshot!() : cur.toSnapshot();
-      return { bytes, previewJson: cur.snapshotJson("") };
+      return { bytes, previewJson: cur.summaryJson?.("") ?? cur.snapshotJson("") };
     },
     history: async (limit) => w().history(limit),
     historyQuery: async (limit, status, txid) => {
@@ -986,8 +990,8 @@ export function workerScanSession(): ScanSession | null {
       const data = await sessionRpc("maxSend", { to });
       return String(data.json ?? "{}");
     },
-    snapshotJson: async (server) => {
-      const data = await sessionRpc("snapshotJson", { server });
+    snapshotJson: async (server, summaryOnly) => {
+      const data = await sessionRpc("snapshotJson", { server, summaryOnly });
       return String(data.json ?? "{}");
     },
     toSnapshot: async () => {

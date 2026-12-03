@@ -21,6 +21,7 @@ import {
   saveWalletSnapshot as idbPut,
   readSavedSnapshotKey,
   readSavedSnapshotRecord,
+  type SavedSnapshotRecord,
   prepareSnapshotReplacement,
 } from "./snapshot-storage";
 import { captureWalletOperation, type WalletOperation } from "./wallet-lifecycle";
@@ -251,20 +252,20 @@ export function createStorageController(ctx: Pick<WasmClientContext, "savedRevis
     return raw === "mainnet" || raw === "testnet" || raw === "regtest" ? raw : ctx.network;
   }
 
-  async function loadIfNeeded(): Promise<boolean> {
+  async function loadIfNeeded(saved?: SavedSnapshotRecord): Promise<boolean> {
     if (ctx.currentSession()) {
       adoptSessionSeed();
       return true;
     }
     if (ctx.loadLock) return ctx.loadLock;
-    const pending = loadIfNeededInner();
+    const pending = loadIfNeededInner(saved);
     ctx.loadLock = pending;
     const release = () => { if (ctx.loadLock === pending) ctx.loadLock = null; };
     void pending.then(release, release);
     return pending;
   }
 
-  async function loadIfNeededInner(): Promise<boolean> {
+  async function loadIfNeededInner(saved?: SavedSnapshotRecord): Promise<boolean> {
     if (ctx.session) {
       adoptSessionSeed();
       return true;
@@ -277,7 +278,11 @@ export function createStorageController(ctx: Pick<WasmClientContext, "savedRevis
     const epoch = ctx.walletEpoch;
     const generation = runtime.runtimeState.persistGen;
     const invalidated = () => operation.signal.aborted || epoch !== ctx.walletEpoch || generation !== runtime.runtimeState.persistGen;
-    const record = await runtime.withTimeout(readSavedSnapshotRecord(operation.signal), runtime.IDB_READ_MS, "IndexedDB wallet read timed out")
+    // Reuse a materialized save after checking that the same durable manifest is current.
+    const read = saved?.key
+      ? assertSavedSnapshotCurrent(saved.generation, saved.key, operation.signal).then(() => saved)
+      : readSavedSnapshotRecord(operation.signal);
+    const record = await runtime.withTimeout(read, runtime.IDB_READ_MS, "IndexedDB wallet read timed out")
       .catch((error) => { if (operation.signal.aborted) return null; throw error; });
     const bytes = record?.bytes;
     if (ctx.session || invalidated()) {
@@ -285,7 +290,18 @@ export function createStorageController(ctx: Pick<WasmClientContext, "savedRevis
       return !!ctx.session;
     }
     if (!bytes) return false;
-    const peeked = runtime.peekSnapshotBytes(bytes);
+    const savedPreview = record?.preview;
+    const peeked = savedPreview?.scannedHeight == null ? runtime.peekSnapshotBytes(bytes) : savedPreview;
+    const verifyHeight = (got: number) => {
+      let expected = peeked?.scannedHeight ?? 0;
+      // If the manifest and engine disagree, check the payload as for a legacy save.
+      if (got + 32 < expected && peeked === savedPreview) {
+        expected = runtime.peekSnapshotBytes(bytes)?.scannedHeight ?? 0;
+      }
+      if (got + 32 < expected) {
+        throw new Error(`snapshot height ${expected} did not survive hydrate (now ${got})`);
+      }
+    };
     ctx.report({
       stage: "connecting",
       heading: "Restoring snapshot",
@@ -342,12 +358,7 @@ export function createStorageController(ctx: Pick<WasmClientContext, "savedRevis
         applyLoaded(record, legacy);
         adoptSessionSeed();
         const got = await worker.scannedHeight();
-        const peekH = peeked?.scannedHeight ?? 0;
-        if (peekH > 0 && got + 32 < peekH) {
-          throw new Error(
-            `snapshot height ${peekH} did not survive hydrate (now ${got})`,
-          );
-        }
+        verifyHeight(got);
         await ctx.paintNoteBalance({
           stage: "connecting",
           heading: "Restoring snapshot",
@@ -377,10 +388,7 @@ export function createStorageController(ctx: Pick<WasmClientContext, "savedRevis
     applyLoaded(record, legacy);
     adoptSessionSeed();
     const got = await ctx.session!.scannedHeight();
-    const peekH = peeked?.scannedHeight ?? 0;
-    if (peekH > 0 && got + 32 < peekH) {
-      throw new Error(`snapshot height ${peekH} did not survive hydrate (now ${got})`);
-    }
+    verifyHeight(got);
     await ctx.paintNoteBalance({
       stage: "connecting",
       heading: "Restoring snapshot",

@@ -39,7 +39,7 @@ export interface WasmClientContext {
   opts: runtime.WasmClientOpts;
   onProgress: ((p: runtime.WasmProgress) => void) | undefined;
   bus: EventBus;
-  snap: () => Promise<WalletSnapshot>;
+  snap: (summaryOnly?: boolean) => Promise<WalletSnapshot>;
   syncLock: { epoch: number; promise: Promise<WalletSnapshot>; } | null;
   memoLock: { epoch: number; promise: Promise<WalletSnapshot>; } | null;
   loadIfNeeded: () => Promise<boolean>;

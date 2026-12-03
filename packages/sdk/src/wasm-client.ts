@@ -263,14 +263,15 @@ export function createWasmClient(
     return session;
   }
 
-  async function snap(): Promise<WalletSnapshot> {
+  async function snap(summaryOnly = false): Promise<WalletSnapshot> {
     if (!session) throw new Error("no wasm wallet");
     const source = session;
     const operation = sessionOperation ?? captureWalletOperation();
-    const w = JSON.parse(await source.snapshotJson(serverLabel)) as WalletSnapshot;
+    const w = JSON.parse(await source.snapshotJson(serverLabel, summaryOnly)) as WalletSnapshot;
     assertSource(operation, source);
     // Completion describes the current local queue, including transactions found
     // by a later sync. Inspecting it sends no transaction IDs to the server.
+    if (summaryOnly) delete w.transactions;
     if (memoFetch === "on-demand" && selectiveMemoStatus === "complete") {
       const pending = await source.memoEnhancementTxids(1);
       assertSource(operation, source);
@@ -510,7 +511,7 @@ export function createWasmClient(
       await operation.ready();
       const record = await readSavedSnapshotRecord(operation.signal);
       operation.assertCurrent();
-      const preview = record && runtime.peekSnapshotBytes(record.bytes);
+      const preview = record && (record.preview ?? runtime.peekSnapshotBytes(record.bytes));
       if (preview?.network && preview.network !== network)
         throw new WalletError("invalid_network", "The saved wallet uses a different network.");
       const source = currentSession();
@@ -523,19 +524,22 @@ export function createWasmClient(
         await adoptSaved(source, operation);
       }
       if (!record) return null;
-      if (!(await loadIfNeeded())) throw new WalletError("wallet_changed", "The saved wallet changed while loading.");
+      if (!(await loadIfNeeded(record))) throw new WalletError("wallet_changed", "The saved wallet changed while loading.");
       const active = sessionOperation ?? captureWalletOperation();
       active.assertCurrent();
       const value = await snap();
+      if (value.network !== network)
+        throw new WalletError("invalid_network", "The saved wallet uses a different network.");
       const key = await readSavedSnapshotKey(active.signal);
       active.assertCurrent();
       if (key !== savedKeySeen)
         throw new WalletError("wallet_changed", "The saved wallet changed while loading.");
       return value;
     }),
-    getWallet: async () => {
+    getWallet: async (options) => {
+      const summaryOnly = options?.includeHistory === false;
       try {
-        if (currentSession()) return snap();
+        if (currentSession()) return snap(summaryOnly);
         const peeked = await runtime.peekWasmWallet();
         const loading = loadIfNeeded();
         if (peeked) {
@@ -551,7 +555,7 @@ export function createWasmClient(
         ) {
           throw new Error("no wasm wallet");
         }
-        return snap();
+        return snap(summaryOnly);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         if (/no wasm wallet/i.test(msg)) throw WalletError.fromUnknown(e);
@@ -563,7 +567,7 @@ export function createWasmClient(
       if (!currentSession() && !(await loadIfNeeded())) throw WalletError.fromMessage("no wasm wallet");
       const operation = sessionOperation!;
       const source = session!;
-      const snapshot = await snap();
+      const snapshot = await snap(true);
       assertSource(operation, source);
       if (minConfirmations === undefined) return snapshot.balance;
       if (snapshot.hardware) throw new WalletError("hardware_unsupported", "Confirmation policies currently require a software wallet.");

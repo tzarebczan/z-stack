@@ -143,14 +143,23 @@ export async function readSavedSnapshot(signal?: AbortSignal): Promise<Uint8Arra
 }
 
 /** Capture the durable wallet identity in the same read as the snapshot. */
-export async function readSavedSnapshotRecord(signal?: AbortSignal): Promise<{ bytes: Uint8Array; generation: WalletGeneration; key?: string } | null> {
+type SavedSnapshotIdentity = {
+  generation: WalletGeneration;
+  key?: string;
+  preview?: WalletSnapshot;
+};
+
+export type SavedSnapshotRecord = SavedSnapshotIdentity & { bytes: Uint8Array };
+
+export async function readSavedSnapshotRecord(signal?: AbortSignal): Promise<SavedSnapshotRecord | null> {
   if (!walletStorageAvailable()) return null;
-  const saved = await readCurrentSnapshot<{ payload: SnapshotPayload | null; generation: WalletGeneration; key?: string }>((tx, value, generation) => {
+  const saved = await readCurrentSnapshot<SavedSnapshotIdentity & { payload: SnapshotPayload | null }>((tx, value, generation) => {
     const ref = snapshotRef(value);
     if (generationValue(ref?.generation) !== generation) { tx.result({ payload: null, generation }); return; }
     if (!ref) { tx.result({ payload: snapshotPayload(value), generation }); return; }
+    const identity = { generation, key: ref.key, preview: ref.preview };
     if (ref.format === INCREMENTAL_FORMAT) {
-      readIncrementalSnapshot(tx, ref as ChunkIndex, bytes => tx.result({ payload: bytes, generation, key: ref.key }));
+      readIncrementalSnapshot(tx, ref as ChunkIndex, bytes => tx.result({ payload: bytes, ...identity }));
       return;
     }
     if (ref.format === CHUNKED_FORMAT) {
@@ -165,7 +174,7 @@ export async function readSavedSnapshotRecord(signal?: AbortSignal): Promise<{ b
             throw new Error("Saved wallet snapshot is incomplete; keep the record and retry recovery");
           }
           bytes.set(chunk, offset);
-          if (--remaining === 0) tx.result({ payload: bytes, generation, key: ref.key });
+          if (--remaining === 0) tx.result({ payload: bytes, ...identity });
         });
       }
       return;
@@ -173,14 +182,14 @@ export async function readSavedSnapshotRecord(signal?: AbortSignal): Promise<{ b
     tx.request(tx.store.get(ref.key), value => {
       const stored = snapshotPayload(value);
       const length = isBlob(stored) ? stored.size : stored?.byteLength;
-      tx.result({ payload: length === ref.byteLength ? stored : null, generation, key: ref.key });
+      tx.result({ payload: length === ref.byteLength ? stored : null, ...identity });
     });
   }, signal);
   if (!saved.payload) return null;
-  const payload = saved.payload;
+  const { payload, ...identity } = saved;
   const bytes = isBlob(payload) ? new Uint8Array(await abortable(signal, () => payload.arrayBuffer())) : payload;
   if (signal?.aborted) throw signal.reason ?? aborted();
-  return { bytes, generation: saved.generation, ...(saved.key ? { key: saved.key } : {}) };
+  return { ...identity, bytes };
 }
 
 /** The latest save's key (its revision) without reading the snapshot itself. */

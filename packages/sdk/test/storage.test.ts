@@ -52,7 +52,9 @@ test("saved preview reads no snapshot bytes and hydration clones exactly one ful
   assert.equal(db.clonedBytes, 0);
   assert.deepEqual(db.reads.filter(key => key !== WALLET_GENERATION_KEY), ["default"]);
   assert.equal(db.keyReads.length, 1);
-  assert.deepEqual(await readSavedSnapshot(), bytes);
+  const record = await readSavedSnapshotRecord();
+  assert.deepEqual(record?.bytes, bytes);
+  assert.deepEqual(record?.preview, shown);
   assert.equal(db.clonedBytes, bytes.byteLength);
 });
 
@@ -266,6 +268,15 @@ test("local persistence captures snapshot and preview before another job can mut
   assert.equal(height, 5);
   assert.equal(captured.bytes[0], 4);
   assert.equal(JSON.parse(captured.previewJson).scannedHeight, 4);
+
+  const summaryOnly = localScanSession({
+    toSnapshot: () => new Uint8Array([height]),
+    snapshotJson: () => JSON.stringify({ ...preview(), transactions: [] }),
+    summaryJson: () => JSON.stringify(preview(height)),
+  } as never);
+  assert.equal(JSON.parse(await summaryOnly.snapshotJson("")).transactions.length, 0);
+  assert.equal(JSON.parse(await summaryOnly.snapshotJson("", true)).transactions, undefined);
+  assert.equal(JSON.parse((await summaryOnly.persistenceSnapshot()).previewJson).transactions, undefined);
 });
 
 test("device forget frees local Rust wallets and old clients cannot resurrect the saved wallet", async (t) => {

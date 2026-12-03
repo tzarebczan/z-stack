@@ -68,6 +68,66 @@ test("opt-in binary checkpoints migrate and reopen the same wallet through Index
   }
 });
 
+test("real engine summaries omit history and keep direct history lookup available", async () => {
+  const { requireBindings } = await import("../src/wasm-client-runtime.ts");
+  const { createWasmClient } = await import("../src/wasm-client.ts");
+  await initialize({ wasmModule: readFileSync(gen), prewarmProvingKey: false, prewarmProveWorker: false });
+  const { WasmWallet } = requireBindings();
+  const empty = WasmWallet.create("regtest", REGTEST_FAUCET_MNEMONIC, 1, 0);
+  const saved = JSON.parse(new TextDecoder().decode(empty.toSnapshot()));
+  empty.free?.();
+  const key = `ab${"00".repeat(30)}12`;
+  const txid = `12${"00".repeat(30)}ab`;
+  saved.txs[key] = {
+    minedHeight: 1, receivedZat: 5000, spentZat: 0,
+    receivedNotes: 1, spentNotes: 0, hasChange: false, orchardReceived: 5000,
+    enhancementComplete: true, memos: ["test history"],
+  };
+  const bytes = new TextEncoder().encode(JSON.stringify(saved));
+  const handle = WasmWallet.fromSnapshot(bytes);
+  try {
+    const { transactions, ...summary } = JSON.parse(handle.snapshotJson("offline"));
+    assert.ok(handle.summaryJson);
+    assert.deepEqual(JSON.parse(handle.summaryJson("offline")), summary);
+    const found = JSON.parse(handle.historyQuery!(1, "mined", ` ${txid.toUpperCase()} `));
+    assert.deepEqual(found, transactions);
+    assert.deepEqual(found[0].memos, ["test history"]);
+  } finally {
+    handle.free?.();
+  }
+  // Reload through the normal SDK entry point to exercise manifest and summary dispatch.
+  const { memoryIndexedDb } = await import("./idb-fixture.ts");
+  const { saveWalletSnapshot } = await import("../src/snapshot-storage.ts");
+  const db = memoryIndexedDb();
+  const oldDb = Object.getOwnPropertyDescriptor(globalThis, "indexedDB");
+  const oldRange = Object.getOwnPropertyDescriptor(globalThis, "IDBKeyRange");
+  Object.defineProperty(globalThis, "indexedDB", { value: db.indexedDB, configurable: true });
+  Object.defineProperty(globalThis, "IDBKeyRange", { value: db.IDBKeyRange, configurable: true });
+  const client = createWasmClient({ network: "regtest", transport: {
+    kind: "fixture", label: "offline", tip: async () => 1, blocks: async () => new Uint8Array(),
+  } });
+  try {
+    const wallet = WasmWallet.fromSnapshot(bytes);
+    try {
+      await saveWalletSnapshot(bytes, JSON.parse(wallet.snapshotJson("offline")), () => true);
+    } finally {
+      wallet.free?.();
+    }
+    const clonedBefore = db.clonedBytes;
+    assert.ok(await client.loadSavedWallet());
+    assert.equal(db.clonedBytes - clonedBefore, bytes.byteLength);
+    const { transactions, ...summary } = await client.getWallet();
+    assert.equal(transactions?.[0]?.txid, txid);
+    assert.deepEqual(await client.getWallet({ includeHistory: false }), summary);
+  } finally {
+    await client.dispose();
+    if (oldDb) Object.defineProperty(globalThis, "indexedDB", oldDb);
+    else Reflect.deleteProperty(globalThis, "indexedDB");
+    if (oldRange) Object.defineProperty(globalThis, "IDBKeyRange", oldRange);
+    else Reflect.deleteProperty(globalThis, "IDBKeyRange");
+  }
+});
+
 test("real Rust branch schedule matches Mainnet NU7 and refuses stale-node spending", async () => {
   await initialize({ wasmModule: readFileSync(gen), prewarmProvingKey: false, prewarmProveWorker: false });
   const { requireBindings } = await import("../src/wasm-client-runtime.ts");

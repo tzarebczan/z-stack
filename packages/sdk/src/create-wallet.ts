@@ -359,7 +359,7 @@ export async function createWallet(opts: WalletOptions): Promise<Wallet> {
         }
         const { behind } = await wallet.tip();
         if (closed || forgetting || epoch !== keyEpoch) return;
-        const snapshot = await wallet.getWallet();
+        const snapshot = await wallet.getWallet({ includeHistory: false });
         if (closed || forgetting || epoch !== keyEpoch) return;
         // Manual memo batches cannot be advanced by ordinary sync. Only the
         // automatic policies count as background work at an unchanged tip.
@@ -463,7 +463,7 @@ export async function createWallet(opts: WalletOptions): Promise<Wallet> {
         const signal = unlockAbort.signal;
         const words = await abortable(signal, () => secret !== undefined ? Promise.resolve(secret) : (async () => {
           if (!opts.unlocker) throw new WalletError("seed_locked", "Supply a recovery phrase or configure an unlocker.");
-          const snapshot = await client.getWallet();
+          const snapshot = await client.getWallet({ includeHistory: false });
           signal.throwIfAborted();
           if (!snapshot.ufvk) throw new WalletError("view_only", "The wallet has no viewing key to verify the secret.");
           return opts.unlocker.unlock({ network: opts.network, ufvk: snapshot.ufvk, signal });

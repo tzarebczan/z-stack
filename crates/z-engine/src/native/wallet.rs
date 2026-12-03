@@ -3421,20 +3421,13 @@ impl NativeWallet {
         } else {
             limit.min(500) as i64
         };
-        let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<(Vec<u8>, HistoryEntry)> {
-            let txid: Vec<u8> = row.get(0)?;
-            let txid_bytes: [u8; 32] = txid.as_slice().try_into().map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    0,
-                    rusqlite::types::Type::Blob,
-                    Box::new(e),
-                )
-            })?;
+        let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<([u8; 32], HistoryEntry)> {
+            let txid = row.get::<_, [u8; 32]>(0)?;
             let mined_height: Option<u32> = row.get(1)?;
             Ok((
-                txid.clone(),
+                txid,
                 HistoryEntry {
-                    txid: TxId::from_bytes(txid_bytes).to_string(),
+                    txid: TxId::from_bytes(txid).to_string(),
                     mined_height,
                     expiry_height: row.get::<_, Option<u32>>(2)?,
                     account_delta_zat: row.get(3)?,
@@ -3469,7 +3462,7 @@ impl NativeWallet {
             pending.push(r.map_err(|e| EngineError::WalletDb(format!("history row: {e}")))?);
         }
         drop(stmt);
-        let work_status = memo_status::work(&conn, self.network);
+        let mut memo_work_status = None;
         let mut out = Vec::with_capacity(pending.len());
         for (txid, mut e) in pending {
             let (memos, authenticated_empty) = memos_for_txid(&conn, &txid);
@@ -3477,11 +3470,11 @@ impl NativeWallet {
             e.memo_status = if !e.memos.is_empty() {
                 crate::MemoStatus::Available
             } else {
-                txid.as_slice()
-                    .try_into()
-                    .ok()
-                    .map(TxId::from_bytes)
-                    .and_then(|id| work_status.as_ref()?.get(&id).copied())
+                let work_status =
+                    memo_work_status.get_or_insert_with(|| memo_status::work(&conn, self.network));
+                work_status
+                    .as_ref()
+                    .and_then(|statuses| statuses.get(&TxId::from_bytes(txid)).copied())
                     .unwrap_or(if authenticated_empty && work_status.is_some() {
                         crate::MemoStatus::Empty
                     } else {
@@ -5089,7 +5082,7 @@ fn memos_for_txid(conn: &rusqlite::Connection, txid: &[u8]) -> (Vec<String>, boo
          UNION ALL
          SELECT memo FROM sent_notes n
          JOIN transactions t ON t.id_tx = n.transaction_id WHERE t.txid = ?1";
-    let Ok(mut stmt) = conn.prepare(sql) else {
+    let Ok(mut stmt) = conn.prepare_cached(sql) else {
         return (Vec::new(), false);
     };
     let Ok(rows) = stmt.query_map([txid], |row| row.get::<_, Option<Vec<u8>>>(0)) else {

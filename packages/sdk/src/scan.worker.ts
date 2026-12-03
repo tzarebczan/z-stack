@@ -70,6 +70,7 @@ type Wallet = HardwareWalletHandle & {
   proveSend?: (mnemonic: string, to: string, amountZec: string, memo?: string, maxFeeZat?: string, minConfirmations?: number) => string;
   proveShield?: (mnemonic: string, thresholdZat: number) => string;
   snapshotJson: (server: string) => string;
+  summaryJson?: (server: string) => string;
   toSnapshot: () => Uint8Array;
   toBinarySnapshot?: () => Uint8Array;
   history: (limit: number) => string;
@@ -111,6 +112,7 @@ type Req = {
   hex?: string;
   height?: number;
   server?: string;
+  summaryOnly?: boolean;
   limit?: number;
   status?: string;
   to?: string;
@@ -514,7 +516,10 @@ async function handle(msg: Req): Promise<void> {
         return;
       }
       case "snapshotJson": {
-        post({ id: msg.id, json: needWallet().snapshotJson(msg.server ?? "") });
+        const w = needWallet();
+        const server = msg.server ?? "";
+        const json = (msg.summaryOnly ? w.summaryJson?.(server) : undefined) ?? w.snapshotJson(server);
+        post({ id: msg.id, json });
         return;
       }
       case "pendingSubmissions": {
@@ -537,7 +542,7 @@ async function handle(msg: Req): Promise<void> {
         // Capture both synchronously; a queued apply cannot race the preview.
         if (msg.binarySnapshot && !w.toBinarySnapshot) throw new Error("WASM needs binary snapshot support");
         const snapshot = msg.binarySnapshot ? w.toBinarySnapshot!() : w.toSnapshot();
-        const json = w.snapshotJson("");
+        const json = w.summaryJson?.("") ?? w.snapshotJson("");
         post({ id: msg.id, snapshot: snapshot.buffer, json }, [snapshot.buffer]);
         return;
       }

@@ -580,6 +580,11 @@ impl WasmWallet {
         self.inner.wallet_snapshot(server).to_string()
     }
 
+    #[wasm_bindgen(js_name = summaryJson)]
+    pub fn summary_json(&self, server: &str) -> String {
+        self.inner.wallet_summary(server).to_string()
+    }
+
     #[wasm_bindgen(js_name = scannedHeight)]
     pub fn scanned_height(&self) -> u32 {
         self.inner.scanned_height()
