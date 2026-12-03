@@ -12,3 +12,5 @@ overrides:
   "@solana/web3.js>jayson": 5.1.0
   # Preserve the upstream JavaScript implementation without the vulnerable native binding.
   "@solana/buffer-layout-utils>bigint-buffer": npm:bigint-buffer-browser@1.0.0
+patchedDependencies:
+  typedoc@0.28.20: patches/typedoc@0.28.20.patch

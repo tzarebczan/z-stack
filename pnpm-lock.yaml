@@ -195,6 +195,9 @@ overrides:
   '@solana/web3.js>jayson': 5.1.0
   '@solana/buffer-layout-utils>bigint-buffer': npm:bigint-buffer-browser@1.0.0
 
+patchedDependencies:
+  typedoc@0.28.20: 73d63871962ddc1d43e9030cdc04f700d373a826bbe21aa9a431af6745aa181b
+
 importers:
 
   .:
@@ -213,7 +216,7 @@ importers:
         version: 4.23.15
       typedoc:
         specifier: 0.28.20
-        version: 0.28.20(typescript@5.9.3)
+        version: 0.28.20(patch_hash=73d63871962ddc1d43e9030cdc04f700d373a826bbe21aa9a431af6745aa181b)(typescript@5.9.3)
       typescript:
         specifier: 5.9.3
         version: 5.9.3
@@ -2834,7 +2837,7 @@ snapshots:
     optionalDependencies:
       fsevents: 2.3.3
 
-  typedoc@0.28.20(typescript@5.9.3):
+  typedoc@0.28.20(patch_hash=73d63871962ddc1d43e9030cdc04f700d373a826bbe21aa9a431af6745aa181b)(typescript@5.9.3):
     dependencies:
       '@gerrit0/mini-shiki': 3.23.0
       lunr: 2.3.9
