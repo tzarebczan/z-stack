@@ -144,6 +144,14 @@ fn answer(server: &InProcess, operation: Operation) -> Reply {
     }
 }
 fn drive(pass: &mut Pass, server: &InProcess) -> Checkpoint {
+    drive_observing(pass, server, |_| {})
+}
+
+fn drive_observing(
+    pass: &mut Pass,
+    server: &InProcess,
+    mut observe: impl FnMut(&Operation),
+) -> Checkpoint {
     let mut latest = None;
     for _ in 0..500 {
         match pass.advance().unwrap() {
@@ -151,6 +159,7 @@ fn drive(pass: &mut Pass, server: &InProcess) -> Checkpoint {
                 request_id,
                 operation,
             } => {
+                observe(&operation);
                 let reply = answer(server, operation);
                 pass.accept(request_id, reply).unwrap()
             }
@@ -187,6 +196,77 @@ fn drive(pass: &mut Pass, server: &InProcess) -> Checkpoint {
     }
     panic!("did not converge")
 }
+
+#[test]
+fn cold_refresh_reuses_sealed_coverage_and_requeries_only_the_changed_revision() {
+    let directory = tempfile::tempdir().unwrap();
+    let sealed = || ShardSpec::first(100, 104, true, events());
+    let initial_tail = ShardSpec::first(105, 110, false, vec![]);
+    let original_map = publish(
+        directory.path(),
+        &[sealed(), initial_tail],
+        SEAL,
+        synthetic,
+        vec![],
+    );
+    let server = InProcess::serve(directory.path());
+    let original = drive(
+        &mut Pass::new(scope(), None, Limits::default()).unwrap(),
+        &server,
+    );
+    let mut refresh = Pass::new(scope(), Some(original.clone()), Limits::default()).unwrap();
+    let cached = drive_observing(&mut refresh, &server, |operation| {
+        assert!(matches!(operation, Operation::Init | Operation::Map));
+    });
+    assert_eq!(cached.records, original.records);
+    assert_eq!(cached.coverage, original.coverage);
+    drop(server);
+
+    let receive = TransparentEvent::Receive(ReceiveEvent {
+        metadata: None,
+        height: 109,
+        txid: Txid([10; 32]),
+        transaction_index: 0,
+        output_index: 0,
+        value: 23_000,
+        coinbase: false,
+    });
+    let mut replaced = ShardSpec::first(105, 110, false, vec![(script(2), receive.clone())]);
+    replaced.revision = 1;
+    replaced.supersedes = original_map.shards[1].manifest_digest.clone();
+    let updated_map = publish(
+        directory.path(),
+        &[sealed(), replaced],
+        SEAL,
+        synthetic,
+        vec![],
+    );
+    assert_eq!(updated_map.shards[0], original_map.shards[0]);
+    assert_ne!(updated_map.shards[1], original_map.shards[1]);
+    let server = InProcess::serve(directory.path());
+    let mut pass = Pass::new(scope(), Some(cached), Limits::default()).unwrap();
+    let mut issued_queries = 0;
+    let updated = drive_observing(&mut pass, &server, |operation| match operation {
+        Operation::Init | Operation::Map => {}
+        Operation::Filter { shard_id }
+        | Operation::Manifest { shard_id, .. }
+        | Operation::Setup { shard_id, .. } => assert_eq!(*shard_id, 1),
+        Operation::Query { shard_id, .. } => {
+            assert_eq!(*shard_id, 1);
+            issued_queries += 1;
+        }
+    });
+    assert!(issued_queries > 0);
+    assert_eq!(updated.records.len(), original.records.len() + 1);
+    assert!(original
+        .records
+        .iter()
+        .all(|record| updated.records.contains(record)));
+    assert!(updated.records.iter().any(|record| {
+        TransparentEvent::from_bytes(&hex::decode(&record.event).unwrap()).unwrap() == receive
+    }));
+}
+
 #[test]
 fn nonzero_receive_spend_unused_and_durable_resume() {
     let dir = tempfile::tempdir().unwrap();
