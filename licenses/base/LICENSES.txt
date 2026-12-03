@@ -323,8 +323,8 @@ SOFTWARE.
 
 
 ========================================================================
-ws 8.18.3 — MIT
-https://registry.npmjs.org/ws/-/ws-8.18.3.tgz
+ws 8.23.1 — MIT
+https://registry.npmjs.org/ws/-/ws-8.23.1.tgz
 LICENSE
 Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>
 Copyright (c) 2013 Arnout Kazemier and contributors

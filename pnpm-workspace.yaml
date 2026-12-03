@@ -2,6 +2,13 @@ packages:
   - "packages/*"
 allowBuilds:
   esbuild: true
-  bigint-buffer: false
   bufferutil: false
   utf-8-validate: false
+overrides:
+  "typedoc>markdown-it": 14.3.3
+  "typedoc>minimatch": 11.0.10
+  "ws@>=8.0.0 <8.23.0": 8.23.1
+  "source-map-js@<1.2.2": 1.3.0
+  "@solana/web3.js>jayson": 5.1.0
+  # Preserve the upstream JavaScript implementation without the vulnerable native binding.
+  "@solana/buffer-layout-utils>bigint-buffer": npm:bigint-buffer-browser@1.0.0

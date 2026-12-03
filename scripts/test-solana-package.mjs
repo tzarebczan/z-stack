@@ -16,9 +16,15 @@ try {
   if (!reuseConsumerArchives(root, archives, ['solana', 'swaps'])) run(process.execPath, ['scripts/pack-sdk.mjs', archives, '--swaps-only']);
   inspectArchives(archives, undefined, ['solana', 'swaps']);
   mkdirSync(app);
-  writeFileSync(join(app, 'package.json'), JSON.stringify({ private: true, type: 'module', devDependencies: { esbuild: '0.25.12' } }));
+  const readme = readFileSync(join(root, 'packages', 'solana', 'README.md'), 'utf8');
+  const { overrides } = JSON.parse(readme.match(/```json\n([\s\S]+?)\n```/)[1]);
+  writeFileSync(join(app, 'package.json'), JSON.stringify({ private: true, type: 'module', overrides, devDependencies: { esbuild: '0.25.12' } }));
   const version = JSON.parse(readFileSync(join(root, 'package.json'))).version;
   run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', ...['solana', 'swaps'].map(name => join(archives, `z-stack-${name}-${version}.tgz`))], app);
+  const dependencyLock = JSON.parse(readFileSync(join(app, 'package-lock.json')));
+  const bigint = Object.entries(dependencyLock.packages).filter(([path]) => path.endsWith('/bigint-buffer'));
+  assert.ok(bigint.length > 0);
+  assert.ok(bigint.every(([, pkg]) => pkg.name === 'bigint-buffer-browser' && !pkg.hasInstallScript));
   for (const name of ['solana', 'swaps']) {
     const dir = join(app, 'node_modules/@z-stack', name), pkg = JSON.parse(readFileSync(join(dir, 'package.json')));
     assert.ok(!existsSync(join(dir, 'src')), 'Repository sources must not ship');

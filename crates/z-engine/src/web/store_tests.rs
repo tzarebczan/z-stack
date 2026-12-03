@@ -91,6 +91,46 @@ fn record_test_height(w: &mut WebWallet, height: u32) {
     .unwrap();
 }
 
+#[test]
+fn scan_indexes_follow_inserts_snapshot_restore_and_rewind() {
+    let mut w = wallet();
+    record_test_height(&mut w, 1);
+    record_test_height(&mut w, 2);
+    let nullifier = [7; 32];
+    let txid = [8; 32];
+    let note = TrackedNote {
+        pool: "orchard".into(),
+        txid: to_hex(&txid),
+        output_index: 0,
+        value_zat: 100_000,
+        nf: to_hex(&nullifier),
+        is_change: false,
+        spent: false,
+        spent_in: None,
+        spent_height: None,
+        mined_height: 2,
+    };
+    w.prepare_tx_scan_index();
+    assert!(!w.is_tracked_tx(&txid));
+    assert!(!w.has_tracked_note(&note));
+    w.track_tx(&note.txid).mined_height = Some(2);
+    w.append_tracked_note(note.clone());
+    assert!(w.is_tracked_tx(&txid));
+    assert!(w.has_tracked_note(&note));
+    assert_eq!(w.tracked_note_index(&nullifier), Some(0));
+
+    let mut w = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+    w.prepare_tx_scan_index();
+    assert!(w.is_tracked_tx(&txid));
+    assert!(w.has_tracked_note(&note));
+    assert_eq!(w.tracked_note_index(&nullifier), Some(0));
+    w.rewind_to_height(1).unwrap();
+    w.prepare_tx_scan_index();
+    assert!(!w.is_tracked_tx(&txid));
+    assert!(!w.has_tracked_note(&note));
+    assert_eq!(w.tracked_note_index(&nullifier), None);
+}
+
 fn assert_pool_witness(
     w: &mut WebWallet,
     reference: &mut WebWallet,

@@ -264,7 +264,7 @@ impl WebWallet {
             // Full raw authenticated every locally known incoming memo. Unrecovered foreign
             // actions do not require outgoing completion when this wallet spent no notes.
             // Leave their action bits untouched: this does not certify them as padding.
-            if let Some(tx) = self.txs_mut().get_mut(txid) {
+            if let Some(tx) = self.tracked_tx_mut(txid) {
                 tx.enhancement_complete = true;
             }
         }
@@ -278,7 +278,7 @@ impl WebWallet {
             .peekable();
         if actions.peek().is_some() {
             let complete = actions.all(|a| a.done);
-            if let Some(tx) = self.txs_mut().get_mut(txid) {
+            if let Some(tx) = self.tracked_tx_mut(txid) {
                 tx.enhancement_complete = complete;
             }
         }
@@ -421,8 +421,7 @@ impl Apply<'_> {
             .ok_or_else(|| refused("enhance_context_stale"))?;
         let agg = self
             .wallet
-            .txs_mut()
-            .get_mut(&self.captured.txid)
+            .tracked_tx_mut(&self.captured.txid)
             .ok_or_else(|| refused("enhance_context_stale"))?;
         agg.fee_zat = agg.fee_zat.or(parts.metadata.fee_zatoshis());
         // Never persist unauthenticated PIR expiry as authoritative spendability data.
@@ -440,8 +439,7 @@ impl Apply<'_> {
             .filter_map(|a| a.recovered_outgoing_value)
             .fold(0u64, u64::saturating_add);
         self.wallet
-            .txs_mut()
-            .get_mut(&self.captured.txid)
+            .tracked_tx_mut(&self.captured.txid)
             .expect("validated transaction")
             .outgoing_shielded_zat = outgoing_total;
         self.wallet.private_enhance[index].done = !suspended;
@@ -456,8 +454,7 @@ impl Apply<'_> {
             .all(|a| a.done);
         let agg = self
             .wallet
-            .txs_mut()
-            .get_mut(&self.captured.txid)
+            .tracked_tx_mut(&self.captured.txid)
             .expect("validated transaction");
         agg.memo_recovered = Some(agg.memo_recovered == Some(true) || recovered);
         agg.enhancement_complete = complete;

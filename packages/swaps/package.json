@@ -1,6 +1,6 @@
 {
   "name": "@z-stack/swaps",
-  "version": "0.1.0-alpha.12",
+  "version": "0.1.0-alpha.13",
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
@@ -27,7 +27,7 @@
     "prepack": "node ../../scripts/check-package.mjs swaps"
   },
   "dependencies": {
-    "zod": "3.25.76",
+    "zod": "4.6.7",
     "@z-stack/solana": "workspace:*"
   },
   "publishConfig": {

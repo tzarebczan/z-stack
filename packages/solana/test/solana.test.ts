@@ -109,6 +109,43 @@ test('sponsored native input and output fail closed before RPC or rent-refund cl
   }
 });
 
+test('self-paid token swaps charge the owner up to the verified fee and ATA rent', async () => {
+  const f = fixture();
+  f.intent.payer = f.intent.owner;
+  const mint = new PublicKey(f.intent.outputMint);
+  const ata = getAssociatedTokenAddressSync(mint, owner.publicKey, false, TOKEN_2022_PROGRAM_ID);
+  f.build.setupInstructions.push(encodeInstruction(
+    createAssociatedTokenAccountIdempotentInstruction(owner.publicKey, ata, owner.publicKey, mint, TOKEN_2022_PROGRAM_ID),
+  ) as never);
+  const ownerPre = f.before.get(f.intent.owner)!;
+  f.after.set(f.intent.owner, { ...ownerPre, lamports: ownerPre.lamports - 5000 });
+  const reviewed = await prepareJupiterSwap(f);
+  const reviewedCeiling = Number(reviewed.review.sponsorCostCeilingLamports);
+  assert.ok(reviewedCeiling > 5000);
+  f.after.set(f.intent.owner, { ...ownerPre, lamports: ownerPre.lamports - reviewedCeiling });
+  await prepareJupiterSwap(f);
+  f.after.set(f.intent.owner, { ...ownerPre, lamports: ownerPre.lamports - reviewedCeiling - 1 });
+  await assert.rejects(prepareJupiterSwap(f), /changes differ from the trade/);
+});
+
+test('self-paid SOL input includes the reviewed native amount and fee in the debit bound', async () => {
+  const f = fixture();
+  const mint = new PublicKey('So11111111111111111111111111111111111111112');
+  const wrapped = getAssociatedTokenAddressSync(mint, owner.publicKey);
+  f.intent.payer = f.intent.owner;
+  f.intent.inputMint = f.build.inputMint = mint.toBase58();
+  f.build.swapInstruction.accounts[1]!.pubkey = wrapped.toBase58();
+  f.build.swapInstruction.accounts[3]!.pubkey = mint.toBase58();
+  f.build.setupInstructions.push(encodeInstruction(
+    SystemProgram.transfer({ fromPubkey: owner.publicKey, toPubkey: wrapped, lamports: 100 }),
+  ) as never);
+  const ownerPre = f.before.get(f.intent.owner)!;
+  f.after.set(f.intent.owner, { ...ownerPre, lamports: ownerPre.lamports - 5100 });
+  await prepareJupiterSwap(f);
+  f.after.set(f.intent.owner, { ...ownerPre, lamports: ownerPre.lamports - 5101 });
+  await assert.rejects(prepareJupiterSwap(f), /Unreviewed native debit/);
+});
+
 test('sponsored token trades reject even a one-lamport owner rent gain', async () => {
   const f = fixture(), account = f.after.get(owner.publicKey.toBase58());
   f.build.swapInstruction.accounts[0]!.isWritable = true;

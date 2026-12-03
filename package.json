@@ -1,7 +1,7 @@
 {
   "name": "z-stack",
   "private": true,
-  "version": "0.1.0-alpha.12",
+  "version": "0.1.0-alpha.13",
   "description": "Zcash wallet engine and browser SDK",
   "scripts": {
     "build:engine": "cargo build -p z-engine",
@@ -71,7 +71,7 @@
     "tsx": "^4.23.15",
     "typedoc": "0.28.20",
     "typescript": "5.9.3",
-    "vitest": "3.2.6"
+    "vitest": "4.1.12"
   },
   "license": "Apache-2.0"
 }

@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use shardtree::store::memory::MemoryShardStore;
 use shardtree::store::ShardStore;
 use shardtree::ShardTree;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use zcash_client_backend::data_api::chain::ChainState;
 use zcash_client_backend::data_api::{BlockMetadata, ORCHARD_SHARD_HEIGHT, SAPLING_SHARD_HEIGHT};
 use zcash_client_backend::proto::service::TreeState;
@@ -854,6 +854,30 @@ pub struct HardwareAccount {
     pub account_index: u32,
 }
 
+#[derive(Default)]
+struct NoteScanIndex {
+    nullifiers: HashMap<[u8; 32], usize>,
+    outputs: HashMap<String, HashMap<String, HashSet<u32>>>,
+}
+
+impl NoteScanIndex {
+    fn insert(&mut self, index: usize, note: &TrackedNote) {
+        if let Some(nf) = scan_key(&note.nf) {
+            self.nullifiers.insert(nf, index);
+        }
+        self.outputs
+            .entry(note.txid.clone())
+            .or_default()
+            .entry(note.pool.clone())
+            .or_default()
+            .insert(note.output_index);
+    }
+}
+
+fn scan_key(hex: &str) -> Option<[u8; 32]> {
+    from_hex(hex).ok()?.try_into().ok()
+}
+
 pub struct WebWallet {
     pub(crate) network: Network,
     pub(crate) account_index: u32,
@@ -869,6 +893,8 @@ pub struct WebWallet {
     pub(crate) prior: Option<PriorMeta>,
     notes: Vec<TrackedNote>,
     txs: BTreeMap<String, TxAgg>,
+    note_scan_index: Option<NoteScanIndex>,
+    tx_scan_index: Option<HashSet<[u8; 32]>>,
     pub(crate) spend_notes: Vec<StoredNote>,
     pub(crate) private_enhance: Vec<super::private_enhance::CompactEnhanceAction>,
     pub(crate) sapling_leaves: Vec<TreeLeaf>,
@@ -953,6 +979,8 @@ impl WebWallet {
             prior: None,
             notes: Vec::new(),
             txs: BTreeMap::new(),
+            note_scan_index: None,
+            tx_scan_index: None,
             spend_notes: Vec::new(),
             private_enhance: Vec::new(),
             sapling_leaves: Vec::new(),
@@ -1131,6 +1159,7 @@ impl WebWallet {
     /// Rebuild per-pool spent/received from notes + UTXOs. Source of truth for the classifier;
     /// do not persist a derived `type`.
     pub fn recompute_pool_fields(&mut self) {
+        self.tx_scan_index = None;
         let skip_pending: std::collections::HashSet<String> = self
             .txs
             .iter()
@@ -1592,6 +1621,8 @@ impl WebWallet {
             prior: snap.prior,
             notes: snap.notes,
             txs: snap.txs,
+            note_scan_index: None,
+            tx_scan_index: None,
             spend_notes: snap.spend_notes,
             private_enhance: snap.private_enhance,
             sapling_leaves: snap.sapling_leaves,
@@ -1984,7 +2015,7 @@ impl WebWallet {
                 .or_default()
                 .insert(index, value);
         }
-        let agg = self.txs.entry(txid.to_owned()).or_default();
+        let agg = self.track_tx(txid);
         agg.receipt_accounting_legacy = false;
         let receipt = agg
             .accounted_transparent_receipts
@@ -2061,7 +2092,7 @@ impl WebWallet {
     ) {
         #[cfg(feature = "transparent-pir")]
         self.release_pir_spend_ownership(spender, previous, index);
-        let agg = self.txs.entry(spender.to_owned()).or_default();
+        let agg = self.track_tx(spender);
         if let std::collections::btree_map::Entry::Vacant(entry) = agg
             .accounted_transparent_spends
             .entry(previous.to_owned())
@@ -2107,7 +2138,7 @@ impl WebWallet {
             .filter(|height| *height > 0);
         self.credit_transparent_debit(spender, previous, index, value);
         if let Some(height) = included_height {
-            self.txs.entry(spender.to_owned()).or_default().mined_height = Some(height);
+            self.track_tx(spender).mined_height = Some(height);
         }
         Some(value)
     }
@@ -2645,8 +2676,57 @@ impl WebWallet {
         &self.txs
     }
 
+    #[cfg(test)]
     pub(crate) fn notes_mut(&mut self) -> &mut Vec<TrackedNote> {
+        self.note_scan_index = None;
         &mut self.notes
+    }
+
+    /// Callers may change spend status. Note identities and ordering are immutable.
+    pub(crate) fn note_status_mut(&mut self) -> &mut [TrackedNote] {
+        &mut self.notes
+    }
+
+    pub(crate) fn tracked_note_index(&mut self, nf: &[u8; 32]) -> Option<usize> {
+        self.note_index().nullifiers.get(nf).copied()
+    }
+
+    fn note_index(&mut self) -> &mut NoteScanIndex {
+        self.note_scan_index.get_or_insert_with(|| {
+            let mut index = NoteScanIndex::default();
+            for (position, note) in self.notes.iter().enumerate() {
+                index.insert(position, note);
+            }
+            index
+        })
+    }
+
+    pub(crate) fn has_tracked_note(&mut self, note: &TrackedNote) -> bool {
+        self.note_index()
+            .outputs
+            .get(&note.txid)
+            .and_then(|pools| pools.get(&note.pool))
+            .is_some_and(|outputs| outputs.contains(&note.output_index))
+    }
+
+    pub(crate) fn append_tracked_note(&mut self, note: TrackedNote) {
+        let position = self.notes.len();
+        if let Some(index) = &mut self.note_scan_index {
+            index.insert(position, &note);
+        }
+        self.notes.push(note);
+    }
+
+    pub(crate) fn prepare_tx_scan_index(&mut self) {
+        self.tx_scan_index
+            .get_or_insert_with(|| self.txs.keys().filter_map(|id| scan_key(id)).collect());
+    }
+
+    pub(crate) fn is_tracked_tx(&self, txid: &[u8]) -> bool {
+        if let (Some(index), Ok(raw)) = (&self.tx_scan_index, <&[u8; 32]>::try_from(txid)) {
+            return index.contains(raw);
+        }
+        self.txs.contains_key(&to_hex(txid))
     }
 
     /// Finalize omits unused pools. The first owned output in such a pool needs
@@ -2714,8 +2794,23 @@ impl WebWallet {
         result
     }
 
+    #[cfg(test)]
     pub(crate) fn txs_mut(&mut self) -> &mut BTreeMap<String, TxAgg> {
+        self.tx_scan_index = None;
         &mut self.txs
+    }
+
+    pub(crate) fn tracked_tx_mut(&mut self, txid: &str) -> Option<&mut TxAgg> {
+        self.txs.get_mut(txid)
+    }
+
+    pub(crate) fn track_tx(&mut self, txid: &str) -> &mut TxAgg {
+        if let Some(index) = &mut self.tx_scan_index {
+            if let Some(raw) = scan_key(txid) {
+                index.insert(raw);
+            }
+        }
+        self.txs.entry(txid.to_owned()).or_default()
     }
 
     pub(crate) fn set_scanned(&mut self, height: u32, prior: PriorMeta) -> Result<()> {
@@ -3135,6 +3230,8 @@ impl WebWallet {
                 }
             }
         }
+        self.note_scan_index = None;
+        self.tx_scan_index = None;
         self.notes.retain(|n| n.mined_height <= keep);
         for n in &mut self.notes {
             if n.spent_height.is_some_and(|h| h > keep) {
@@ -3278,6 +3375,8 @@ impl WebWallet {
         self.prior = None;
         self.notes.clear();
         self.txs.clear();
+        self.note_scan_index = None;
+        self.tx_scan_index = None;
         self.spend_notes.clear();
         self.private_enhance.clear();
         self.sapling_leaves.clear();
@@ -3560,6 +3659,7 @@ impl WebWallet {
         if let Ok(id) = Self::txid_from_hex(txid) {
             self.pending_txs.remove(&id);
         }
+        self.tx_scan_index = None;
         self.txs.remove(txid);
         Ok(true)
     }
@@ -4793,10 +4893,7 @@ impl WebWallet {
         self.pending_txs.insert(tx.txid(), data);
         // Only complete pure-Ironwood bytes supply the pool-local value balance.
         let fee = Self::pure_ironwood_fee(tx);
-        let agg = self
-            .txs_mut()
-            .entry(to_hex(tx.txid().as_ref()))
-            .or_default();
+        let agg = self.track_tx(&to_hex(tx.txid().as_ref()));
         agg.ironwood_fee_from_full_transaction = fee;
         if let Some(fee) = fee {
             agg.fee_zat = Some(fee);

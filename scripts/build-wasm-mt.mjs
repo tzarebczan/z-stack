@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { existsSync, mkdirSync, writeFileSync, readdirSync, readFileSync } from "node:fs";
 import assert from "node:assert/strict";
-import { engineSourceHash } from "./wasm-build-inputs.mjs";
+import { engineSourceHash, wasmRustFlags } from "./wasm-build-inputs.mjs";
 import { assertWasmVariant, wasmTargetDirectory } from "./wasm-build-variant.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -19,7 +19,7 @@ const sourceSha256 = engineSourceHash();
 const targetDir = wasmTargetDirectory(root, "multi-thread");
 const toolchain = process.env.Z_STACK_WASM_MT_TOOLCHAIN || "nightly-2026-09-22";
 
-const rustflags = [
+const flags = [
   "--cfg",
   "getrandom_backend=\"wasm_js\"",
   "-C",
@@ -43,13 +43,12 @@ const rustflags = [
   "link-arg=--export=__tls_align",
   "-C",
   "link-arg=--export=__tls_base",
-].join(" ");
+];
 
 function run(cmd, args, extraEnv = {}) {
   const r = spawnSync(cmd, args, {
     cwd: root,
     stdio: "inherit",
-    shell: true,
     env: { ...process.env, ...extraEnv },
   });
   if (r.status !== 0) {
@@ -59,7 +58,6 @@ function run(cmd, args, extraEnv = {}) {
 
 const ver = spawnSync("rustup", ["run", toolchain, "rustc", "--version"], {
   encoding: "utf8",
-  shell: true,
 });
 if (ver.status !== 0) {
   console.error(
@@ -93,7 +91,7 @@ run(
   ],
   {
     RUSTUP_TOOLCHAIN: toolchain,
-    RUSTFLAGS: rustflags,
+    CARGO_ENCODED_RUSTFLAGS: wasmRustFlags(root, flags, toolchain),
     CARGO_PROFILE_RELEASE_PANIC: "abort",
     CARGO_TARGET_DIR: targetDir,
   },

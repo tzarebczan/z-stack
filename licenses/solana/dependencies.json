@@ -447,10 +447,10 @@
       ]
     },
     {
-      "name": "bigint-buffer",
-      "version": "1.1.5",
+      "name": "bigint-buffer-browser",
+      "version": "1.0.0",
       "license": "Apache-2.0",
-      "source": "https://registry.npmjs.org/bigint-buffer/-/bigint-buffer-1.1.5.tgz",
+      "source": "https://registry.npmjs.org/bigint-buffer-browser/-/bigint-buffer-browser-1.0.0.tgz",
       "legalFiles": [
         {
           "filename": "LICENSE",
@@ -467,18 +467,6 @@
         {
           "filename": "LICENCE.md",
           "sha256": "dc2600400d4a4246897ccf1cc690ec572ffd4e39ce863b4e8224653146113ec4"
-        }
-      ]
-    },
-    {
-      "name": "bindings",
-      "version": "1.5.0",
-      "license": "MIT",
-      "source": "https://registry.npmjs.org/bindings/-/bindings-1.5.0.tgz",
-      "legalFiles": [
-        {
-          "filename": "LICENSE.md",
-          "sha256": "85fde19744c84cfacb04aed732c0392ba221231b26090d3271d2ed865bfc0792"
         }
       ]
     },
@@ -643,18 +631,6 @@
       ]
     },
     {
-      "name": "eyes",
-      "version": "0.1.8",
-      "license": "MIT",
-      "source": "https://registry.npmjs.org/eyes/-/eyes-0.1.8.tgz",
-      "legalFiles": [
-        {
-          "filename": "LICENSE",
-          "sha256": "e424cbb68485fe465f6e58959da4bf157e5a0e716c02cd8d9a2041a12520fb93"
-        }
-      ]
-    },
-    {
       "name": "fast-stable-stringify",
       "version": "1.0.0",
       "license": "MIT",
@@ -663,18 +639,6 @@
         {
           "filename": "LICENSE",
           "sha256": "b3283379c40f8546304b38e5e0e359a996373572e30796ef6289d6b458eafda0"
-        }
-      ]
-    },
-    {
-      "name": "file-uri-to-path",
-      "version": "1.0.0",
-      "license": "MIT",
-      "source": "https://registry.npmjs.org/file-uri-to-path/-/file-uri-to-path-1.0.0.tgz",
-      "legalFiles": [
-        {
-          "filename": "LICENSE",
-          "sha256": "75070206e4ee2a749be52444cecc05101ca8d314c9d6d335ff914046cbf086a0"
         }
       ]
     },
@@ -716,9 +680,9 @@
     },
     {
       "name": "jayson",
-      "version": "4.3.0",
+      "version": "5.1.0",
       "license": "MIT",
-      "source": "https://registry.npmjs.org/jayson/-/jayson-4.3.0.tgz",
+      "source": "https://registry.npmjs.org/jayson/-/jayson-5.1.0.tgz",
       "legalFiles": [
         {
           "filename": "LICENSE",
@@ -811,30 +775,6 @@
       ]
     },
     {
-      "name": "stream-chain",
-      "version": "2.2.5",
-      "license": "BSD-3-Clause",
-      "source": "https://registry.npmjs.org/stream-chain/-/stream-chain-2.2.5.tgz",
-      "legalFiles": [
-        {
-          "filename": "LICENSE",
-          "sha256": "e1ea0283f3787f55005c5e0836c7477ac504b531d9370f68f56f3c455354fc76"
-        }
-      ]
-    },
-    {
-      "name": "stream-json",
-      "version": "1.9.1",
-      "license": "BSD-3-Clause",
-      "source": "https://registry.npmjs.org/stream-json/-/stream-json-1.9.1.tgz",
-      "legalFiles": [
-        {
-          "filename": "LICENSE",
-          "sha256": "f0cafa4717146b30d7b5aeb4ff96cd5e9dafb03b97d2038d904d8b1e7a0400f3"
-        }
-      ]
-    },
-    {
       "name": "superstruct",
       "version": "2.0.2",
       "license": "MIT",
@@ -895,18 +835,6 @@
       ]
     },
     {
-      "name": "uuid",
-      "version": "8.3.2",
-      "license": "MIT",
-      "source": "https://registry.npmjs.org/uuid/-/uuid-8.3.2.tgz",
-      "legalFiles": [
-        {
-          "filename": "LICENSE.md",
-          "sha256": "beaa6b04fb82e41dd2ad679e19e27953afb5999b1abbb455b6564e78ebfeb332"
-        }
-      ]
-    },
-    {
       "name": "webidl-conversions",
       "version": "3.0.1",
       "license": "BSD-2-Clause",
@@ -944,9 +872,9 @@
     },
     {
       "name": "ws",
-      "version": "8.18.3",
+      "version": "8.23.1",
       "license": "MIT",
-      "source": "https://registry.npmjs.org/ws/-/ws-8.18.3.tgz",
+      "source": "https://registry.npmjs.org/ws/-/ws-8.23.1.tgz",
       "legalFiles": [
         {
           "filename": "LICENSE",
@@ -956,9 +884,9 @@
     },
     {
       "name": "zod",
-      "version": "3.25.76",
+      "version": "4.6.7",
       "license": "MIT",
-      "source": "https://registry.npmjs.org/zod/-/zod-3.25.76.tgz",
+      "source": "https://registry.npmjs.org/zod/-/zod-4.6.7.tgz",
       "legalFiles": [
         {
           "filename": "LICENSE",

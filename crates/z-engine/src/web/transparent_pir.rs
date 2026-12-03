@@ -511,6 +511,7 @@ impl WebWallet {
             self.transparent_scripts = None;
         }
         self.utxos = utxos;
+        self.tx_scan_index = None;
         self.txs = txs;
         self.next_transparent_diversifier = next_transparent_diversifier;
         self.next_internal_taddr_index = next_internal_taddr_index;
@@ -518,6 +519,7 @@ impl WebWallet {
         self.transparent_pir = state;
         self.recompute_pool_fields();
         if retirement_floor.is_some() {
+            self.tx_scan_index = None;
             self.txs.retain(|id, agg| {
                 !self.transparent_pir.projected_transactions.contains(id)
                     || agg.mined_height.is_some()
@@ -579,6 +581,7 @@ impl WebWallet {
             Ok((self.to_snapshot()?, self.wallet_snapshot("").to_string()))
         })();
         self.utxos = utxos;
+        self.tx_scan_index = None;
         self.txs = txs;
         self.next_diversifier = next_diversifier;
         self.next_transparent_diversifier = next_transparent_diversifier;

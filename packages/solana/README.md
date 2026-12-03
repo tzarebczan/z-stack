@@ -5,6 +5,23 @@ used by the Zcash wallet. It uses hardened SLIP-0010 path `m/44'/501'/0'/0'`
 and an empty BIP-39 passphrase, matching Coffer's existing recovery policy.
 It never creates a second phrase, registers an account or selects a remote RPC.
 
+When installing the Solana or swaps archives, apply these dependency overrides
+in the consuming application's root `package.json`. The archive install is
+tested with these overrides. For pnpm, put the equivalent entries under
+`overrides` in `pnpm-workspace.yaml` and copy the Solana entries from the SDK
+workspace configuration.
+
+```json
+{
+  "overrides": {
+    "@solana/buffer-layout-utils": { "bigint-buffer": "npm:bigint-buffer-browser@1.0.0" },
+    "@solana/web3.js": { "jayson": "5.1.0" },
+    "ws@>=8.0.0 <8.23.0": "8.23.1",
+    "source-map-js@<1.2.2": "1.3.0"
+  }
+}
+```
+
 The app owns fresh unlock, wallet/profile identity, public-RPC consent, RPC and
 Jupiter credentials, sponsorship, durable spending reservations and UI review.
 Call `withSolanaSigner` only after fresh authentication; do not retain its signer.
@@ -54,6 +71,10 @@ when payer and owner differ: a temporary wrapped-SOL close must not turn sponsor
 rent into an owner payout. The sponsor is forbidden from every Jupiter swap account,
 including read-only remaining accounts. Sponsored token swaps must leave the owner's
 native SOL balance unchanged.
+
+When the owner pays, the same fee and rent ceiling applies to the owner's SOL
+debit. For native SOL input, the owner can spend the reviewed input amount plus
+that ceiling. An unrelated SOL debit beyond the verified costs fails.
 
 Every fresh review includes `sponsorCostCeilingLamports`: the exact compiled-message
 fee plus the selected RPC's rent-exempt minimum for every distinct possible sponsored
