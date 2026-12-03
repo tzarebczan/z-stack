@@ -1208,7 +1208,7 @@ impl WebWallet {
         }
         agg.ironwood_fee_from_full_transaction = Self::pure_ironwood_fee(tx);
         let count = agg.memos.len() as u32;
-        #[cfg(feature = "private-enhance")]
+        #[cfg(any(feature = "private-enhance", test))]
         {
             let recovered: Vec<_> = decrypted
                 .ironwood_outputs()
