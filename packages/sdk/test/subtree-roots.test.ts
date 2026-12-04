@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fetchSubtreeRoots, nextRootsPoll, planSubtreeRoots, rootsPollIsFresh, SUBTREE_ROOTS_PAGE, SUBTREE_ROOTS_POLL_INTERVAL_MS, SUBTREE_ROOTS_RETRY_MS } from "../src/subtree-roots.ts";
+import { createSyncController } from "../src/wasm-client-sync.ts";
 
 const root = (i: number) => ({ completingHeight: 1000 + i, rootHash: `r${i}` });
 
@@ -120,4 +121,72 @@ test("a repeated root failure waits while the birthday frontier is still missing
   assert.equal(planSubtreeRoots(true, afterPrefix, now + 1_000, resumed), "done");
   assert.equal(planSubtreeRoots(false, afterPrefix, now + 1_000, resumed), "frontier");
   assert.equal(planSubtreeRoots(true, afterPrefix, now + 1_000, { sapling: 64, orchard: 64, ironwood: 0 }), "roots");
+});
+
+test("a saved root prefix stays in backoff across syncs", async () => {
+  const calls: Array<{ proto: string; at: number }> = [];
+  const cursor = { sapling: 0, orchard: 0, ironwood: 0 };
+  let phase: "down" | "prefix" = "down";
+  const root = (proto: string, at: number) => ({ completingHeight: 1_000 + at, rootHash: `${proto}-${at}` });
+  const session = {
+    kind: "local" as const,
+    scannedHeight: async () => 100,
+    birthday: async () => 2,
+    nextHeight: async () => 100,
+    treesReady: async () => true,
+    subtreeRootsStart: async () => ({ ...cursor }),
+    subtreeRootCounts: async () => ({ ...cursor }),
+    applySubtreeRoots: async (proto: "sapling" | "orchard", json: string) => {
+      const body = JSON.parse(json) as { startIndex: number; roots: unknown[] };
+      cursor[proto] = body.startIndex + body.roots.length;
+    },
+  };
+  const ctx = {
+    session,
+    currentSession: () => session,
+    rootsChecked: null as { failedStarts?: { sapling?: number; orchard?: number } } | null,
+    network: "regtest" as const,
+    opts: { requireBirthdayTreeState: false, verifyChainTip: false },
+    memoFetch: "off",
+    transparentScan: "off",
+    submissionPolicy: "explicit",
+    prewarmProvingKey: false,
+    rescanning: false,
+    syncLock: null,
+    onProgress: () => {},
+    bus: { emit: () => {} },
+    preferWorker: async () => {},
+    persist: async () => {},
+    assertSource: () => {},
+    retireFailedSession: () => {},
+    setDropTransparentPirCompletion: () => {},
+    dropTransparentPirCompletion: () => {},
+    snap: async () => ({
+      viewOnly: true,
+      scannedHeight: 100,
+      balance: { totalAvailable: 0, totalPending: 0, totalZec: "0", pendingZec: "0", orchardAvailable: 0, transparentAvailable: 0 },
+    }),
+    transport: {
+      tip: async () => 5,
+      subtreeRoots: async (proto: string, at: number) => {
+        calls.push({ proto, at });
+        if (phase === "down" || at > 0) throw new Error("503 light server unavailable");
+        return Array.from({ length: SUBTREE_ROOTS_PAGE }, (_, i) => root(proto, at + i));
+      },
+    },
+  };
+  const controller = createSyncController(ctx as never);
+  await controller.runSync();
+  assert.equal(cursor.sapling, 0);
+  phase = "prefix";
+  const beforePrefix = calls.length;
+  await controller.runSync();
+  assert.ok(calls.slice(beforePrefix).some((call) => call.at === SUBTREE_ROOTS_PAGE), "the second poll saved a page and then missed the next one");
+  assert.equal(cursor.sapling, SUBTREE_ROOTS_PAGE);
+  assert.equal(cursor.orchard, SUBTREE_ROOTS_PAGE);
+  assert.equal(ctx.rootsChecked?.failedStarts?.sapling, SUBTREE_ROOTS_PAGE);
+  assert.equal(ctx.rootsChecked?.failedStarts?.orchard, SUBTREE_ROOTS_PAGE);
+  const beforeBackoff = calls.length;
+  await controller.runSync();
+  assert.equal(calls.length, beforeBackoff, "the cursor sitting on the failed page is still inside the backoff");
 });
