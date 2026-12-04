@@ -202,14 +202,15 @@ export async function readSavedSnapshotKey(signal?: AbortSignal): Promise<string
 
 /** Validate a skipped checkpoint without cloning the saved wallet payload. */
 export async function assertSavedSnapshotCurrent(
-  generation: WalletGeneration, key: string, signal?: AbortSignal,
+  generation: WalletGeneration, key: string, signal?: AbortSignal, byteLength?: number,
 ): Promise<void> {
   await walletTransaction<void>("readonly", tx => {
     tx.request(tx.store.get(WALLET_GENERATION_KEY), value => {
       if (generationValue(value) !== generation) throw new WalletError("wallet_changed", "the saved wallet was replaced or forgotten");
       tx.request(tx.store.get(DEFAULT), value => {
         const ref = snapshotRef(value);
-        if (!ref || ref.key !== key || generationValue(ref.generation) !== generation) {
+        if (!ref || ref.key !== key || generationValue(ref.generation) !== generation
+          || (byteLength !== undefined && ref.byteLength !== byteLength)) {
           throw new WalletError("wallet_changed", "the wallet was saved by another tab");
         }
       });

@@ -280,7 +280,7 @@ export function createStorageController(ctx: Pick<WasmClientContext, "savedRevis
     const invalidated = () => operation.signal.aborted || epoch !== ctx.walletEpoch || generation !== runtime.runtimeState.persistGen;
     // Reuse a materialized save after checking that the same durable manifest is current.
     const read = saved?.key
-      ? assertSavedSnapshotCurrent(saved.generation, saved.key, operation.signal).then(() => saved)
+      ? assertSavedSnapshotCurrent(saved.generation, saved.key, operation.signal, saved.bytes.byteLength).then(() => saved)
       : readSavedSnapshotRecord(operation.signal);
     const record = await runtime.withTimeout(read, runtime.IDB_READ_MS, "IndexedDB wallet read timed out")
       .catch((error) => { if (operation.signal.aborted) return null; throw error; });
@@ -291,12 +291,26 @@ export function createStorageController(ctx: Pick<WasmClientContext, "savedRevis
     }
     if (!bytes) return false;
     const savedPreview = record?.preview;
-    const peeked = savedPreview?.scannedHeight == null ? runtime.peekSnapshotBytes(bytes) : savedPreview;
+    // Peek once before fromSnapshot. Hydration may transfer and detach this buffer.
+    const payloadPeek = runtime.peekSnapshotBytes(bytes);
+    const payloadHeight = payloadPeek?.scannedHeight;
+    const peeked = savedPreview?.scannedHeight == null ? payloadPeek : savedPreview;
+    const manifestNetwork = savedPreview?.network;
+    const payloadNetwork = payloadPeek?.network;
+    // A manifest can name this client's network while the checkpoint is another chain.
+    // Reject that before the session is published, or the next read returns the other wallet.
+    if (manifestNetwork && payloadNetwork && manifestNetwork !== payloadNetwork) {
+      throw new WalletError("invalid_network", "The saved wallet preview does not match its checkpoint.");
+    }
+    const checkpointNetwork = payloadNetwork || manifestNetwork;
+    if (checkpointNetwork && checkpointNetwork !== ctx.network) {
+      throw new WalletError("invalid_network", "The saved wallet uses a different network.");
+    }
     const verifyHeight = (got: number) => {
       let expected = peeked?.scannedHeight ?? 0;
-      // If the manifest and engine disagree, check the payload as for a legacy save.
+      // The manifest can run ahead of the checkpoint. Use the height copied before hydration.
       if (got + 32 < expected && peeked === savedPreview) {
-        expected = runtime.peekSnapshotBytes(bytes)?.scannedHeight ?? 0;
+        expected = payloadHeight ?? 0;
       }
       if (got + 32 < expected) {
         throw new Error(`snapshot height ${expected} did not survive hydrate (now ${got})`);
