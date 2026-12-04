@@ -33,7 +33,7 @@ export async function syncPublicData({ source, transport, transparent, memos, si
   const status: { transparent?: PublicDataStatus; memos?: PublicDataStatus } = {};
   const current = () => { signal.throwIfAborted(); assertCurrent(); };
   const snapshot = async () => {
-    const value = JSON.parse(await source.snapshotJson("")) as WalletSnapshot;
+    const value = JSON.parse(await source.snapshotJson("", true)) as WalletSnapshot;
     current();
     return value;
   };

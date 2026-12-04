@@ -103,7 +103,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       return;
     }
     try {
-      const w = await ctx.snap();
+      const w = await ctx.snap(true);
       report({
         ...partial,
         paintWallet: true,
@@ -332,7 +332,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
         throw new Error("Privacy settings changed during retrieval");
     };
     if (usesCompactTransparent && ctx.transport.transparentBlocks && source.applyTransparentBlocks) {
-      const state = await ctx.snap();
+      const state = await ctx.snap(true);
       assertCombinedTransparentCurrent();
       if ((state.transparentScanHeight ?? birthday - 1) === start - 1) {
         const info = await abortable(signal, async () => ctx.transport.info?.(signal)).catch(() => undefined);

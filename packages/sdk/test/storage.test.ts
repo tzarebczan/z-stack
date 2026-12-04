@@ -3,7 +3,7 @@ import { test, type TestContext } from "node:test";
 import { setImmediate as turn } from "node:timers/promises";
 import { serialize } from "node:v8";
 import { WalletError, type WalletSnapshot } from "@z-stack/core";
-import { abortSnapshotWrites, advanceWalletGeneration, clearSavedSnapshot, clearSavedWallet, peekSavedSnapshot, readSavedSnapshot, readSavedSnapshotRecord, readWalletGeneration, saveWalletSnapshot } from "../src/snapshot-storage.ts";
+import { abortSnapshotWrites, advanceWalletGeneration, assertSavedSnapshotCurrent, clearSavedSnapshot, clearSavedWallet, peekSavedSnapshot, readSavedSnapshot, readSavedSnapshotRecord, readWalletGeneration, saveWalletSnapshot } from "../src/snapshot-storage.ts";
 import { prepareSnapshotReplacement } from "../src/snapshot-storage.ts";
 import { WALLET_GENERATION_KEY } from "../src/wallet-storage.ts";
 import { attachScanWorker, localScanSession, restartScanWorker, workerScanSession } from "../src/scan-host.ts";
@@ -52,7 +52,9 @@ test("saved preview reads no snapshot bytes and hydration clones exactly one ful
   assert.equal(db.clonedBytes, 0);
   assert.deepEqual(db.reads.filter(key => key !== WALLET_GENERATION_KEY), ["default"]);
   assert.equal(db.keyReads.length, 1);
-  assert.deepEqual(await readSavedSnapshot(), bytes);
+  const record = await readSavedSnapshotRecord();
+  assert.deepEqual(record?.bytes, bytes);
+  assert.deepEqual(record?.preview, shown);
   assert.equal(db.clonedBytes, bytes.byteLength);
 });
 
@@ -256,6 +258,79 @@ test("another wallet generation's leftover does not block the new wallet's first
   assert.deepEqual(await readSavedSnapshot(), new Uint8Array([9]));
 });
 
+test("a changed manifest length rejects a cached snapshot", async (t) => {
+  const db = installDb(t);
+  const bytes = new Uint8Array([1, 2, 3, 4]);
+  await saveWalletSnapshot(bytes, preview(), () => true);
+  const record = await readSavedSnapshotRecord();
+  assert.ok(record?.key);
+  const ref = db.records.get("default") as { byteLength: number };
+  ref.byteLength = bytes.byteLength + 1;
+  await assert.rejects(
+    assertSavedSnapshotCurrent(record.generation, record.key, undefined, record.bytes.byteLength),
+    (error: unknown) => error instanceof WalletError && error.code === "wallet_changed",
+  );
+  ref.byteLength = bytes.byteLength;
+  await assertSavedSnapshotCurrent(record.generation, record.key, undefined, record.bytes.byteLength);
+});
+
+function checkpoint(network: string, height: number): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify({
+    magic: "zstk1", network, unifiedAddress: "uregtest-fixture", birthday: 1, scannedHeight: height, notes: [],
+  }));
+}
+
+function engineFor(parsed: { network?: string; scannedHeight?: number }) {
+  const json = () => JSON.stringify({ ...preview(parsed.scannedHeight), network: parsed.network, unifiedAddress: "uregtest-fixture" });
+  return {
+    scannedHeight: () => parsed.scannedHeight ?? 0,
+    snapshotJson: json,
+    summaryJson: json,
+    free() {},
+  };
+}
+
+test("a manifest for this network cannot publish a checkpoint from another network", async (t) => {
+  installDb(t);
+  let hydrated = 0;
+  attachWasmBindings({
+    WasmWallet: { fromSnapshot() { hydrated++; throw new Error("checkpoint must not hydrate"); } },
+  } as never);
+  await saveWalletSnapshot(checkpoint("testnet", 10), preview(10), () => true);
+  const client = createWasmClient({ unlockPolicy: "session", memoFetch: "auto", network: "regtest", autoShield: false, transport: {
+    kind: "mock", label: "mock", tip: async () => 10, blocks: async () => new Uint8Array(),
+  } });
+  t.after(() => client.dispose());
+  await assert.rejects(
+    client.loadSavedWallet(),
+    (error: unknown) => error instanceof WalletError && error.code === "invalid_network",
+  );
+  assert.equal(hydrated, 0);
+  assert.equal((await client.getWallet()).network, "regtest");
+  assert.equal(hydrated, 0);
+});
+
+test("a stale manifest height uses the checkpoint height copied before hydration detaches it", async (t) => {
+  installDb(t);
+  attachWasmBindings({
+    WasmWallet: {
+      fromSnapshot(bytes: Uint8Array) {
+        const parsed = JSON.parse(new TextDecoder().decode(bytes)) as { network?: string; scannedHeight?: number };
+        bytes.buffer.transfer(0);
+        return engineFor(parsed);
+      },
+    },
+  } as never);
+  await saveWalletSnapshot(checkpoint("regtest", 10), preview(100), () => true);
+  const client = createWasmClient({ unlockPolicy: "session", memoFetch: "auto", network: "regtest", autoShield: false, transport: {
+    kind: "mock", label: "mock", tip: async () => 10, blocks: async () => new Uint8Array(),
+  } });
+  t.after(() => client.dispose());
+  const loaded = await client.loadSavedWallet();
+  assert.equal(loaded?.network, "regtest");
+  assert.equal(loaded?.scannedHeight, 10);
+});
+
 test("local persistence captures snapshot and preview before another job can mutate the wallet", async () => {
   let height = 4;
   const session = localScanSession({
@@ -266,6 +341,15 @@ test("local persistence captures snapshot and preview before another job can mut
   assert.equal(height, 5);
   assert.equal(captured.bytes[0], 4);
   assert.equal(JSON.parse(captured.previewJson).scannedHeight, 4);
+
+  const summaryOnly = localScanSession({
+    toSnapshot: () => new Uint8Array([height]),
+    snapshotJson: () => JSON.stringify({ ...preview(), transactions: [] }),
+    summaryJson: () => JSON.stringify(preview(height)),
+  } as never);
+  assert.equal(JSON.parse(await summaryOnly.snapshotJson("")).transactions.length, 0);
+  assert.equal(JSON.parse(await summaryOnly.snapshotJson("", true)).transactions, undefined);
+  assert.equal(JSON.parse((await summaryOnly.persistenceSnapshot()).previewJson).transactions, undefined);
 });
 
 test("device forget frees local Rust wallets and old clients cannot resurrect the saved wallet", async (t) => {

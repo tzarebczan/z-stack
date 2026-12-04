@@ -401,6 +401,13 @@ pub struct TxAgg {
 }
 
 impl TxAgg {
+    pub(super) fn expired_unmined(&self, scanned_height: u32) -> bool {
+        self.mined_height.is_none()
+            && self
+                .expiry_height
+                .is_some_and(|expiry| expiry > 0 && expiry <= scanned_height)
+    }
+
     pub(crate) fn has_shielded_activity(&self) -> bool {
         self.is_shielding
             || self.outgoing_shielded_zat > 0
@@ -932,6 +939,8 @@ pub struct WebWallet {
     pub(crate) prior: Option<PriorMeta>,
     notes: Vec<TrackedNote>,
     txs: BTreeMap<String, TxAgg>,
+    // Older or imported snapshots can contain keys outside canonical wire hex.
+    legacy_history_keys: bool,
     note_scan_index: Option<NoteScanIndex>,
     tx_scan_index: Option<HashSet<[u8; 32]>>,
     pub(crate) spend_notes: Vec<StoredNote>,
@@ -1018,6 +1027,7 @@ impl WebWallet {
             prior: None,
             notes: Vec::new(),
             txs: BTreeMap::new(),
+            legacy_history_keys: false,
             note_scan_index: None,
             tx_scan_index: None,
             spend_notes: Vec::new(),
@@ -1253,7 +1263,7 @@ impl WebWallet {
             if skip_pending.contains(&n.txid) {
                 continue;
             }
-            let agg = self.txs.entry(n.txid.clone()).or_default();
+            let agg = self.track_tx(&n.txid);
             if agg.mined_height.is_none() && n.mined_height > 0 {
                 agg.mined_height = Some(n.mined_height);
             }
@@ -1263,11 +1273,10 @@ impl WebWallet {
                     if skip_pending.contains(spent_in) {
                         continue;
                     }
-                    let spent_txid = spent_in.clone();
                     let pool = n.pool.clone();
                     let v = n.value_zat;
                     let height = n.spent_height;
-                    let s = self.txs.entry(spent_txid).or_default();
+                    let s = self.track_tx(spent_in);
                     bump_spent(s, &pool, v);
                     if s.mined_height.is_none() {
                         s.mined_height = height;
@@ -1286,7 +1295,12 @@ impl WebWallet {
             }
         }
         for u in &utxos {
-            let agg = self.txs.entry(u.txid.clone()).or_default();
+            #[cfg(feature = "transparent-pir")]
+            let pir_owned = self
+                .transparent_pir
+                .projected_outputs
+                .contains(&format!("r:{}:{}", u.txid, u.index));
+            let agg = self.track_tx(&u.txid);
             if agg.mined_height.is_none() && u.height > 0 {
                 agg.mined_height = Some(u.height);
             }
@@ -1301,11 +1315,7 @@ impl WebWallet {
                 received.saturating_sub(pir_receipts.get(u.txid.as_str()).copied().unwrap_or(0));
             agg.received_zat = agg.received_zat.max(received);
             #[cfg(feature = "transparent-pir")]
-            let owned = self
-                .transparent_pir
-                .projected_outputs
-                .contains(&format!("r:{}:{}", u.txid, u.index))
-                && !agg.accounted_transparent_receipts.contains_key(&u.index);
+            let owned = pir_owned && !agg.accounted_transparent_receipts.contains_key(&u.index);
             #[cfg(not(feature = "transparent-pir"))]
             let owned = false;
             if !owned && agg.received_notes == 0 {
@@ -1313,9 +1323,8 @@ impl WebWallet {
             }
             if u.spent {
                 if let Some(spent_in) = u.spent_in.as_ref() {
-                    let spent_txid = spent_in.clone();
                     let v = u.value_zat;
-                    let s = self.txs.entry(spent_txid).or_default();
+                    let s = self.track_tx(spent_in);
                     bump_spent(s, "transparent", v);
                     s.is_shielding = s.is_shielding
                         || s.orchard_received + s.sapling_received + s.ironwood_received > 0;
@@ -1724,6 +1733,7 @@ impl WebWallet {
             prior: snap.prior,
             notes: snap.notes,
             txs: snap.txs,
+            legacy_history_keys: false,
             note_scan_index: None,
             tx_scan_index: None,
             spend_notes: snap.spend_notes,
@@ -1878,6 +1888,7 @@ impl WebWallet {
             w.transparent_pir.durable = w.transparent_pir.checkpoint_id.is_some();
         }
         w.recompute_pool_fields();
+        w.legacy_history_keys |= w.txs.keys().any(|id| !history::canonical_key(id));
         Ok(w)
     }
 
@@ -1974,7 +1985,14 @@ impl WebWallet {
         status: Option<crate::HistoryStatusFilter>,
         txid: Option<&str>,
     ) -> Vec<HistoryEntry> {
-        history::entries(&self.txs, limit, self.scanned_height, status, txid)
+        history::entries(
+            &self.txs,
+            limit,
+            self.scanned_height,
+            status,
+            txid,
+            self.legacy_history_keys,
+        )
     }
 
     pub fn history_json(&self, limit: usize) -> serde_json::Value {
@@ -2478,6 +2496,7 @@ impl WebWallet {
             .map(|u| (u.txid.as_str(), u.index))
             .collect();
         // Unmined sends/shields: change isn't in `notes` until the compact block is scanned.
+        let mut note_txids = None;
         for (txid, agg) in &self.txs {
             if conflicts.contains(txid) {
                 continue;
@@ -2496,7 +2515,19 @@ impl WebWallet {
             if agg.mined_height.is_some() || agg.received_zat == 0 || self.expired_unmined(agg) {
                 continue;
             }
-            if self.notes.iter().any(|n| n.txid == *txid) {
+            let has_note = if let Some(index) = &self.note_scan_index {
+                index.outputs.contains_key(txid)
+            } else {
+                note_txids
+                    .get_or_insert_with(|| {
+                        self.notes
+                            .iter()
+                            .map(|note| note.txid.as_str())
+                            .collect::<HashSet<_>>()
+                    })
+                    .contains(txid.as_str())
+            };
+            if has_note {
                 continue;
             }
             sapling_p = sapling_p.saturating_add(agg.sapling_received);
@@ -2709,6 +2740,12 @@ impl WebWallet {
     }
 
     pub fn wallet_snapshot(&self, server: &str) -> serde_json::Value {
+        let mut summary = self.wallet_summary(server);
+        summary["transactions"] = self.history_json(40);
+        summary
+    }
+
+    pub fn wallet_summary(&self, server: &str) -> serde_json::Value {
         let b = self.balance();
         let zip = zip321_uri(&self.unified_address, None).unwrap_or_default();
         let policy = crate::confirmations_policy(self.network);
@@ -2747,7 +2784,6 @@ impl WebWallet {
                 "untrusted": u32::from(policy.untrusted()),
                 "zeroConfShield": zero_conf_shield,
             },
-            "transactions": self.history(40).iter().map(|e| e.to_json()).collect::<Vec<_>>(),
             "balance": {
                 "saplingAvailable": b.sapling_available,
                 "orchardAvailable": b.orchard_available,
@@ -2899,6 +2935,7 @@ impl WebWallet {
 
     #[cfg(test)]
     pub(crate) fn txs_mut(&mut self) -> &mut BTreeMap<String, TxAgg> {
+        self.legacy_history_keys = true;
         self.tx_scan_index = None;
         &mut self.txs
     }
@@ -2908,6 +2945,7 @@ impl WebWallet {
     }
 
     pub(crate) fn track_tx(&mut self, txid: &str) -> &mut TxAgg {
+        self.legacy_history_keys = self.legacy_history_keys || !history::canonical_key(txid);
         if let Some(index) = &mut self.tx_scan_index {
             if let Some(raw) = scan_key(txid) {
                 index.insert(raw);
@@ -3478,6 +3516,7 @@ impl WebWallet {
         self.prior = None;
         self.notes.clear();
         self.txs.clear();
+        self.legacy_history_keys = false;
         self.note_scan_index = None;
         self.tx_scan_index = None;
         self.spend_notes.clear();
@@ -3638,10 +3677,7 @@ impl WebWallet {
     }
 
     fn expired_unmined(&self, agg: &TxAgg) -> bool {
-        agg.mined_height.is_none()
-            && agg
-                .expiry_height
-                .is_some_and(|expiry| expiry > 0 && expiry <= self.scanned_height)
+        agg.expired_unmined(self.scanned_height)
     }
 
     /// Return inputs reserved by our transactions that expired unmined, as

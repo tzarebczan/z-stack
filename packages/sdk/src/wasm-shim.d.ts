@@ -83,6 +83,7 @@ declare module "./generated/z_wasm.js" {
     history(limit: number): string;
     historyQuery(limit: number, status: string, txid: string): string;
     snapshotJson(server: string): string;
+    summaryJson?(server: string): string;
     scannedHeight(): number;
     birthday(): number;
     nextHeight(): number;
@@ -163,6 +164,7 @@ declare module "./generated-mt/z_wasm.js" {
     history(limit: number): string;
     historyQuery(limit: number, status: string, txid: string): string;
     snapshotJson(server: string): string;
+    summaryJson?(server: string): string;
     scannedHeight(): number;
     birthday(): number;
     nextHeight(): number;

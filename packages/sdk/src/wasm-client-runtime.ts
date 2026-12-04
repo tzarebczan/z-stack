@@ -206,6 +206,7 @@ export type WasmWalletHandle = {
   history: (limit: number) => string;
   historyQuery?: (limit: number, status: string, txid: string) => string;
   snapshotJson: (server: string) => string;
+  summaryJson?: (server: string) => string;
   scannedHeight: () => number;
   birthday: () => number;
   nextHeight: () => number;
@@ -447,7 +448,9 @@ export type WasmClientOpts = {
 
 export { validateBirthdayInput };
 
-export type WasmClient = EngineClient & {
+export type WasmClient = Omit<EngineClient, "getWallet"> & {
+  /** Read the wallet state, optionally skipping recent transaction history. */
+  getWallet(options?: { includeHistory?: boolean }): Promise<WalletSnapshot>;
   /** Explicitly resend exact Rust-owned saved bytes. No signing/unlock or policy change.
    * Acknowledgement leaves the transaction pending until canonical confirmation.
    * Every failure preserves its original durable receipt and input reservations. */
