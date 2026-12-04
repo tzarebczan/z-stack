@@ -917,7 +917,8 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
           ]);
           try {
             const page = (at: number) => abortable(rootsSignal, () => ctx.transport.subtreeRoots!(proto, at, rootsSignal, SUBTREE_ROOTS_PAGE));
-            return { proto, startIndex, roots: await fetchSubtreeRoots(page, startIndex, wait), failed: false };
+            const fetchedRoots = await fetchSubtreeRoots(page, startIndex, wait);
+            return { proto, startIndex, roots: fetchedRoots.roots, failed: fetchedRoots.failed };
           } catch {
             // Roots only let the scan skip hashing note-free shards.
             wait.throwIfAborted();

@@ -448,9 +448,11 @@ export function localScanSession(
     },
     transparentAddress: async () => w().transparentAddress(),
     transparentScanScope: async () => {
-      const scope = w().transparentScanScope;
-      if (typeof scope !== "function") throw new Error("this wasm build cannot report the transparent scan scope");
-      return scope();
+      const wallet = w();
+      if (typeof wallet.transparentScanScope !== "function") throw new Error("this wasm build cannot report the transparent scan scope");
+      // Keep the wallet as the receiver. An unbound call rejects in the browser,
+      // and the sync controller then treats every scope as the external address.
+      return wallet.transparentScanScope();
     },
     forget: async () => {
       current?.free?.();

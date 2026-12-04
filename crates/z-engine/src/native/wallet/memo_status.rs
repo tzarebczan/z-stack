@@ -115,6 +115,9 @@ fn discovery_queue_decodes(conn: &rusqlite::Connection) -> bool {
 }
 
 /// `query_type = 1` is enhancement on the pinned `zakura-client-sqlite` 0.1.0-rc7.
+/// Private queues keep the protected-route predicate from that build's work
+/// query. A protected transaction's ordinary retrieval row is not pending:
+/// it would override an outgoing memo that no retrieval will run.
 fn classify_page(
     conn: &rusqlite::Connection,
     txids: &[[u8; 32]],
@@ -130,27 +133,40 @@ fn classify_page(
             SELECT t.txid AS txid, 1 AS kind
               FROM ironwood_enhance_discovery_queue q
               JOIN transactions t ON t.id_tx = q.transaction_id
-             WHERE t.txid IN ({marks})
+              JOIN ironwood_enhance_routing r ON r.transaction_id = t.id_tx
+             WHERE r.route = 0 AND t.raw IS NULL AND t.mined_height IS NOT NULL
+               AND t.txid IN ({marks})
             UNION ALL
             SELECT t.txid, 1
               FROM ironwood_memo_retrieval_queue q
               JOIN ironwood_received_notes rn ON rn.id = q.received_note_id
               JOIN transactions t ON t.id_tx = rn.transaction_id
-             WHERE t.txid IN ({marks})
+              JOIN ironwood_enhance_routing r ON r.transaction_id = t.id_tx
+             WHERE r.route = 0 AND t.raw IS NULL AND t.mined_height IS NOT NULL
+               AND t.txid IN ({marks})
             UNION ALL
             SELECT t.txid, 1
               FROM ironwood_enhance_metadata_queue q
               JOIN transactions t ON t.id_tx = q.transaction_id
-             WHERE t.txid IN ({marks})
+              JOIN ironwood_enhance_routing r ON r.transaction_id = t.id_tx
+             WHERE r.route = 0 AND t.raw IS NULL AND t.mined_height IS NOT NULL
+               AND t.txid IN ({marks})
             UNION ALL
             SELECT t.txid, CASE WHEN q.not_recoverable = 1 THEN 0 ELSE 1 END
               FROM ironwood_enhance_outgoing_queue q
               JOIN transactions t ON t.id_tx = q.transaction_id
-             WHERE t.txid IN ({marks})
+              JOIN ironwood_enhance_routing r ON r.transaction_id = t.id_tx
+             WHERE r.route = 0 AND t.raw IS NULL AND t.mined_height IS NOT NULL
+               AND t.txid IN ({marks})
             UNION ALL
             SELECT q.txid, 1
               FROM tx_retrieval_queue q
+              LEFT JOIN transactions t ON t.txid = q.txid
              WHERE q.query_type = 1 AND q.txid IN ({marks})
+               AND NOT EXISTS (
+                    SELECT 1 FROM ironwood_enhance_routing p
+                     WHERE p.transaction_id = t.id_tx AND p.route = 0
+               )
         )"
     );
     let mut bound = Vec::with_capacity(txids.len() * 5);

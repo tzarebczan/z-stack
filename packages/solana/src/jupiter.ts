@@ -216,11 +216,15 @@ export async function prepareJupiterSwap(options: { build: unknown; intent: Jupi
     if (key.toBase58() === intent.owner) ownerLamports += delta;
     if (key.toBase58() === intent.payer) sponsorLamports += delta;
     const expectedSize = ataSizes.get(key.toBase58());
-    if (!pre && post && expectedSize !== undefined) {
+    // An idempotent create can top up a system account that already holds
+    // lamports. Count that shortfall, not the full rent and not zero.
+    if (post && expectedSize !== undefined && !preToken) {
       if (post.data.length !== expectedSize) throw new Error('Unexpected created account size.');
+      if (pre && (pre.data.length !== 0 || !pre.owner.equals(SystemProgram.programId))) throw new Error('Unexpected created account size.');
       const rent = rents.get(expectedSize);
       if (rent === undefined) throw new Error('Unexpected created account size.');
-      createdAtaRent += rent;
+      const already = pre ? safeLamports(pre.lamports) : 0n;
+      createdAtaRent += already >= rent ? 0n : rent - already;
     }
     if (preToken?.owner.toBase58() === intent.payer && intent.payer !== intent.owner && (!postToken || !unchangedAuthority(preToken, postToken) || preToken.amount !== postToken.amount)) throw new Error('Sponsor token account changed.');
     if (preToken?.owner.toBase58() === intent.owner) {

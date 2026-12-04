@@ -390,6 +390,7 @@ for (const outcome of ["resolve", "reject"] as const) {
       session: {}, snap: () => snapshot,
       onProgress: () => emitted.push("progress"),
       bus: { emit: (name: string) => emitted.push(name) },
+      setDropTransparentPirCompletion() {},
     } as never);
     const pending = controller.paintNoteBalance({ stage: "scanning" } as never);
     cancelWasmSync();
@@ -407,6 +408,7 @@ test("a progress callback cancelling sync prevents its subsequent sync event", a
     session, currentSession: () => session, preferWorker: async () => {},
     onProgress: () => { emitted.push("progress"); cancelWasmSync(); },
     bus: { emit: (name: string) => emitted.push(name) },
+    setDropTransparentPirCompletion() {},
   } as never);
   await assert.rejects(controller.runSync(), /sync cancelled/);
   assert.deepEqual(emitted, ["progress"]);
@@ -418,6 +420,7 @@ test("a sync event cancelling progress prevents its subsequent balance event", a
     session: {}, snap: async () => ({ balance: { totalAvailable: 10 } }),
     onProgress: () => emitted.push("progress"),
     bus: { emit: (name: string) => { emitted.push(name); cancelWasmSync(); } },
+    setDropTransparentPirCompletion() {},
   } as never);
   await controller.paintNoteBalance({ stage: "scanning" } as never);
   assert.deepEqual(emitted, ["progress", "sync"]);

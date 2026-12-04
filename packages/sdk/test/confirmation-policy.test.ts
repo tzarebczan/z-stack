@@ -53,6 +53,20 @@ function scanFixture() {
   return { handle, calls };
 }
 
+test("local scan scope calls the wallet method with its receiver", async () => {
+  const { handle } = scanFixture();
+  const wallet = {
+    ...handle,
+    marker: "wallet",
+    transparentScanScope(this: { marker: string }) {
+      if (this?.marker !== "wallet") throw new Error("lost wallet receiver");
+      return "ext:4,int:1,eph:0";
+    },
+  };
+  const session = localScanSession(wallet);
+  assert.equal(await session.transparentScanScope!(), "ext:4,int:1,eph:0");
+});
+
 test("scan session forwards exact confirmation, filtered history, and checked rewind policy", async () => {
   const { handle, calls } = scanFixture(), session = localScanSession(handle);
   await session.balanceWithConfirmations(6);

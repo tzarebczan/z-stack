@@ -189,9 +189,17 @@ fn binary_snapshot_round_trips_legacy_state_and_rejects_bad_frames() {
     obj.remove("pendingTxs");
     obj.remove("transparentPir");
     assert!(WebWallet::from_snapshot(&serde_json::to_vec(&json).unwrap()).is_ok());
-    for key in ["spendNotes", "pendingTxs", "transparentPir"] {
+    // JSON still defaults these. Binary requires the keys the build persists.
+    // A native-only build does not write `transparentPir`, so it cannot be
+    // required there.
+    for key in ["spendNotes", "pendingTxs"] {
         let err = snapshot_error(&binary_without_key(&binary, key));
         assert!(err.contains("omits required state"), "{key}: {err}");
+    }
+    #[cfg(feature = "transparent-pir")]
+    {
+        let err = snapshot_error(&binary_without_key(&binary, "transparentPir"));
+        assert!(err.contains("omits required state"), "{err}");
     }
 }
 

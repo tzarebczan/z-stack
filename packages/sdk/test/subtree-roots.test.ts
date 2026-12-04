@@ -28,8 +28,9 @@ function server(count: number, opts: { honorsLimit?: boolean; failAt?: Map<numbe
 
 test("fetches every root from the start shard in pages, several in flight", async () => {
   const s = server(100);
-  const roots = await fetchSubtreeRoots(s.page, 37);
-  assert.deepEqual(roots, Array.from({ length: 63 }, (_, k) => root(37 + k)));
+  const fetched = await fetchSubtreeRoots(s.page, 37);
+  assert.equal(fetched.failed, false);
+  assert.deepEqual(fetched.roots, Array.from({ length: 63 }, (_, k) => root(37 + k)));
   assert.equal(s.calls[0], 37);
   assert.ok(s.maxOpen() > 1, "pages after the first overlap");
   assert.ok(s.calls.every((at) => at >= 37), "never asks for shards before the start");
@@ -37,24 +38,28 @@ test("fetches every root from the start shard in pages, several in flight", asyn
 
 test("a start at the tip shard costs one request", async () => {
   const s = server(40);
-  assert.deepEqual(await fetchSubtreeRoots(s.page, 40), []);
+  assert.deepEqual(await fetchSubtreeRoots(s.page, 40), { roots: [], failed: false });
   assert.deepEqual(s.calls, [40]);
 });
 
 test("a pipe that ignores maxEntries is asked once", async () => {
   const s = server(30, { honorsLimit: false });
-  const roots = await fetchSubtreeRoots(s.page, 5);
-  assert.equal(roots.length, 25);
+  const fetched = await fetchSubtreeRoots(s.page, 5);
+  assert.equal(fetched.failed, false);
+  assert.equal(fetched.roots.length, 25);
   assert.deepEqual(s.calls, [5]);
 });
 
 test("a transient failure is retried; a persistent one keeps the prefix", async () => {
   const retried = server(80, { failAt: new Map([[32, 1]]) });
-  assert.equal((await fetchSubtreeRoots(retried.page, 0)).length, 80);
+  const recovered = await fetchSubtreeRoots(retried.page, 0);
+  assert.equal(recovered.failed, false);
+  assert.equal(recovered.roots.length, 80);
 
   const broken = server(80, { failAt: new Map([[32, 2]]) });
-  const roots = await fetchSubtreeRoots(broken.page, 0);
-  assert.deepEqual(roots, Array.from({ length: 32 }, (_, k) => root(k)), "contiguous prefix only");
+  const fetched = await fetchSubtreeRoots(broken.page, 0);
+  assert.equal(fetched.failed, true);
+  assert.deepEqual(fetched.roots, Array.from({ length: 32 }, (_, k) => root(k)), "contiguous prefix only");
 });
 
 test("cancellation propagates instead of returning a partial list", async () => {
