@@ -5,6 +5,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { wasmCacheIdentity, validateWasm } from "./ci-wasm-cache.mjs";
+import { encodeWasmRustFlags } from "./wasm-build-inputs.mjs";
+
+test("WASM path remaps preserve argument boundaries and encoded user flags", () => {
+  const checkout = join(tmpdir(), "sdk checkout with spaces");
+  const cargoHome = join(tmpdir(), "new cargo home");
+  const sysroot = join(tmpdir(), "compiler sysroot");
+  const flags = ["-Ctarget-feature=+atomics", '--cfg=getrandom_backend="wasm_js"'];
+  const env = { CARGO_ENCODED_RUSTFLAGS: "-C\x1fdebuginfo=1", RUSTFLAGS: "ignored" };
+  assert.deepEqual(encodeWasmRustFlags({ checkout, cargoHome, sysroot, flags, env }).split("\x1f"), [
+    "-C", "debuginfo=1", ...flags, `--remap-path-prefix=${checkout}=/z-stack`,
+    `--remap-path-prefix=${cargoHome}=/cargo`, `--remap-path-prefix=${sysroot}=/rust`,
+  ]);
+});
 
 test("WASM reuse is bound to source, both compiler builds and wasm-pack", () => {
   const key = wasmCacheIdentity("source", ["stable compiler", "nightly compiler"], "0.15.0");

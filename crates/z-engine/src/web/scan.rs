@@ -36,8 +36,10 @@ struct Head {
     orch: u32,
     iron: u32,
     shielded: bool,
+    /// Only txids already present in `self.txs` (avoids per-tx hex allocations).
     txids: Vec<String>,
-    spends: Vec<(String, Vec<u8>)>,
+    /// Raw `(txid_bytes, nullifier_bytes)` pairs (zero heap allocations per spend).
+    spends: Vec<([u8; 32], [u8; 32])>,
     enhance: Vec<super::private_enhance::CompactEnhanceAction>,
 }
 
@@ -302,13 +304,13 @@ impl WebWallet {
         for tx in &block.vtx {
             let txid = to_hex(&tx.txid);
             for s in &tx.spends {
-                spends_found += self.mark_spent(&s.nf, &txid, height);
+                spends_found += self.mark_spent(&s.nf, &txid, height, block.time);
             }
             for a in &tx.actions {
-                spends_found += self.mark_spent(&a.nullifier, &txid, height);
+                spends_found += self.mark_spent(&a.nullifier, &txid, height, block.time);
             }
             for a in &tx.ironwood_actions {
-                spends_found += self.mark_spent(&a.nullifier, &txid, height);
+                spends_found += self.mark_spent(&a.nullifier, &txid, height, block.time);
             }
         }
 
@@ -381,7 +383,7 @@ impl WebWallet {
     /// expired once `expiry_height` is reached and releases its inputs.
     fn note_included(&mut self, height: u32, time: u32, txids: &[String]) {
         for txid in txids {
-            let Some(agg) = self.txs_mut().get_mut(txid) else {
+            let Some(agg) = self.tracked_tx_mut(txid) else {
                 continue;
             };
             if agg.mined_height.is_none() {
@@ -442,6 +444,9 @@ impl WebWallet {
         let n = blocks.len();
         let mut decrypts = Decrypts::new(network, n);
 
+        // Keep raw identifiers indexed across batches without serializing derived state.
+        self.prepare_tx_scan_index();
+
         let mut heads = Vec::with_capacity(n);
         for (i, block) in blocks.into_iter().enumerate() {
             let height = block.height as u32;
@@ -456,19 +461,31 @@ impl WebWallet {
                 None => (0, 0, 0),
             };
             if shielded {
-                let mut txids = Vec::with_capacity(block.vtx.len());
+                let mut txids = Vec::new();
                 let mut spends = Vec::new();
                 for tx in &block.vtx {
-                    let txid = to_hex(&tx.txid);
-                    txids.push(txid.clone());
-                    for s in &tx.spends {
-                        spends.push((txid.clone(), s.nf.clone()));
-                    }
-                    for a in &tx.actions {
-                        spends.push((txid.clone(), a.nullifier.clone()));
-                    }
-                    for a in &tx.ironwood_actions {
-                        spends.push((txid.clone(), a.nullifier.clone()));
+                    let txid_arr: Option<[u8; 32]> = tx.txid.as_slice().try_into().ok();
+                    if let Some(arr) = txid_arr {
+                        if self.is_tracked_tx(&arr) {
+                            txids.push(to_hex(&tx.txid));
+                        }
+                        for s in &tx.spends {
+                            if let Ok(nf) = <[u8; 32]>::try_from(s.nf.as_slice()) {
+                                spends.push((arr, nf));
+                            }
+                        }
+                        for a in &tx.actions {
+                            if let Ok(nf) = <[u8; 32]>::try_from(a.nullifier.as_slice()) {
+                                spends.push((arr, nf));
+                            }
+                        }
+                        for a in &tx.ironwood_actions {
+                            if let Ok(nf) = <[u8; 32]>::try_from(a.nullifier.as_slice()) {
+                                spends.push((arr, nf));
+                            }
+                        }
+                    } else if self.is_tracked_tx(&tx.txid) {
+                        txids.push(to_hex(&tx.txid));
                     }
                 }
                 heads.push(Head {
@@ -485,6 +502,12 @@ impl WebWallet {
                 });
                 decrypts.push(self, i, block)?;
             } else {
+                let mut txids = Vec::new();
+                for tx in &block.vtx {
+                    if self.is_tracked_tx(&tx.txid) {
+                        txids.push(to_hex(&tx.txid));
+                    }
+                }
                 heads.push(Head {
                     height,
                     time: block.time,
@@ -493,7 +516,7 @@ impl WebWallet {
                     orch,
                     iron,
                     shielded: false,
-                    txids: block.vtx.iter().map(|t| to_hex(&t.txid)).collect(),
+                    txids,
                     spends: Vec::new(),
                     enhance: Vec::new(),
                 });
@@ -516,8 +539,12 @@ impl WebWallet {
             let head = &heads[i];
             let sc = decrypts.take(i)?;
             let mut spends_found = 0u32;
-            for (txid, nf) in &head.spends {
-                spends_found += self.mark_spent(nf, txid, head.height);
+            for (txid_bytes, nf_bytes) in &head.spends {
+                if let Some(note_idx) = self.tracked_note_index(nf_bytes) {
+                    let txid = to_hex(txid_bytes);
+                    spends_found +=
+                        self.mark_spent_at(note_idx, nf_bytes, &txid, head.height, head.time);
+                }
             }
             match sc {
                 DecryptOut::Empty {
@@ -562,6 +589,13 @@ impl WebWallet {
                             "ironwood",
                             wtx.ironwood_outputs(),
                         )?;
+                        if head.time != 0 {
+                            if let Some(agg) = self.tracked_tx_mut(&txid) {
+                                if agg.block_time.is_none() {
+                                    agg.block_time = Some(head.time);
+                                }
+                            }
+                        }
                     }
                     self.append_sapling(head.height, sc.sapling().commitments())?;
                     self.append_orchard(head.height, sc.orchard().commitments())?;
@@ -655,7 +689,51 @@ impl WebWallet {
         Ok(())
     }
 
-    fn mark_spent(&mut self, nf: &[u8], spent_in: &str, height: u32) -> u32 {
+    fn mark_spent_at(
+        &mut self,
+        note_idx: usize,
+        nf: &[u8],
+        spent_in: &str,
+        height: u32,
+        time: u32,
+    ) -> u32 {
+        let nf_hex = to_hex(nf);
+        let mut newly = false;
+        let mut value = 0u64;
+        if let Some(n) = self.note_status_mut().get_mut(note_idx) {
+            if n.nf == nf_hex {
+                if !n.spent {
+                    n.spent = true;
+                    n.spent_in = Some(spent_in.to_string());
+                    n.spent_height = Some(height);
+                    value = n.value_zat;
+                    newly = true;
+                } else if n.spent_height.is_none() {
+                    n.spent_in = Some(spent_in.to_string());
+                    n.spent_height = Some(height);
+                }
+            } else {
+                return self.mark_spent(nf, spent_in, height, time);
+            }
+        } else {
+            return self.mark_spent(nf, spent_in, height, time);
+        }
+        self.mark_spend_nf(&nf_hex, Some(spent_in));
+        #[cfg(feature = "transparent-pir")]
+        self.transparent_pir.projected_transactions.remove(spent_in);
+        let agg = self.track_tx(spent_in);
+        agg.mined_height = Some(height);
+        if time != 0 && agg.block_time.is_none() {
+            agg.block_time = Some(time);
+        }
+        if newly {
+            agg.spent_zat = agg.spent_zat.saturating_add(value);
+            agg.spent_notes = agg.spent_notes.saturating_add(1);
+        }
+        1
+    }
+
+    fn mark_spent(&mut self, nf: &[u8], spent_in: &str, height: u32, time: u32) -> u32 {
         if nf.is_empty() {
             return 0;
         }
@@ -663,7 +741,7 @@ impl WebWallet {
         let mut hit = 0u32;
         let mut newly = false;
         let mut value = 0u64;
-        for n in self.notes_mut() {
+        for n in self.note_status_mut() {
             if n.nf != nf_hex {
                 continue;
             }
@@ -684,8 +762,11 @@ impl WebWallet {
             self.mark_spend_nf(&nf_hex, Some(spent_in));
             #[cfg(feature = "transparent-pir")]
             self.transparent_pir.projected_transactions.remove(spent_in);
-            let agg = self.txs_mut().entry(spent_in.to_string()).or_default();
+            let agg = self.track_tx(spent_in);
             agg.mined_height = Some(height);
+            if time != 0 && agg.block_time.is_none() {
+                agg.block_time = Some(time);
+            }
             if newly {
                 agg.spent_zat = agg.spent_zat.saturating_add(value);
                 agg.spent_notes = agg.spent_notes.saturating_add(1);
@@ -779,14 +860,12 @@ impl WebWallet {
         self.transparent_pir
             .projected_transactions
             .remove(&note.txid);
-        if self.notes().iter().any(|n| {
-            n.txid == note.txid && n.output_index == note.output_index && n.pool == note.pool
-        }) {
-            let agg = self.txs_mut().entry(note.txid.clone()).or_default();
+        if self.has_tracked_note(&note) {
+            let agg = self.track_tx(&note.txid);
             agg.mined_height = Some(note.mined_height);
             return;
         }
-        let agg = self.txs_mut().entry(note.txid.clone()).or_default();
+        let agg = self.track_tx(&note.txid);
         // A send/shield we constructed already filled spent/received; only stamp height.
         let preaccounted_receipt = agg.receipt_totals_recorded;
         agg.mined_height = Some(note.mined_height);
@@ -795,7 +874,7 @@ impl WebWallet {
             agg.received_notes = agg.received_notes.saturating_add(1);
             agg.has_change = agg.has_change || note.is_change;
         }
-        self.notes_mut().push(note);
+        self.append_tracked_note(note);
     }
 
     /// Trial-decrypt a mempool (unmined) raw transaction. Transparent outputs to our
@@ -1086,7 +1165,7 @@ impl WebWallet {
             None
         };
         let expected_incoming = self.notes().iter().any(|note| note.txid == txid);
-        let agg = self.txs_mut().entry(txid.clone()).or_default();
+        let agg = self.track_tx(&txid);
         if inbound_n > 0 && !agg.receipt_totals_recorded {
             agg.received_zat = agg.received_zat.saturating_add(unaccounted_zat);
             agg.received_notes = agg.received_notes.saturating_add(unaccounted_n);
@@ -1129,7 +1208,7 @@ impl WebWallet {
         }
         agg.ironwood_fee_from_full_transaction = Self::pure_ironwood_fee(tx);
         let count = agg.memos.len() as u32;
-        #[cfg(feature = "private-enhance")]
+        #[cfg(any(feature = "private-enhance", test))]
         {
             let recovered: Vec<_> = decrypted
                 .ironwood_outputs()

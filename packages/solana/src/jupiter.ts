@@ -229,13 +229,14 @@ export async function prepareJupiterSwap(options: { build: unknown; intent: Jupi
       feeChange = postToken.amount - preToken.amount;
     }
   }
+  const ownerCostCeiling = intent.owner === intent.payer ? sponsorCostCeilingLamports : 0n;
   if (input.mint === SOL_MINT) {
     // Exact native input is bound both by the System transfer and Jupiter args.
-    if (ownerLamports < -BigInt(intent.amount)) throw new Error('Unreviewed native debit.');
+    if (ownerLamports < -(BigInt(intent.amount) + ownerCostCeiling)) throw new Error('Unreviewed native debit.');
     inputChange = -BigInt(intent.amount);
   }
   if (output.mint === SOL_MINT) outputChange = ownerLamports;
-  if (inputChange !== -BigInt(intent.amount) || outputChange < minOut || (input.mint !== SOL_MINT && output.mint !== SOL_MINT && ownerLamports < 0n)) throw new Error('Simulated wallet changes differ from the trade.');
+  if (inputChange !== -BigInt(intent.amount) || outputChange < minOut || (input.mint !== SOL_MINT && output.mint !== SOL_MINT && ownerLamports < -ownerCostCeiling)) throw new Error('Simulated wallet changes differ from the trade.');
   if (intent.payer !== intent.owner && (-sponsorLamports > sponsorCostCeilingLamports || sponsorLamports > 0n)) throw new Error('Sponsor charge exceeds approved ceiling.');
   if (intent.payer !== intent.owner && ownerLamports !== 0n) throw new Error('Sponsored token swap changed owner native SOL balance.');
   const feeBase = intent.feeMint === input.mint ? BigInt(intent.amount) : outputChange;

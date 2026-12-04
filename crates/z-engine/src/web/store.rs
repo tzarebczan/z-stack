@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use shardtree::store::memory::MemoryShardStore;
 use shardtree::store::ShardStore;
 use shardtree::ShardTree;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use zcash_client_backend::data_api::chain::ChainState;
 use zcash_client_backend::data_api::{BlockMetadata, ORCHARD_SHARD_HEIGHT, SAPLING_SHARD_HEIGHT};
 use zcash_client_backend::proto::service::TreeState;
@@ -45,8 +45,9 @@ pub struct PendingSubmission {
     pub hex: String,
 }
 
-/// JSON snapshot layout. Magic stays `zstk1`; v3 adds independent transparent/internal/ephemeral cursors.
-const SNAPSHOT_VERSION: u32 = 3;
+/// JSON snapshot layout. Magic stays `zstk1`; v3 adds independent transparent/internal/ephemeral cursors;
+/// v4 packs commitment-tree leaves as `"b1:<base64>"`.
+const SNAPSHOT_VERSION: u32 = 4;
 fn snapshot_version_legacy() -> u32 {
     1
 }
@@ -488,11 +489,23 @@ struct Snapshot {
     spend_notes: Vec<StoredNote>,
     #[serde(default)]
     private_enhance: Vec<super::private_enhance::CompactEnhanceAction>,
-    #[serde(default)]
+    #[serde(
+        default,
+        serialize_with = "serialize_leaves",
+        deserialize_with = "deserialize_leaves"
+    )]
     sapling_leaves: Vec<TreeLeaf>,
-    #[serde(default)]
+    #[serde(
+        default,
+        serialize_with = "serialize_leaves",
+        deserialize_with = "deserialize_leaves"
+    )]
     orchard_leaves: Vec<TreeLeaf>,
-    #[serde(default)]
+    #[serde(
+        default,
+        serialize_with = "serialize_leaves",
+        deserialize_with = "deserialize_leaves"
+    )]
     ironwood_leaves: Vec<TreeLeaf>,
     #[serde(default)]
     utxos: Vec<StoredUtxo>,
@@ -611,19 +624,198 @@ struct SnapshotLeaves<'a> {
     buffered: Vec<KeptLeaf>,
 }
 
+const COMPACT_LEAVES_PREFIX: &str = "b1:";
+const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn b64_encode(input: &[u8], out: &mut String) {
+    let mut chunks = input.chunks_exact(3);
+    for c in chunks.by_ref() {
+        let n = ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | (c[2] as u32);
+        out.push(B64_TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(B64_TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(B64_TABLE[((n >> 6) & 63) as usize] as char);
+        out.push(B64_TABLE[(n & 63) as usize] as char);
+    }
+    let rem = chunks.remainder();
+    if rem.len() == 1 {
+        let n = (rem[0] as u32) << 16;
+        out.push(B64_TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(B64_TABLE[((n >> 12) & 63) as usize] as char);
+        out.push('=');
+        out.push('=');
+    } else if rem.len() == 2 {
+        let n = ((rem[0] as u32) << 16) | ((rem[1] as u32) << 8);
+        out.push(B64_TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(B64_TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(B64_TABLE[((n >> 6) & 63) as usize] as char);
+        out.push('=');
+    }
+}
+
+fn b64_decode(input: &str) -> std::result::Result<Vec<u8>, String> {
+    let bytes = input.as_bytes();
+    if bytes.len() % 4 != 0 {
+        return Err("compact leaves base64 length".into());
+    }
+    fn val(b: u8) -> Option<u32> {
+        match b {
+            b'A'..=b'Z' => Some((b - b'A') as u32),
+            b'a'..=b'z' => Some((b - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((b - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for (idx, c) in bytes.chunks_exact(4).enumerate() {
+        let is_last = (idx + 1) * 4 == bytes.len();
+        let a = val(c[0]).ok_or_else(|| "compact leaves base64 char".to_string())?;
+        let b = val(c[1]).ok_or_else(|| "compact leaves base64 char".to_string())?;
+        if c[2] == b'=' && c[3] == b'=' && is_last {
+            out.push(((a << 2) | (b >> 4)) as u8);
+        } else if c[3] == b'=' && is_last {
+            let cv = val(c[2]).ok_or_else(|| "compact leaves base64 char".to_string())?;
+            out.push(((a << 2) | (b >> 4)) as u8);
+            out.push((((b & 0x0f) << 4) | (cv >> 2)) as u8);
+        } else {
+            let cv = val(c[2]).ok_or_else(|| "compact leaves base64 char".to_string())?;
+            let d = val(c[3]).ok_or_else(|| "compact leaves base64 char".to_string())?;
+            out.push(((a << 2) | (b >> 4)) as u8);
+            out.push((((b & 0x0f) << 4) | (cv >> 2)) as u8);
+            out.push((((cv & 0x03) << 6) | d) as u8);
+        }
+    }
+    Ok(out)
+}
+
+fn push_packed_leaf(
+    out: &mut Vec<u8>,
+    hash_bytes: Option<&[u8; 32]>,
+    kind: u8,
+    height: u32,
+    position: u64,
+) {
+    let flags = (kind & 0x7f) | if hash_bytes.is_some() { 0x80 } else { 0 };
+    out.push(flags);
+    out.extend_from_slice(&height.to_le_bytes());
+    out.extend_from_slice(&position.to_le_bytes());
+    if let Some(h) = hash_bytes {
+        out.extend_from_slice(h);
+    }
+}
+
+fn decode_packed_leaves(encoded: &str) -> std::result::Result<Vec<TreeLeaf>, String> {
+    let b64 = encoded
+        .strip_prefix(COMPACT_LEAVES_PREFIX)
+        .ok_or_else(|| "unknown compact leaves prefix".to_string())?;
+    let bytes = b64_decode(b64)?;
+    let mut leaves = Vec::with_capacity(bytes.len() / 45);
+    let mut cursor = 0usize;
+    while cursor < bytes.len() {
+        if bytes.len() - cursor < 13 {
+            return Err("truncated compact leaf header".into());
+        }
+        let flags = bytes[cursor];
+        let kind = flags & 0x7f;
+        let has_hash = (flags & 0x80) != 0;
+        let height = u32::from_le_bytes(bytes[cursor + 1..cursor + 5].try_into().unwrap());
+        let position = u64::from_le_bytes(bytes[cursor + 5..cursor + 13].try_into().unwrap());
+        cursor += 13;
+        let hash = if has_hash {
+            if bytes.len() - cursor < 32 {
+                return Err("truncated compact leaf hash".into());
+            }
+            let h = to_hex(&bytes[cursor..cursor + 32]);
+            cursor += 32;
+            h
+        } else {
+            String::new()
+        };
+        leaves.push(TreeLeaf {
+            hash,
+            kind,
+            height,
+            position,
+        });
+    }
+    Ok(leaves)
+}
+
+fn serialize_leaves<S: serde::Serializer>(
+    leaves: &[TreeLeaf],
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    SnapshotLeaves {
+        retained: leaves,
+        buffered: Vec::new(),
+    }
+    .serialize(serializer)
+}
+
+fn deserialize_leaves<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<TreeLeaf>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Compact(String),
+        Legacy(Vec<TreeLeaf>),
+    }
+    match Stored::deserialize(deserializer)? {
+        Stored::Compact(s) => decode_packed_leaves(&s).map_err(serde::de::Error::custom),
+        Stored::Legacy(v) => Ok(v),
+    }
+}
+
 impl Serialize for SnapshotLeaves<'_> {
     fn serialize<S: serde::Serializer>(
         &self,
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
-        let mut seq = serializer.serialize_seq(Some(self.retained.len() + self.buffered.len()))?;
+        let total = self.retained.len() + self.buffered.len();
+        let mut raw = Vec::with_capacity(total * 45);
         for leaf in self.retained {
-            seq.serialize_element(leaf)?;
+            if leaf.hash.is_empty() {
+                push_packed_leaf(&mut raw, None, leaf.kind, leaf.height, leaf.position);
+            } else if let Ok(bytes) = from_hex(&leaf.hash) {
+                if let Ok(arr) = <[u8; 32]>::try_from(bytes.as_slice()) {
+                    push_packed_leaf(&mut raw, Some(&arr), leaf.kind, leaf.height, leaf.position);
+                } else {
+                    let mut seq = serializer.serialize_seq(Some(total))?;
+                    for l in self.retained {
+                        seq.serialize_element(l)?;
+                    }
+                    for l in &self.buffered {
+                        seq.serialize_element(&kept_to_tree_leaf(l.clone()))?;
+                    }
+                    return seq.end();
+                }
+            } else {
+                let mut seq = serializer.serialize_seq(Some(total))?;
+                for l in self.retained {
+                    seq.serialize_element(l)?;
+                }
+                for l in &self.buffered {
+                    seq.serialize_element(&kept_to_tree_leaf(l.clone()))?;
+                }
+                return seq.end();
+            }
         }
         for leaf in &self.buffered {
-            seq.serialize_element(&kept_to_tree_leaf(leaf.clone()))?;
+            push_packed_leaf(
+                &mut raw,
+                Some(&leaf.hash),
+                leaf.kind,
+                leaf.height,
+                leaf.position,
+            );
         }
-        seq.end()
+        let mut encoded =
+            String::with_capacity(COMPACT_LEAVES_PREFIX.len() + raw.len().div_ceil(3) * 4);
+        encoded.push_str(COMPACT_LEAVES_PREFIX);
+        b64_encode(&raw, &mut encoded);
+        serializer.serialize_str(&encoded)
     }
 }
 
@@ -662,6 +854,30 @@ pub struct HardwareAccount {
     pub account_index: u32,
 }
 
+#[derive(Default)]
+struct NoteScanIndex {
+    nullifiers: HashMap<[u8; 32], usize>,
+    outputs: HashMap<String, HashMap<String, HashSet<u32>>>,
+}
+
+impl NoteScanIndex {
+    fn insert(&mut self, index: usize, note: &TrackedNote) {
+        if let Some(nf) = scan_key(&note.nf) {
+            self.nullifiers.insert(nf, index);
+        }
+        self.outputs
+            .entry(note.txid.clone())
+            .or_default()
+            .entry(note.pool.clone())
+            .or_default()
+            .insert(note.output_index);
+    }
+}
+
+fn scan_key(hex: &str) -> Option<[u8; 32]> {
+    from_hex(hex).ok()?.try_into().ok()
+}
+
 pub struct WebWallet {
     pub(crate) network: Network,
     pub(crate) account_index: u32,
@@ -677,6 +893,8 @@ pub struct WebWallet {
     pub(crate) prior: Option<PriorMeta>,
     notes: Vec<TrackedNote>,
     txs: BTreeMap<String, TxAgg>,
+    note_scan_index: Option<NoteScanIndex>,
+    tx_scan_index: Option<HashSet<[u8; 32]>>,
     pub(crate) spend_notes: Vec<StoredNote>,
     pub(crate) private_enhance: Vec<super::private_enhance::CompactEnhanceAction>,
     pub(crate) sapling_leaves: Vec<TreeLeaf>,
@@ -761,6 +979,8 @@ impl WebWallet {
             prior: None,
             notes: Vec::new(),
             txs: BTreeMap::new(),
+            note_scan_index: None,
+            tx_scan_index: None,
             spend_notes: Vec::new(),
             private_enhance: Vec::new(),
             sapling_leaves: Vec::new(),
@@ -939,6 +1159,7 @@ impl WebWallet {
     /// Rebuild per-pool spent/received from notes + UTXOs. Source of truth for the classifier;
     /// do not persist a derived `type`.
     pub fn recompute_pool_fields(&mut self) {
+        self.tx_scan_index = None;
         let skip_pending: std::collections::HashSet<String> = self
             .txs
             .iter()
@@ -1400,6 +1621,8 @@ impl WebWallet {
             prior: snap.prior,
             notes: snap.notes,
             txs: snap.txs,
+            note_scan_index: None,
+            tx_scan_index: None,
             spend_notes: snap.spend_notes,
             private_enhance: snap.private_enhance,
             sapling_leaves: snap.sapling_leaves,
@@ -1792,7 +2015,7 @@ impl WebWallet {
                 .or_default()
                 .insert(index, value);
         }
-        let agg = self.txs.entry(txid.to_owned()).or_default();
+        let agg = self.track_tx(txid);
         agg.receipt_accounting_legacy = false;
         let receipt = agg
             .accounted_transparent_receipts
@@ -1869,7 +2092,7 @@ impl WebWallet {
     ) {
         #[cfg(feature = "transparent-pir")]
         self.release_pir_spend_ownership(spender, previous, index);
-        let agg = self.txs.entry(spender.to_owned()).or_default();
+        let agg = self.track_tx(spender);
         if let std::collections::btree_map::Entry::Vacant(entry) = agg
             .accounted_transparent_spends
             .entry(previous.to_owned())
@@ -1915,7 +2138,7 @@ impl WebWallet {
             .filter(|height| *height > 0);
         self.credit_transparent_debit(spender, previous, index, value);
         if let Some(height) = included_height {
-            self.txs.entry(spender.to_owned()).or_default().mined_height = Some(height);
+            self.track_tx(spender).mined_height = Some(height);
         }
         Some(value)
     }
@@ -2453,8 +2676,57 @@ impl WebWallet {
         &self.txs
     }
 
+    #[cfg(test)]
     pub(crate) fn notes_mut(&mut self) -> &mut Vec<TrackedNote> {
+        self.note_scan_index = None;
         &mut self.notes
+    }
+
+    /// Callers may change spend status. Note identities and ordering are immutable.
+    pub(crate) fn note_status_mut(&mut self) -> &mut [TrackedNote] {
+        &mut self.notes
+    }
+
+    pub(crate) fn tracked_note_index(&mut self, nf: &[u8; 32]) -> Option<usize> {
+        self.note_index().nullifiers.get(nf).copied()
+    }
+
+    fn note_index(&mut self) -> &mut NoteScanIndex {
+        self.note_scan_index.get_or_insert_with(|| {
+            let mut index = NoteScanIndex::default();
+            for (position, note) in self.notes.iter().enumerate() {
+                index.insert(position, note);
+            }
+            index
+        })
+    }
+
+    pub(crate) fn has_tracked_note(&mut self, note: &TrackedNote) -> bool {
+        self.note_index()
+            .outputs
+            .get(&note.txid)
+            .and_then(|pools| pools.get(&note.pool))
+            .is_some_and(|outputs| outputs.contains(&note.output_index))
+    }
+
+    pub(crate) fn append_tracked_note(&mut self, note: TrackedNote) {
+        let position = self.notes.len();
+        if let Some(index) = &mut self.note_scan_index {
+            index.insert(position, &note);
+        }
+        self.notes.push(note);
+    }
+
+    pub(crate) fn prepare_tx_scan_index(&mut self) {
+        self.tx_scan_index
+            .get_or_insert_with(|| self.txs.keys().filter_map(|id| scan_key(id)).collect());
+    }
+
+    pub(crate) fn is_tracked_tx(&self, txid: &[u8]) -> bool {
+        if let (Some(index), Ok(raw)) = (&self.tx_scan_index, <&[u8; 32]>::try_from(txid)) {
+            return index.contains(raw);
+        }
+        self.txs.contains_key(&to_hex(txid))
     }
 
     /// Finalize omits unused pools. The first owned output in such a pool needs
@@ -2522,8 +2794,23 @@ impl WebWallet {
         result
     }
 
+    #[cfg(test)]
     pub(crate) fn txs_mut(&mut self) -> &mut BTreeMap<String, TxAgg> {
+        self.tx_scan_index = None;
         &mut self.txs
+    }
+
+    pub(crate) fn tracked_tx_mut(&mut self, txid: &str) -> Option<&mut TxAgg> {
+        self.txs.get_mut(txid)
+    }
+
+    pub(crate) fn track_tx(&mut self, txid: &str) -> &mut TxAgg {
+        if let Some(index) = &mut self.tx_scan_index {
+            if let Some(raw) = scan_key(txid) {
+                index.insert(raw);
+            }
+        }
+        self.txs.entry(txid.to_owned()).or_default()
     }
 
     pub(crate) fn set_scanned(&mut self, height: u32, prior: PriorMeta) -> Result<()> {
@@ -2943,6 +3230,8 @@ impl WebWallet {
                 }
             }
         }
+        self.note_scan_index = None;
+        self.tx_scan_index = None;
         self.notes.retain(|n| n.mined_height <= keep);
         for n in &mut self.notes {
             if n.spent_height.is_some_and(|h| h > keep) {
@@ -3086,6 +3375,8 @@ impl WebWallet {
         self.prior = None;
         self.notes.clear();
         self.txs.clear();
+        self.note_scan_index = None;
+        self.tx_scan_index = None;
         self.spend_notes.clear();
         self.private_enhance.clear();
         self.sapling_leaves.clear();
@@ -3368,6 +3659,7 @@ impl WebWallet {
         if let Ok(id) = Self::txid_from_hex(txid) {
             self.pending_txs.remove(&id);
         }
+        self.tx_scan_index = None;
         self.txs.remove(txid);
         Ok(true)
     }
@@ -4601,10 +4893,7 @@ impl WebWallet {
         self.pending_txs.insert(tx.txid(), data);
         // Only complete pure-Ironwood bytes supply the pool-local value balance.
         let fee = Self::pure_ironwood_fee(tx);
-        let agg = self
-            .txs_mut()
-            .entry(to_hex(tx.txid().as_ref()))
-            .or_default();
+        let agg = self.track_tx(&to_hex(tx.txid().as_ref()));
         agg.ironwood_fee_from_full_transaction = fee;
         if let Some(fee) = fee {
             agg.fee_zat = Some(fee);
@@ -5800,11 +6089,20 @@ mod tests {
         let mut v: serde_json::Value = serde_json::from_slice(&w.to_snapshot().unwrap()).unwrap();
         v["saplingNext"] = serde_json::json!(0);
         v["version"] = serde_json::json!(1);
-        if let Some(leaves) = v["saplingLeaves"].as_array_mut() {
-            for leaf in leaves {
-                leaf["position"] = serde_json::json!(0);
-            }
-        }
+        // Simulate a pre-selective-scan legacy v1 JSON array with zeroed positions.
+        let legacy_leaves: Vec<serde_json::Value> = w
+            .sapling_leaves
+            .iter()
+            .map(|l| {
+                serde_json::json!({
+                    "hash": l.hash,
+                    "kind": l.kind,
+                    "height": l.height,
+                    "position": 0,
+                })
+            })
+            .collect();
+        v["saplingLeaves"] = serde_json::Value::Array(legacy_leaves);
         let restored = WebWallet::from_snapshot(&serde_json::to_vec(&v).unwrap()).unwrap();
         let hashed = restored
             .sapling_leaves

@@ -1,6 +1,6 @@
 {
   "name": "@z-stack/solana",
-  "version": "0.1.0-alpha.12",
+  "version": "0.1.0-alpha.13",
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
@@ -34,7 +34,7 @@
     "@noble/curves": "2.0.1",
     "bs58": "6.0.0",
     "buffer": "6.0.3",
-    "zod": "3.25.76"
+    "zod": "4.6.7"
   },
   "publishConfig": {
     "access": "public",

@@ -1592,7 +1592,7 @@ impl WalletWrite for WebWallet {
                         spent_notes += 1;
                     }
                 }
-                for n in self.notes_mut() {
+                for n in self.note_status_mut() {
                     if !n.spent && n.nf == nf {
                         n.spent = true;
                         n.spent_in = Some(txid.clone());
@@ -1689,7 +1689,7 @@ impl WalletWrite for WebWallet {
             for (index, value) in transparent_receipts {
                 self.credit_transparent_receipt(&txid, index, value, None, true);
             }
-            let agg = self.txs_mut().entry(txid.clone()).or_default();
+            let agg = self.track_tx(&txid);
             agg.shielded_input_origins.0 = Some(origins);
             agg.receipt_totals_recorded |= receipt_totals_recorded;
             agg.spent_zat = agg.spent_zat.saturating_add(spent_zat);

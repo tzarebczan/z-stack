@@ -1,6 +1,6 @@
 {
   "name": "@z-stack/sdk",
-  "version": "0.1.0-alpha.12",
+  "version": "0.1.0-alpha.13",
   "private": true,
   "description": "Zcash wallet SDK for the browser (Rust/WASM engine) and the native desktop engine.",
   "type": "module",
@@ -85,7 +85,8 @@
     }
   },
   "devDependencies": {
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "vite": "^6.4.6"
   },
   "license": "Apache-2.0",
   "repository": {

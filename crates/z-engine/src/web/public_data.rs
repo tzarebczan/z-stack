@@ -1022,7 +1022,7 @@ impl WebWallet {
                     self.record_public_transparent_output(&txid, index as u32);
                 }
                 if involved {
-                    let agg = self.txs_mut().entry(txid).or_default();
+                    let agg = self.track_tx(&txid);
                     agg.mined_height = Some(height);
                     agg.block_time = Some(block.time);
                     if tx.fee > 0 {
