@@ -149,6 +149,8 @@ export function createWasmClient(
 
   let sharedMemoStatus: PublicDataStatus = memoFetch === "shared-sequential" ? "scanning" : "off";
 
+  let dropTransparentPirCompletion = () => {};
+
   const serverLabel = transport.label;
 
   const localLight = usesFastSync(opts.lightUrl ?? transport.label);
@@ -173,7 +175,12 @@ export function createWasmClient(
     // A new wallet (generation) has no save yet; loads set the key they read.
     if (generation !== storageGeneration) savedKeySeen = null;
     storageGeneration = generation;
-    if (next.kind === "worker") runtime.runtimeState.liveWorkerWallet = { session: next, operation, generation };
+    if (next.kind === "worker") {
+      const cached = runtime.runtimeState.liveWorkerWallet;
+      runtime.runtimeState.liveWorkerWallet = cached?.session === next
+        ? { ...cached, operation, generation }
+        : { session: next, operation, generation, snapshotKey: null, snapshotBytes: 0 };
+    }
     if (previous !== next && previous?.kind === "local") void previous.forget();
     operation.signal.addEventListener("abort", () => {
       if (session !== next || sessionOperation?.signal !== operation.signal) return;
@@ -400,6 +407,8 @@ export function createWasmClient(
     get client() { return client; },
     get rootsChecked() { return rootsChecked; },
     set rootsChecked(value: WasmClientContext["rootsChecked"]) { rootsChecked = value; },
+    setDropTransparentPirCompletion(drop: () => void) { dropTransparentPirCompletion = drop; },
+    dropTransparentPirCompletion() { dropTransparentPirCompletion(); },
     get refreshIfStale() { return refreshIfStale; },
     get transparentScanEpoch() { return transparentScanEpoch; },
     get transparentScanSignal() { return transparentScanAbort.signal; },
@@ -1223,6 +1232,7 @@ export function createWasmClient(
             // The session survives, but its replacement trees no longer contain
             // the cached roots. A rollback may safely fetch those roots again.
             rootsChecked = null;
+            dropTransparentPirCompletion();
             assertSource(operation, source);
             await persist({ epoch, baseKey });
             assertSource(operation, source);
@@ -1283,7 +1293,33 @@ export function createWasmClient(
         const bytes = await runtime.withTimeout(idbGet(), runtime.IDB_READ_MS, "IndexedDB wallet read timed out").catch(
           () => null,
         );
-        src = bytes ? runtime.peekSnapshotBytes(bytes) : null;
+        operation.assertCurrent();
+        if (!bytes) throw new Error("no wasm wallet");
+        // Hydrate the saved body. A preview that disagrees with that body fails
+        // in fromSnapshot, before resetScan can replace the wallet.
+        const owned = bytes.slice();
+        const claimed = await replaceWallet(
+          operation,
+          async (worker) => {
+            await worker.fromSnapshot(owned.slice());
+            await worker.resetScan();
+          },
+          () => {
+            const wallet = runtime.requireBindings().WasmWallet.fromSnapshot(owned.slice());
+            if (typeof wallet.resetScan !== "function") throw new Error("this wasm build cannot reset scan");
+            wallet.resetScan();
+            return wallet;
+          },
+        );
+        try {
+          operation.assertCurrent();
+          await persistReplacement(claimed);
+        } catch (e) {
+          await releaseReplacement(operation, claimed);
+          throw e;
+        }
+        operation.assertCurrent();
+        return snap();
       }
       operation.assertCurrent();
       if (!src?.ufvk) throw new Error("no wasm wallet");

@@ -212,6 +212,7 @@ export type WasmWalletHandle = {
   nextHeight: () => number;
   unifiedAddress: () => string;
   transparentAddress: () => string | undefined;
+  transparentScanScope?: () => string;
   nextUnifiedAddress: () => string;
   nextTransparentAddress?: () => string;
   balanceWithConfirmations?: (minConfirmations: number) => string;

@@ -183,12 +183,17 @@ export async function prepareJupiterSwap(options: { build: unknown; intent: Jupi
   if (fee === null || safeLamports(fee) > BigInt(intent.maxSponsorLamports)) throw new Error('Network fee exceeds approved ceiling.');
   // Idempotent creates can allocate after review even if accounts exist now.
   // Price every distinct possible allocation, including Token2022's immutable owner.
-  const sizes = [...fundedAtas.values()].map(token => {
-    if (token.program === TOKEN_PROGRAM_ID.toBase58()) return ACCOUNT_SIZE;
+  const ataSizes = new Map<string, number>();
+  for (const [address, token] of fundedAtas) {
+    if (token.program === TOKEN_PROGRAM_ID.toBase58()) {
+      ataSizes.set(address, ACCOUNT_SIZE);
+      continue;
+    }
     const mint = unpackMint(new PublicKey(token.mint), mintInfo(token.mint), TOKEN_2022_PROGRAM_ID);
     if (!mint.isInitialized) throw new Error('Token mint is uninitialized.');
-    return getAccountLen([ExtensionType.ImmutableOwner, ...getExtensionTypes(mint.tlvData).map(getAccountTypeOfMintType)]);
-  });
+    ataSizes.set(address, getAccountLen([ExtensionType.ImmutableOwner, ...getExtensionTypes(mint.tlvData).map(getAccountTypeOfMintType)]));
+  }
+  const sizes = [...ataSizes.values()];
   const rents = new Map<number, bigint>();
   for (const size of new Set(sizes)) {
     const rent = safeLamports(await options.rpc.getMinimumBalanceForRentExemption(size, 'confirmed'));
@@ -201,7 +206,7 @@ export async function prepareJupiterSwap(options: { build: unknown; intent: Jupi
   const simulation = await options.rpc.simulateTransaction(tx, { sigVerify: false, replaceRecentBlockhash: false, commitment: 'confirmed', accounts: { encoding: 'base64', addresses: writable.map(key => key.toBase58()) } });
   if (!Number.isSafeInteger(simulation.context.slot) || simulation.context.slot < 0) throw new Error('Invalid simulation slot.');
   if (simulation.value.err || !simulation.value.accounts || simulation.value.accounts.length !== writable.length) throw new Error('Swap simulation failed.');
-  let inputChange = 0n, outputChange = 0n, ownerLamports = 0n, sponsorLamports = 0n, feeChange = 0n;
+  let inputChange = 0n, outputChange = 0n, ownerLamports = 0n, sponsorLamports = 0n, feeChange = 0n, createdAtaRent = 0n;
   for (let index = 0; index < writable.length; index++) {
     const key = writable[index]; if (!key) throw new Error('Missing account.');
     const pre = before[index] ?? null, raw = simulation.value.accounts[index];
@@ -210,6 +215,13 @@ export async function prepareJupiterSwap(options: { build: unknown; intent: Jupi
     const delta = safeLamports(post?.lamports ?? 0) - safeLamports(pre?.lamports ?? 0);
     if (key.toBase58() === intent.owner) ownerLamports += delta;
     if (key.toBase58() === intent.payer) sponsorLamports += delta;
+    const expectedSize = ataSizes.get(key.toBase58());
+    if (!pre && post && expectedSize !== undefined) {
+      if (post.data.length !== expectedSize) throw new Error('Unexpected created account size.');
+      const rent = rents.get(expectedSize);
+      if (rent === undefined) throw new Error('Unexpected created account size.');
+      createdAtaRent += rent;
+    }
     if (preToken?.owner.toBase58() === intent.payer && intent.payer !== intent.owner && (!postToken || !unchangedAuthority(preToken, postToken) || preToken.amount !== postToken.amount)) throw new Error('Sponsor token account changed.');
     if (preToken?.owner.toBase58() === intent.owner) {
       if (!postToken) {
@@ -229,7 +241,9 @@ export async function prepareJupiterSwap(options: { build: unknown; intent: Jupi
       feeChange = postToken.amount - preToken.amount;
     }
   }
-  const ownerCostCeiling = intent.owner === intent.payer ? sponsorCostCeilingLamports : 0n;
+  // The approval cap stays the worst case. A self-paid debit may only include
+  // rent for accounts this simulation actually created.
+  const ownerCostCeiling = intent.owner === intent.payer ? safeLamports(fee) + createdAtaRent : 0n;
   if (input.mint === SOL_MINT) {
     // Exact native input is bound both by the System transfer and Jupiter args.
     if (ownerLamports < -(BigInt(intent.amount) + ownerCostCeiling)) throw new Error('Unreviewed native debit.');

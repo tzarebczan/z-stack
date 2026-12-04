@@ -23,7 +23,20 @@ export const runtimeState = {
   syncAbort: new AbortController() as AbortController,
   proveSeq: 1 as number,
   scanWorkerKeyFor: null as ScanSession | null,
-  liveWorkerWallet: null as { session: ScanSession; operation: WalletOperation; generation: WalletGeneration; } | null,
+  liveWorkerWallet: null as {
+    session: ScanSession;
+    operation: WalletOperation;
+    generation: WalletGeneration;
+    /** Null for a legacy record that has no revision key. */
+    snapshotKey: string | null;
+    snapshotBytes: number;
+  } | null,
   spendingOperation: null as AbortSignal | null,
-  workerHydration: null as { session: ScanSession; signal: AbortSignal; promise: Promise<void>; } | null,
+  workerHydration: null as {
+    session: ScanSession;
+    signal: AbortSignal;
+    snapshotKey: string | null;
+    snapshotBytes: number;
+    promise: Promise<void>;
+  } | null,
 };

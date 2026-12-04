@@ -102,6 +102,8 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
   /** First shard to request per pool (birthday shard on a fresh restore); `null` on older wasm. */
   subtreeRootsStart: () => Promise<{ sapling: number; orchard: number; ironwood: number } | null>;
   transparentAddress: () => Promise<string | undefined>;
+  /** `ext:N,int:N,eph:N` on a current engine. Absent on older wasm. */
+  transparentScanScope?: () => Promise<string>;
   forget: () => Promise<void>;
   /**
    * Multicore scan worker only: prove on the worker's own wallet, whose trees
@@ -170,6 +172,7 @@ type WalletHandle = HardwareWalletHandle & {
   subtreeRootCount?: (protocol: string) => number;
   subtreeRootsStart?: (protocol: string) => number;
   transparentAddress: () => string | undefined;
+  transparentScanScope?: () => string;
 };
 
 function parseRawTxs(json: unknown): string[] {
@@ -444,6 +447,11 @@ export function localScanSession(
       };
     },
     transparentAddress: async () => w().transparentAddress(),
+    transparentScanScope: async () => {
+      const scope = w().transparentScanScope;
+      if (typeof scope !== "function") throw new Error("this wasm build cannot report the transparent scan scope");
+      return scope();
+    },
     forget: async () => {
       current?.free?.();
       current = null;
@@ -1059,6 +1067,13 @@ export function workerScanSession(): ScanSession | null {
     transparentAddress: async () => {
       const data = await sessionRpc("meta");
       return (data.transparentAddress as string | undefined) || undefined;
+    },
+    transparentScanScope: async () => {
+      const data = await sessionRpc("meta");
+      if (typeof data.transparentScope !== "string" || !data.transparentScope.startsWith("ext:")) {
+        throw new Error("this wasm build cannot report the transparent scan scope");
+      }
+      return data.transparentScope;
     },
     forget: async () => {
       await sessionRpc("forget");

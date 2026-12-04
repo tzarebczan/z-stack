@@ -356,19 +356,53 @@ export function createStorageController(ctx: Pick<WasmClientContext, "savedRevis
           throw new Error("wallet changed in another tab; reload before continuing");
         }
         const legacy = copyLegacy(record);
-        if (!runtime.runtimeState.liveWorkerWallet || runtime.runtimeState.liveWorkerWallet.session !== worker || runtime.runtimeState.liveWorkerWallet.operation.signal !== operation.signal) {
-          if (!runtime.runtimeState.workerHydration || runtime.runtimeState.workerHydration.session !== worker || runtime.runtimeState.workerHydration.signal !== operation.signal) {
-            const promise = worker.fromSnapshot(bytes);
-            runtime.runtimeState.workerHydration = { session: worker, signal: operation.signal, promise };
+        const identity = { snapshotKey: record?.key ?? null, snapshotBytes: bytes.byteLength };
+        const sameSnapshot = (cached: { snapshotKey: string | null; snapshotBytes: number } | null | undefined) =>
+          !!cached && (identity.snapshotKey !== null
+            ? cached.snapshotKey === identity.snapshotKey
+            : cached.snapshotKey === null && cached.snapshotBytes === identity.snapshotBytes);
+        const cachedWallet = runtime.runtimeState.liveWorkerWallet;
+        const walletLoaded = !!cachedWallet
+          && cachedWallet.session === worker
+          && cachedWallet.operation.signal === operation.signal
+          && sameSnapshot(cachedWallet);
+        if (!walletLoaded) {
+          let hydrated = false;
+          for (;;) {
+            const pending = runtime.runtimeState.workerHydration;
+            if (!pending) break;
+            const sameLoad = pending.session === worker && pending.signal === operation.signal && sameSnapshot(pending);
+            try {
+              await pending.promise;
+            } catch (error) {
+              if (runtime.runtimeState.workerHydration === pending) runtime.runtimeState.workerHydration = null;
+              if (sameLoad) throw error;
+              continue;
+            }
+            if (runtime.runtimeState.workerHydration === pending) runtime.runtimeState.workerHydration = null;
+            if (sameLoad) {
+              hydrated = true;
+              break;
+            }
           }
-          const pending = runtime.runtimeState.workerHydration;
-          try { await pending.promise; }
-          finally { if (runtime.runtimeState.workerHydration === pending) runtime.runtimeState.workerHydration = null; }
+          if (!hydrated) {
+            const promise = worker.fromSnapshot(bytes);
+            const pending = { session: worker, signal: operation.signal, ...identity, promise };
+            runtime.runtimeState.workerHydration = pending;
+            try { await promise; }
+            finally { if (runtime.runtimeState.workerHydration === pending) runtime.runtimeState.workerHydration = null; }
+          }
           if (invalidated()) return false;
-          runtime.runtimeState.liveWorkerWallet = { session: worker, operation, generation: record!.generation };
+          runtime.runtimeState.liveWorkerWallet = {
+            session: worker, operation, generation: record!.generation, ...identity,
+          };
         }
         if (invalidated()) return false;
-        ctx.publishSession(worker, operation, runtime.runtimeState.liveWorkerWallet.generation);
+        const bound = runtime.runtimeState.liveWorkerWallet;
+        if (!bound || bound.session !== worker) {
+          throw new Error("scan worker was not restored");
+        }
+        ctx.publishSession(worker, operation, bound.generation);
         applyLoaded(record, legacy);
         adoptSessionSeed();
         const got = await worker.scannedHeight();

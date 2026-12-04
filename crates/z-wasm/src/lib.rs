@@ -610,6 +610,13 @@ impl WasmWallet {
         self.inner.transparent_address().map(str::to_string)
     }
 
+    /// External, internal, and ephemeral transparent cursors, so a PIR completion
+    /// can tell an address rotation from a new script enrollment.
+    #[wasm_bindgen(js_name = transparentScanScope)]
+    pub fn transparent_scan_scope(&self) -> String {
+        self.inner.transparent_scan_scope()
+    }
+
     #[wasm_bindgen(js_name = nextUnifiedAddress)]
     pub fn next_unified_address(&mut self) -> Result<String, JsValue> {
         self.inner.next_unified_address().map_err(js_err)

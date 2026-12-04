@@ -109,23 +109,35 @@ test('sponsored native input and output fail closed before RPC or rent-refund cl
   }
 });
 
-test('self-paid token swaps charge the owner up to the verified fee and ATA rent', async () => {
+test('self-paid token swaps charge the owner for the fee and accounts the simulation created', async () => {
   const f = fixture();
   f.intent.payer = f.intent.owner;
-  const mint = new PublicKey(f.intent.outputMint);
+  const mint = Keypair.fromSeed(new Uint8Array(32).fill(6)).publicKey;
+  f.before.set(mint.toBase58(), f.before.get(f.intent.outputMint)!);
   const ata = getAssociatedTokenAddressSync(mint, owner.publicKey, false, TOKEN_2022_PROGRAM_ID);
   f.build.setupInstructions.push(encodeInstruction(
     createAssociatedTokenAccountIdempotentInstruction(owner.publicKey, ata, owner.publicKey, mint, TOKEN_2022_PROGRAM_ID),
   ) as never);
   const ownerPre = f.before.get(f.intent.owner)!;
+  const createdSize = getAccountLen([ExtensionType.ImmutableOwner]);
+  const createdRent = (createdSize + 128) * 6960;
   f.after.set(f.intent.owner, { ...ownerPre, lamports: ownerPre.lamports - 5000 });
-  const reviewed = await prepareJupiterSwap(f);
-  const reviewedCeiling = Number(reviewed.review.sponsorCostCeilingLamports);
-  assert.ok(reviewedCeiling > 5000);
-  f.after.set(f.intent.owner, { ...ownerPre, lamports: ownerPre.lamports - reviewedCeiling });
-  await prepareJupiterSwap(f);
-  f.after.set(f.intent.owner, { ...ownerPre, lamports: ownerPre.lamports - reviewedCeiling - 1 });
+  const absent = await prepareJupiterSwap(f);
+  assert.equal(absent.review.sponsorCostCeilingLamports, String(createdRent + 5000));
+  f.after.set(f.intent.owner, { ...ownerPre, lamports: ownerPre.lamports - createdRent - 5000 });
   await assert.rejects(prepareJupiterSwap(f), /changes differ from the trade/);
+
+  f.after.set(ata.toBase58(), {
+    owner: TOKEN_2022_PROGRAM_ID, data: Buffer.alloc(createdSize), executable: false, lamports: createdRent, rentEpoch: 0,
+  });
+  await prepareJupiterSwap(f);
+  f.after.set(f.intent.owner, { ...ownerPre, lamports: ownerPre.lamports - createdRent - 5000 - 1 });
+  await assert.rejects(prepareJupiterSwap(f), /changes differ from the trade/);
+  f.after.set(f.intent.owner, { ...ownerPre, lamports: ownerPre.lamports - createdRent - 5000 });
+  f.after.set(ata.toBase58(), {
+    owner: TOKEN_2022_PROGRAM_ID, data: Buffer.alloc(createdSize + 1), executable: false, lamports: createdRent, rentEpoch: 0,
+  });
+  await assert.rejects(prepareJupiterSwap(f), /Unexpected created account size/);
 });
 
 test('self-paid SOL input includes the reviewed native amount and fee in the debit bound', async () => {

@@ -1126,6 +1126,17 @@ pub async fn sync_into<S: WalletStore>(
     matched_shards.sort_unstable();
     let mut failed = failures.entries;
     failed.sort_by(|a, b| (a.shard_id, &a.script).cmp(&(b.shard_id, &b.script)));
+    // After the walk, not before the chain check. An earlier drop is itself a
+    // durable edit, so the next pass would checkpoint rewritten facts before
+    // it had verified a rollback.
+    let live_revisions: std::collections::BTreeSet<String> = active
+        .shards
+        .iter()
+        .map(|entry| entry.manifest_digest.clone())
+        .collect();
+    store
+        .retain_live_revisions(&live_revisions)
+        .map_err(SyncError::Store)?;
     Ok(SyncReport {
         ledger: store.ledger()?,
         charges,
@@ -2716,6 +2727,12 @@ impl<T: ShardTransport> RowSource for PirRows<'_, T> {
 /// starts from.
 type CachedBelow = (u8, Vec<TransparentEvent>);
 
+/// Query count an unsealed round is padded up to. It depends only on how many
+/// page shards the directory shard publishes.
+fn stable_query_width(pages: usize) -> usize {
+    pages.max(1).next_power_of_two().clamp(4, 32)
+}
+
 /// One script's chain walk in progress.
 struct Walk {
     item: PendingPages,
@@ -2914,6 +2931,17 @@ async fn walk_chains<S: WalletStore, R: RowSource>(
                 requests.extend((0..count).map(|_| rows.dummy(u32::from(child))));
             }
             spans.push((start, requests.len(), older));
+        }
+        // Pad an unsealed round so its query count is a function of the shard's
+        // page geometry. The extra answers sit past every recorded span. The
+        // dummy uses a page shard this round already asks for: page shard 0 can
+        // be empty, and a query against a page shard with no segments fails
+        // the whole round.
+        if !entry.sealed && !requests.is_empty() && manifest.page_children.first().is_some() {
+            let child = requests[0].child;
+            let width = stable_query_width(manifest.page_children.len());
+            let padded = requests.len().div_ceil(width) * width;
+            requests.extend((requests.len()..padded).map(|_| rows.dummy(child)));
         }
         let answers = rows.fetch(store, &requests).await?;
         if answers.len() > requests.len()

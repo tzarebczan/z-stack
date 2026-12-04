@@ -86,6 +86,7 @@ type Wallet = HardwareWalletHandle & {
   subtreeRootCount?: (protocol: string) => number;
   subtreeRootsStart?: (protocol: string) => number;
   transparentAddress: () => string | undefined;
+  transparentScanScope?: () => string;
   unifiedAddress: () => string;
 };
 
@@ -587,6 +588,7 @@ async function handle(msg: Req): Promise<void> {
           orchardRootsStart: w.subtreeRootsStart?.("orchard") ?? 0,
           ironwoodRootsStart: w.subtreeRootsStart?.("ironwood") ?? 0,
           transparentAddress: w.transparentAddress(),
+          transparentScope: w.transparentScanScope?.(),
           unifiedAddress: w.unifiedAddress(),
         });
         return;

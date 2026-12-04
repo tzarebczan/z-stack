@@ -410,6 +410,15 @@ pub trait WalletStore {
     /// new revision of the shard or a rollback, so the cap on attempts holds
     /// whatever the service does in between.
     fn entry_failures(&self, shard_id: u64, script: &[u8]) -> Result<u32, StoreError>;
+
+    /// Drops filters, setups, and cached runs for revisions the current map,
+    /// coverage, and pending walks no longer name.
+    fn retain_live_revisions(
+        &mut self,
+        _live: &std::collections::BTreeSet<String>,
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
 }
 
 impl<T: WalletStore + ?Sized> WalletStore for Box<T> {
@@ -501,6 +510,12 @@ impl<T: WalletStore + ?Sized> WalletStore for Box<T> {
     }
     fn entry_failures(&self, shard_id: u64, script: &[u8]) -> Result<u32, StoreError> {
         (**self).entry_failures(shard_id, script)
+    }
+    fn retain_live_revisions(
+        &mut self,
+        live: &std::collections::BTreeSet<String>,
+    ) -> Result<(), StoreError> {
+        (**self).retain_live_revisions(live)
     }
 }
 

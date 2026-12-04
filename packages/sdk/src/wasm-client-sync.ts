@@ -45,9 +45,35 @@ const PRIVATE_TRANSPARENT_AUTO_INTERVAL_MS = 30 * 60_000;
 /** Minimum interval between periodic subtree root polls once birthday trees are ready. */
 const SUBTREE_ROOTS_POLL_INTERVAL_MS = 6 * 60 * 60_000;
 
+/** Older wasm has no scope getter. Those builds still invalidate on rewind. */
+async function transparentScanScope(source: ScanSession): Promise<string> {
+  if (source.transparentScanScope) {
+    const scope = await source.transparentScanScope().catch(() => undefined);
+    if (scope?.startsWith("ext:")) return scope;
+  }
+  const taddr = await source.transparentAddress().catch(() => undefined);
+  return `taddr:${taddr ?? ""}`;
+}
+
+/** Same internal and ephemeral cursors, different external diversifier. */
+function externalAddressOnly(previous: string, next: string): boolean {
+  const parts = (scope: string) => {
+    const match = /^ext:([^,]*),int:([^,]*),eph:(.*)$/.exec(scope);
+    return match ? [match[1], match[2], match[3]] as const : null;
+  };
+  const left = parts(previous);
+  const right = parts(next);
+  return !!left && !!right && left[0] !== right[0] && left[1] === right[1] && left[2] === right[2];
+}
+
 /** Block scanning and optional public-data enhancement. */
-export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" | "bus" | "session" | "snap" | "currentSession" | "syncLock" | "memoLock" | "loadIfNeeded" | "preferWorker" | "transport" | "memoFetch" | "persist" | "opts" | "transparentScan" | "localLight" | "maxBlocksPerRequest" | "maxSharedMemoBlocksPerRequest" | "submissionPolicy" | "syncOpts" | "grpcWeb" | "lwdPipe" | "retireFailedSession" | "spendingSeed" | "prewarmProvingKey" | "sessionOperation" | "client" | "unlockPolicy" | "rootsChecked" | "assertSource" | "network" | "refreshIfStale" | "stateEpoch" | "transparentScanStatus" | "transparentScanFailure" | "transparentScanEpoch" | "transparentScanSignal" | "sharedMemoStatus" | "selectiveMemoStatus" | "memoAbort" | "storageGeneration" | "rescanning">) {
-  let lastTransparentPirComplete: { source: ScanSession; epoch: number; taddr?: string; at: number } | null = null;
+export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" | "bus" | "session" | "snap" | "currentSession" | "syncLock" | "memoLock" | "loadIfNeeded" | "preferWorker" | "transport" | "memoFetch" | "persist" | "opts" | "transparentScan" | "localLight" | "maxBlocksPerRequest" | "maxSharedMemoBlocksPerRequest" | "submissionPolicy" | "syncOpts" | "grpcWeb" | "lwdPipe" | "retireFailedSession" | "spendingSeed" | "prewarmProvingKey" | "sessionOperation" | "client" | "unlockPolicy" | "rootsChecked" | "assertSource" | "network" | "refreshIfStale" | "stateEpoch" | "transparentScanStatus" | "transparentScanFailure" | "transparentScanEpoch" | "transparentScanSignal" | "sharedMemoStatus" | "selectiveMemoStatus" | "memoAbort" | "storageGeneration" | "rescanning" | "setDropTransparentPirCompletion" | "dropTransparentPirCompletion">) {
+  let lastTransparentPirComplete: { source: ScanSession; epoch: number; scope: string; at: number } | null = null;
+  let transparentPirScopeForced = false;
+  ctx.setDropTransparentPirCompletion(() => {
+    lastTransparentPirComplete = null;
+    transparentPirScopeForced = true;
+  });
 
   function progressScope(): () => boolean {
     const epoch = runtime.runtimeState.wasmSyncEpoch;
@@ -225,6 +251,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
         // The unchecked rewind may otherwise reset to birthday before a gap error.
         if (!source.rewindToChecked) throw new WalletError("sync_required", "The engine cannot safely verify this older chain tip.");
         const kept = await source.rewindToChecked(tip);
+        ctx.dropTransparentPirCompletion();
         if (kept !== tip) throw new WalletError("sync_required", "The engine could not retain the requested chain checkpoint.");
       }
       try {
@@ -235,6 +262,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
           if (!isTreeConflictError(message)) ctx.retireFailedSession(source);
           throw error;
         }
+        ctx.dropTransparentPirCompletion();
         // The engine rewinds on a hash mismatch while retaining signed
         // pending payments. The normal scan below fills the replacement chain.
         if (await source.nextHeight() > overlap) throw error;
@@ -504,8 +532,14 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
           throw new Error("sync cancelled");
         }
         const reorgFrom = /reorg at height \d+;\s*rescan from (\d+)/i.exec(msg);
-        if (reorgFrom?.[1]) return { reorg: Number(reorgFrom[1]) };
-        if (/reorg/i.test(msg)) return { reorg: await source.nextHeight() };
+        if (reorgFrom?.[1]) {
+          ctx.dropTransparentPirCompletion();
+          return { reorg: Number(reorgFrom[1]) };
+        }
+        if (/reorg/i.test(msg)) {
+          ctx.dropTransparentPirCompletion();
+          return { reorg: await source.nextHeight() };
+        }
         // Tree conflicts repeat at the same height and have their own wipe prompt.
         if (!isTreeConflictError(msg)) ctx.retireFailedSession(source);
         throw new Error(treeConflictUserMessage(msg));
@@ -802,6 +836,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     } catch {
       return;
     }
+    ctx.dropTransparentPirCompletion();
     ctx.rootsChecked = null;
     await ctx.persist();
   }
@@ -864,6 +899,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       return;
     }
     let rootsApplied = false;
+    let rootsFailed = false;
     if (ctx.transport.subtreeRoots) {
       const protos =
         ctx.network === "regtest" ? (["sapling", "orchard"] as const) : (["sapling", "orchard", "ironwood"] as const);
@@ -881,11 +917,11 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
           ]);
           try {
             const page = (at: number) => abortable(rootsSignal, () => ctx.transport.subtreeRoots!(proto, at, rootsSignal, SUBTREE_ROOTS_PAGE));
-            return { proto, startIndex, roots: await fetchSubtreeRoots(page, startIndex, wait) };
+            return { proto, startIndex, roots: await fetchSubtreeRoots(page, startIndex, wait), failed: false };
           } catch {
             // Roots only let the scan skip hashing note-free shards.
             wait.throwIfAborted();
-            return { proto, startIndex, roots: [] };
+            return { proto, startIndex, roots: [], failed: true };
           }
         }),
       );
@@ -901,12 +937,15 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
         }
         rootsApplied = true;
       }
+      rootsFailed = fetched.some((page) => page.failed);
     }
     // Store roots and the birthday frontier together while compact downloads
     // are in flight. Failed optional root decoding must not save partial state.
     if (rootsApplied || treeApplied) await ctx.persist();
     ctx.assertSource(operation, source);
-    ctx.rootsChecked = { source, at: Date.now() };
+    // A failed page must not start the six-hour poll gap. An empty successful
+    // page is still a completed poll.
+    ctx.rootsChecked = rootsFailed ? null : { source, at: Date.now() };
   }
 
   async function refreshUtxos(doPersist = true, signal?: AbortSignal): Promise<void> {
@@ -1092,18 +1131,25 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     // by compact blocks. Once PIR completes for the enrolled scope, avoid re-running
     // full PIR on every ~75s new block; refresh periodically, when a new t-addr is
     // issued, or on explicit trigger.
-    const currentTaddr = await source.transparentAddress().catch(() => undefined);
+    const scope = await transparentScanScope(source);
+    const completed = lastTransparentPirComplete;
+    const due = !completed || Date.now() - completed.at >= PRIVATE_TRANSPARENT_AUTO_INTERVAL_MS;
     if (
       !force &&
+      !transparentPirScopeForced &&
       mode === "compact-plus-pir" &&
-      ctx.transparentScanStatus === "complete" &&
-      lastTransparentPirComplete &&
-      lastTransparentPirComplete.source === source &&
-      lastTransparentPirComplete.epoch === epoch &&
-      lastTransparentPirComplete.taddr === currentTaddr &&
-      Date.now() - lastTransparentPirComplete.at < PRIVATE_TRANSPARENT_AUTO_INTERVAL_MS
+      completed &&
+      completed.source === source &&
+      completed.epoch === epoch &&
+      !due
     ) {
-      return;
+      if (completed.scope === scope && ctx.transparentScanStatus === "complete") return;
+      // An external-address rotation is visible to the server. Stay on the
+      // normal cadence, but do not report the new scope as already complete.
+      if (externalAddressOnly(completed.scope, scope)) {
+        if (ctx.transparentScanStatus === "complete") ctx.transparentScanStatus = "scanning";
+        return;
+      }
     }
     const operation = ctx.sessionOperation ?? captureWalletOperation();
     const wait = AbortSignal.any([operation.signal, signal, ctx.transparentScanSignal]);
@@ -1128,7 +1174,8 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       ctx.transparentScanFailure = result === "history-metadata-limit" ? result : undefined;
       ctx.transparentScanStatus = result === "history-metadata-limit" ? "unavailable" : result;
       if (result === "complete") {
-        lastTransparentPirComplete = { source, epoch, taddr: currentTaddr, at: Date.now() };
+        lastTransparentPirComplete = { source, epoch, scope, at: Date.now() };
+        transparentPirScopeForced = false;
       } else {
         lastTransparentPirComplete = null;
       }
