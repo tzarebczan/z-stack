@@ -70,7 +70,7 @@ export function createWasmClient(
 
   let sessionOperation: WalletOperation | null = null;
 
-  let rootsChecked: { source: ScanSession; at: number } | null = null;
+  let rootsChecked: { source: ScanSession; at: number; retryAt?: number } | null = null;
 
   let storageGeneration: WalletGeneration | undefined;
 

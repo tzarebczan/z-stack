@@ -57,7 +57,7 @@ export interface WasmClientContext {
   lwdPipe: boolean;
   prewarmProvingKey: boolean;
   client: runtime.WasmClient;
-  rootsChecked: { source: ScanSession; at: number; } | null;
+  rootsChecked: { source: ScanSession; at: number; retryAt?: number; } | null;
   /** Installed by the sync controller. Rewind and rescan drop a stale PIR completion. */
   setDropTransparentPirCompletion: (drop: () => void) => void;
   dropTransparentPirCompletion: () => void;

@@ -14,6 +14,30 @@ export type SubtreeRoots = {
   failed: boolean;
 };
 
+/** How long a successful subtree-root poll suppresses another one. */
+export const SUBTREE_ROOTS_POLL_INTERVAL_MS = 6 * 60 * 60_000;
+/**
+ * After a failed poll has already been retried, wait this long before paying
+ * the per-pool deadline again. The first failure stays immediately retryable.
+ */
+export const SUBTREE_ROOTS_RETRY_MS = 5 * 60_000;
+
+export type RootsPoll = { at: number; retryAt?: number };
+
+/** True when this sync should skip the subtree-root poll. */
+export function rootsPollIsFresh(poll: RootsPoll | null | undefined, now: number): boolean {
+  if (!poll) return false;
+  if (poll.retryAt != null) return now < poll.retryAt;
+  return now - poll.at < SUBTREE_ROOTS_POLL_INTERVAL_MS;
+}
+
+/** A success starts the long poll. A repeated failure starts the short backoff. */
+export function nextRootsPoll(previous: RootsPoll | null | undefined, failed: boolean, now: number): RootsPoll {
+  if (!failed) return { at: now };
+  if (previous?.retryAt != null) return { at: 0, retryAt: now + SUBTREE_ROOTS_RETRY_MS };
+  return { at: 0, retryAt: 0 };
+}
+
 /**
  * Contiguous roots from shard `start`: first one page, then, once the server
  * shows it honors the page limit, several pages in flight. Stops at the first

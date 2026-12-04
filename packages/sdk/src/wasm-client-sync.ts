@@ -34,7 +34,7 @@ import {
   type ScanSession,
   type PendingSubmission
 } from "./scan-host";
-import { fetchSubtreeRoots, SUBTREE_ROOTS_PAGE } from "./subtree-roots";
+import { fetchSubtreeRoots, nextRootsPoll, rootsPollIsFresh, SUBTREE_ROOTS_PAGE } from "./subtree-roots";
 import { captureWalletOperation } from "./wallet-lifecycle";
 import { abortable, readWalletGeneration, walletStorageAvailable } from "./wallet-storage";
 import type { WasmClientContext } from './wasm-client-context';
@@ -42,9 +42,6 @@ import * as runtime from './wasm-client-runtime';
 
 /** Minimum interval between automatic Transparent PIR passes once enrolled scope is complete. */
 const PRIVATE_TRANSPARENT_AUTO_INTERVAL_MS = 30 * 60_000;
-/** Minimum interval between periodic subtree root polls once birthday trees are ready. */
-const SUBTREE_ROOTS_POLL_INTERVAL_MS = 6 * 60 * 60_000;
-
 /** Older wasm has no scope getter. Those builds still invalidate on rewind. */
 async function transparentScanScope(source: ScanSession): Promise<string> {
   if (source.transparentScanScope) {
@@ -857,7 +854,8 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     // Roots are an optimization that can be unavailable on the first scan.
     // Refresh on a new session and periodically while running, so an existing
     // wallet can prune settled shards without resetting its scan history.
-    if (treesReady && ctx.rootsChecked?.source === source && Date.now() - ctx.rootsChecked.at < SUBTREE_ROOTS_POLL_INTERVAL_MS) return;
+    const currentPoll = ctx.rootsChecked?.source === source ? ctx.rootsChecked : null;
+    if (treesReady && rootsPollIsFresh(currentPoll, Date.now())) return;
     // The birthday frontier goes first: its tree sizes decide which shard the
     // roots start at. Asking from shard 0 made Zaino walk every root since the
     // pool activated (about a second each), which never finished, so the scan
@@ -944,9 +942,12 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     // are in flight. Failed optional root decoding must not save partial state.
     if (rootsApplied || treeApplied) await ctx.persist();
     ctx.assertSource(operation, source);
-    // A failed page must not start the six-hour poll gap. An empty successful
-    // page is still a completed poll.
-    ctx.rootsChecked = rootsFailed ? null : { source, at: Date.now() };
+    // A failed page must not start the six-hour poll. The next sync retries it.
+    // A second failure waits out the short backoff instead of the deadline on
+    // every sync. An empty successful page is still a completed poll.
+    const previousPoll = ctx.rootsChecked?.source === source ? ctx.rootsChecked : null;
+    const nextPoll = nextRootsPoll(previousPoll, rootsFailed, Date.now());
+    ctx.rootsChecked = { source, ...nextPoll };
   }
 
   async function refreshUtxos(doPersist = true, signal?: AbortSignal): Promise<void> {

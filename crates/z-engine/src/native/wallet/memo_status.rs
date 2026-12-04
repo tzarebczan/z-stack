@@ -115,9 +115,10 @@ fn discovery_queue_decodes(conn: &rusqlite::Connection) -> bool {
 }
 
 /// `query_type = 1` is enhancement on the pinned `zakura-client-sqlite` 0.1.0-rc7.
-/// Private queues keep the protected-route predicate from that build's work
-/// query. A protected transaction's ordinary retrieval row is not pending:
-/// it would override an outgoing memo that no retrieval will run.
+/// Private queues keep that build's protected-route predicate, because those
+/// jobs do not run without it. Ordinary retrieval stays pending either way:
+/// native sync fetches it in standard mode, including a transaction that also
+/// has a protected route.
 fn classify_page(
     conn: &rusqlite::Connection,
     txids: &[[u8; 32]],
@@ -161,12 +162,7 @@ fn classify_page(
             UNION ALL
             SELECT q.txid, 1
               FROM tx_retrieval_queue q
-              LEFT JOIN transactions t ON t.txid = q.txid
              WHERE q.query_type = 1 AND q.txid IN ({marks})
-               AND NOT EXISTS (
-                    SELECT 1 FROM ironwood_enhance_routing p
-                     WHERE p.transaction_id = t.id_tx AND p.route = 0
-               )
         )"
     );
     let mut bound = Vec::with_capacity(txids.len() * 5);

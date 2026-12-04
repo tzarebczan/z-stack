@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fetchSubtreeRoots, SUBTREE_ROOTS_PAGE } from "../src/subtree-roots.ts";
+import { fetchSubtreeRoots, nextRootsPoll, rootsPollIsFresh, SUBTREE_ROOTS_PAGE, SUBTREE_ROOTS_POLL_INTERVAL_MS, SUBTREE_ROOTS_RETRY_MS } from "../src/subtree-roots.ts";
 
 const root = (i: number) => ({ completingHeight: 1000 + i, rootHash: `r${i}` });
 
@@ -84,4 +84,16 @@ test("subtree pagination stops waiting for an ignored provider signal", async ()
   try {
     await Promise.race([rejected, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("subtree read did not cancel")), 500))]);
   } finally { release(); await pending.catch(() => {}); }
+});
+
+test("a failed subtree poll retries once, then waits", () => {
+  const now = 1_000_000;
+  const first = nextRootsPoll(null, true, now);
+  assert.equal(rootsPollIsFresh(first, now), false);
+  const second = nextRootsPoll(first, true, now + 1_000);
+  assert.equal(rootsPollIsFresh(second, now + 1_000), true);
+  assert.equal(rootsPollIsFresh(second, now + 1_000 + SUBTREE_ROOTS_RETRY_MS), false);
+  const done = nextRootsPoll(second, false, now + 10_000);
+  assert.equal(rootsPollIsFresh(done, now + 10_000), true);
+  assert.equal(rootsPollIsFresh(done, now + 10_000 + SUBTREE_ROOTS_POLL_INTERVAL_MS), false);
 });

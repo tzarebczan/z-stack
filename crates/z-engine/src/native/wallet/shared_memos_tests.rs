@@ -556,6 +556,59 @@ async fn rediscovery_row_decode_error_keeps_authenticated_empty_memo_unknown() {
 }
 
 #[tokio::test]
+async fn standard_retrieval_stays_pending_when_a_protected_route_remains() {
+    let f = fixture(false);
+    let conn = rusqlite::Connection::open(&f.wallet.paths.data_db).unwrap();
+    let txid = f.private.as_ref();
+    for table in [
+        "ironwood_enhance_discovery_queue",
+        "ironwood_enhance_metadata_queue",
+        "ironwood_enhance_outgoing_queue",
+    ] {
+        conn.execute(
+            &format!(
+                "DELETE FROM {table} WHERE transaction_id=(SELECT id_tx FROM transactions WHERE txid=?1)"
+            ),
+            [txid],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "DELETE FROM ironwood_memo_retrieval_queue WHERE received_note_id IN (SELECT rn.id FROM ironwood_received_notes rn JOIN transactions t ON t.id_tx=rn.transaction_id WHERE t.txid=?1)",
+        [txid],
+    )
+    .unwrap();
+    conn.execute(
+        "DELETE FROM ironwood_enhance_routing WHERE transaction_id=(SELECT id_tx FROM transactions WHERE txid=?1)",
+        [txid],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO ironwood_enhance_routing(transaction_id, route) SELECT id_tx, 0 FROM transactions WHERE txid=?1",
+        [txid],
+    )
+    .unwrap();
+    conn.execute("DELETE FROM tx_retrieval_queue WHERE txid=?1", [txid])
+        .unwrap();
+    let status = || {
+        f.wallet
+            .history(10)
+            .unwrap()
+            .into_iter()
+            .find(|tx| tx.txid == f.private.to_string())
+            .unwrap()
+            .memo_status
+    };
+    assert_ne!(status(), crate::MemoStatus::Pending);
+    conn.execute(
+        "INSERT INTO tx_retrieval_queue(txid, query_type, dependent_transaction_id) VALUES(?1, 1, NULL)",
+        [txid],
+    )
+    .unwrap();
+    assert_eq!(status(), crate::MemoStatus::Pending);
+}
+
+#[tokio::test]
 async fn sparse_native_scan_retains_fixed_public_bucket_anchor() {
     let f = fixture_with_scan(false, "sparse public memo", true);
     assert_eq!(

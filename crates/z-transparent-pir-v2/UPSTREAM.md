@@ -60,6 +60,12 @@ The engine integration adds an independent canonical full-block oracle. Fixture
 agreement cannot prove that a production publisher has indexed every block.
 
 
+The yielding adaptation keeps an answered page prefix when the pass exchange
+cap refuses another query. Unsent real queries stay on the pending cursor.
+Unsent padding is not stored. It also adds `WalletStore::retain_live_revisions`
+so a finished walk can drop filter, setup, and run cache that the current map,
+coverage, and pending work no longer name. Both are part of `upstream.patch`.
+
 The yielding adaptation additionally makes malformed-content dummy debt durable
 on PendingPages. This is a Coffer suspension-boundary extension: the upstream
 one-shot Failures.owed vector is not sufficient after an acknowledged checkpoint

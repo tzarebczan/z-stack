@@ -1,5 +1,6 @@
---- a/src/adapters.rs
-+++ b/src/adapters.rs
+diff -ruN old/src/adapters.rs new/src/adapters.rs
+--- old/src/adapters.rs	2026-12-04 14:58:04.942460622 -0500
++++ new/src/adapters.rs	2026-12-04 14:58:04.942636197 -0500
 @@ -1,3 +1,5 @@
 +// Adapted from valargroup/wallet-pir c9262e8431b4caa7cf2e2c55edbf0084c1f2ddb2.
 +// Copyright (c) 2025-2026 Roman Akhtariev. MIT; see LICENSE-MIT and UPSTREAM.md.
@@ -59,8 +60,9 @@
 -        })
 -    }
 -}
---- a/src/client.rs
-+++ b/src/client.rs
+diff -ruN old/src/client.rs new/src/client.rs
+--- old/src/client.rs	2026-12-04 14:58:04.942842851 -0500
++++ new/src/client.rs	2026-12-04 14:58:04.942940248 -0500
 @@ -1,3 +1,5 @@
 +// Adapted from valargroup/wallet-pir c9262e8431b4caa7cf2e2c55edbf0084c1f2ddb2.
 +// Copyright (c) 2025-2026 Roman Akhtariev. MIT; see LICENSE-MIT and UPSTREAM.md.
@@ -160,8 +162,300 @@
      ClientError::Transport(crate::transport::describe_error(error.as_ref()))
  }
 -
---- a/src/store.rs
-+++ b/src/store.rs
+diff -ruN old/src/memory_store.rs new/src/memory_store.rs
+--- old/src/memory_store.rs	2026-12-04 14:58:04.943278768 -0500
++++ new/src/memory_store.rs	2026-12-04 14:58:04.943358996 -0500
+@@ -1,3 +1,5 @@
++// Adapted from valargroup/wallet-pir c9262e8431b4caa7cf2e2c55edbf0084c1f2ddb2.
++// Copyright (c) 2025-2026 Roman Akhtariev. MIT; see LICENSE-MIT and UPSTREAM.md.
+ //! The store, in memory: the reference semantics every other implementation
+ //! has to match, and what the one-shot `sync` uses.
+ 
+@@ -7,7 +9,8 @@
+     PendingPages, ScriptEntry, SetIdentity, SetupBlob, SetupKey, ShardCommit, StoreError,
+     StoredEvent, WalletStore,
+ };
+-use std::collections::BTreeMap;
++use serde::{Deserialize, Serialize};
++use std::collections::{BTreeMap, BTreeSet};
+ use transparent_events::{TransparentEvent, Txid};
+ 
+ /// Default bound on pending page retrievals a commit may leave.
+@@ -16,7 +19,7 @@
+ type ReceiveKey = (Txid, u32);
+ type SpendKey = (Txid, u32, Txid, u32);
+ 
+-#[derive(Clone, Debug, Default)]
++#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+ struct State {
+     identity: Option<SetIdentity>,
+     anchor: Option<Anchor>,
+@@ -24,9 +27,12 @@
+     covered_through: Option<u64>,
+     scripts: BTreeMap<Vec<u8>, ScriptEntry>,
+     coverage: BTreeMap<Vec<u8>, Vec<CoverageRange>>,
++    #[serde(with = "crate::serialization::receives")]
+     receives: BTreeMap<ReceiveKey, StoredEvent>,
++    #[serde(with = "crate::serialization::spends")]
+     spends: BTreeMap<SpendKey, StoredEvent>,
+     /// Which spend consumes each outpoint, for the double-spend rule.
++    #[serde(skip)]
+     spent_by: BTreeMap<ReceiveKey, SpendKey>,
+     pending: BTreeMap<u64, PendingPages>,
+     next_pending: u64,
+@@ -39,32 +45,90 @@
+     commits: u64,
+ }
+ 
+-/// An in-memory [`WalletStore`] with snapshot and restore for crash tests.
+-#[derive(Clone, Debug, Default)]
++/// Private source-evidence store with versioned logical continuation.
++#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+ pub struct MemoryStore {
+     state: State,
+     pending_limit: Option<usize>,
++    // Runtime profile policy; never changes the stored MemoryStore encoding.
++    #[serde(skip)]
++    event_limit: Option<usize>,
+ }
+ 
+ impl MemoryStore {
+     pub fn new() -> Self {
+         Self::default()
+     }
++    pub(crate) fn set_event_limit(&mut self, limit: usize) {
++        self.event_limit = Some(limit);
++    }
+ 
+-    pub fn with_pending_limit(limit: usize) -> Self {
+-        Self {
+-            state: State::default(),
+-            pending_limit: Some(limit),
++    /// Replaces the web genesis placeholder. An explicit earlier floor stays.
++    pub(crate) fn raise_genesis_placeholder(&mut self, script: &[u8], floor: u64) {
++        if floor == 0 {
++            return;
++        }
++        if let Some(existing) = self.state.scripts.get_mut(script) {
++            if existing.required_from == 0 {
++                existing.required_from = floor;
++            }
+         }
+     }
+ 
+-    /// A copy of the whole store, to restore after a simulated crash.
+-    pub fn snapshot(&self) -> Self {
+-        self.clone()
++    pub(crate) fn evict_stale_revisions(&mut self, live: &BTreeSet<String>) {
++        let mut revisions = live.clone();
++        for ranges in self.state.coverage.values() {
++            for range in ranges {
++                revisions.insert(range.revision_digest.clone());
++            }
++        }
++        for pending in self.state.pending.values() {
++            revisions.insert(pending.revision_digest.clone());
++        }
++        self.state
++            .filters
++            .retain(|digest, _| revisions.contains(digest));
++        self.state
++            .setups
++            .retain(|key, _| revisions.contains(&key.revision_digest));
++        let mut shards = BTreeSet::new();
++        for ranges in self.state.coverage.values() {
++            for range in ranges {
++                shards.insert(range.shard_id);
++            }
++        }
++        for pending in self.state.pending.values() {
++            shards.insert(pending.shard_id);
++        }
++        self.state
++            .runs
++            .retain(|_, run| shards.contains(&run.shard_id));
+     }
+ 
+-    pub fn restore(&mut self, snapshot: Self) {
+-        *self = snapshot;
++    pub(crate) fn retain_scope(&mut self, scripts: &std::collections::BTreeSet<Vec<u8>>) {
++        self.state.scripts.retain(|s, _| scripts.contains(s));
++        self.state.coverage.retain(|s, _| scripts.contains(s));
++        self.state
++            .receives
++            .retain(|_, e| scripts.contains(&e.script));
++        self.state.spends.retain(|_, e| scripts.contains(&e.script));
++        self.state
++            .pending
++            .retain(|_, p| scripts.contains(&p.script));
++        self.state.runs.retain(|(_, s), _| scripts.contains(s));
++        self.rebuild_indexes();
++    }
++
++    pub(crate) fn rebuild_indexes(&mut self) {
++        self.state.spent_by.clear();
++        for stored in self.state.spends.values() {
++            if let TransparentEvent::Spend(event) = stored.event {
++                self.state.spent_by.insert(
++                    (event.spent_txid, event.spent_output_index),
++                    spend_key(&event),
++                );
++            }
++        }
+     }
+ 
+     fn height_of(event: &TransparentEvent) -> u64 {
+@@ -233,6 +297,24 @@
+             }
+         }
+ 
++        if let Some(limit) = self.event_limit {
++            let receives: std::collections::BTreeSet<_> =
++                new_receives.iter().map(|(key, _)| *key).collect();
++            let spends: std::collections::BTreeSet<_> =
++                new_spends.iter().map(|(key, _)| *key).collect();
++            if self
++                .state
++                .receives
++                .len()
++                .saturating_add(self.state.spends.len())
++                .saturating_add(receives.len())
++                .saturating_add(spends.len())
++                > limit
++            {
++                return Err(StoreError::HistoryMetadataLimit);
++            }
++        }
++
+         for (key, event) in new_receives {
+             self.state.receives.insert(key, event);
+         }
+@@ -472,6 +554,11 @@
+         Ok(self.state.commits)
+     }
+ 
++    fn retain_live_revisions(&mut self, live: &BTreeSet<String>) -> Result<(), StoreError> {
++        self.evict_stale_revisions(live);
++        Ok(())
++    }
++
+     fn entry_failures(&self, shard_id: u64, script: &[u8]) -> Result<u32, StoreError> {
+         Ok(self
+             .state
+@@ -481,3 +568,110 @@
+             .unwrap_or(0))
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::client::Table;
++    use crate::store::RunCursor;
++
++    fn setup(revision: &str) -> (SetupKey, SetupBlob) {
++        (
++            SetupKey {
++                set_digest: "set".into(),
++                revision_digest: revision.into(),
++                table: Table::Directory,
++                segment: 0,
++            },
++            SetupBlob {
++                public_params_base64: "params".into(),
++                public_params_sha256: "digest".into(),
++            },
++        )
++    }
++
++    fn coverage(shard_id: u64, revision: &str) -> CoverageRange {
++        CoverageRange {
++            script: b"script".to_vec(),
++            start_height: 1,
++            end_height: 2,
++            kind: CoverageKind::Settled,
++            shard_id,
++            revision_digest: revision.into(),
++            terminal_block_hash: String::new(),
++            source_anchor: None,
++        }
++    }
++
++    fn pending(shard_id: u64, revision: &str) -> PendingPages {
++        PendingPages {
++            id: None,
++            shard_id,
++            revision_digest: revision.into(),
++            script: b"script".to_vec(),
++            cursor: RunCursor {
++                child: 0,
++                row: 0,
++                older_runs: None,
++            },
++            carried: Vec::new(),
++            fragments: Vec::new(),
++            dummy_debt: None,
++            attempts: 0,
++            target_anchor: None,
++        }
++    }
++
++    fn run(name: &str, shard_id: u64) -> ((String, Vec<u8>), CachedRun) {
++        let cached = CachedRun {
++            child_digest: name.into(),
++            script: b"script".to_vec(),
++            shard_id,
++            events: Vec::new(),
++            older: None,
++        };
++        ((name.into(), cached.script.clone()), cached)
++    }
++
++    #[test]
++    fn evict_stale_revisions_keeps_referenced_cache_only() {
++        let mut store = MemoryStore::new();
++        for revision in ["map", "covered", "owed", "stale"] {
++            store
++                .state
++                .filters
++                .insert(revision.into(), ("hash".into(), false, vec![1]));
++            let (key, blob) = setup(revision);
++            store.state.setups.insert(key, blob);
++        }
++        store
++            .state
++            .coverage
++            .insert(b"script".to_vec(), vec![coverage(3, "covered")]);
++        store.state.pending.insert(1, pending(7, "owed"));
++        for (shard, name) in [(3, "settled"), (7, "walking"), (9, "orphan")] {
++            let (key, cached) = run(name, shard);
++            store.state.runs.insert(key, cached);
++        }
++
++        let live = BTreeSet::from(["map".to_string()]);
++        store.evict_stale_revisions(&live);
++
++        let kept_filters: Vec<_> = store.state.filters.keys().cloned().collect();
++        assert_eq!(kept_filters, ["covered", "map", "owed"]);
++        let kept_setups: Vec<_> = store
++            .state
++            .setups
++            .keys()
++            .map(|key| key.revision_digest.clone())
++            .collect();
++        assert_eq!(kept_setups, ["covered", "map", "owed"]);
++        let kept_runs: Vec<_> = store
++            .state
++            .runs
++            .values()
++            .map(|cached| cached.shard_id)
++            .collect();
++        assert_eq!(kept_runs, [3, 7]);
++    }
++}
+diff -ruN old/src/store.rs new/src/store.rs
+--- old/src/store.rs	2026-12-04 14:58:04.943074434 -0500
++++ new/src/store.rs	2026-12-04 14:58:04.943164412 -0500
 @@ -1,3 +1,5 @@
 +// Adapted from valargroup/wallet-pir c9262e8431b4caa7cf2e2c55edbf0084c1f2ddb2.
 +// Copyright (c) 2025-2026 Roman Akhtariev. MIT; see LICENSE-MIT and UPSTREAM.md.
@@ -294,150 +588,197 @@
      #[error("the commit would leave more than {limit} pending page retrievals")]
      PendingLimit { limit: usize },
  }
-@@ -554,4 +559,3 @@
+@@ -405,6 +410,15 @@
+     /// new revision of the shard or a rollback, so the cap on attempts holds
+     /// whatever the service does in between.
+     fn entry_failures(&self, shard_id: u64, script: &[u8]) -> Result<u32, StoreError>;
++
++    /// Drops filters, setups, and cached runs for revisions the current map,
++    /// coverage, and pending walks no longer name.
++    fn retain_live_revisions(
++        &mut self,
++        _live: &std::collections::BTreeSet<String>,
++    ) -> Result<(), StoreError> {
++        Ok(())
++    }
+ }
+ 
+ impl<T: WalletStore + ?Sized> WalletStore for Box<T> {
+@@ -497,6 +511,12 @@
+     fn entry_failures(&self, shard_id: u64, script: &[u8]) -> Result<u32, StoreError> {
+         (**self).entry_failures(shard_id, script)
+     }
++    fn retain_live_revisions(
++        &mut self,
++        live: &std::collections::BTreeSet<String>,
++    ) -> Result<(), StoreError> {
++        (**self).retain_live_revisions(live)
++    }
+ }
+ 
+ /// The identity a receive is keyed by.
+@@ -554,4 +574,3 @@
      gaps.retain(|(a, b)| a <= b);
      gaps
  }
 -
---- a/src/memory_store.rs
-+++ b/src/memory_store.rs
+diff -ruN old/src/sync_ahead.rs new/src/sync_ahead.rs
+--- old/src/sync_ahead.rs	2026-12-04 14:58:04.944464164 -0500
++++ new/src/sync_ahead.rs	2026-12-04 14:58:04.944532832 -0500
 @@ -1,3 +1,5 @@
 +// Adapted from valargroup/wallet-pir c9262e8431b4caa7cf2e2c55edbf0084c1f2ddb2.
 +// Copyright (c) 2025-2026 Roman Akhtariev. MIT; see LICENSE-MIT and UPSTREAM.md.
- //! The store, in memory: the reference semantics every other implementation
- //! has to match, and what the one-shot `sync` uses.
- 
-@@ -7,6 +9,7 @@
-     PendingPages, ScriptEntry, SetIdentity, SetupBlob, SetupKey, ShardCommit, StoreError,
-     StoredEvent, WalletStore,
- };
-+use serde::{Deserialize, Serialize};
- use std::collections::BTreeMap;
- use transparent_events::{TransparentEvent, Txid};
- 
-@@ -16,7 +19,7 @@
- type ReceiveKey = (Txid, u32);
- type SpendKey = (Txid, u32, Txid, u32);
- 
--#[derive(Clone, Debug, Default)]
-+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
- struct State {
-     identity: Option<SetIdentity>,
-     anchor: Option<Anchor>,
-@@ -24,9 +27,12 @@
-     covered_through: Option<u64>,
-     scripts: BTreeMap<Vec<u8>, ScriptEntry>,
-     coverage: BTreeMap<Vec<u8>, Vec<CoverageRange>>,
-+    #[serde(with = "crate::serialization::receives")]
-     receives: BTreeMap<ReceiveKey, StoredEvent>,
-+    #[serde(with = "crate::serialization::spends")]
-     spends: BTreeMap<SpendKey, StoredEvent>,
-     /// Which spend consumes each outpoint, for the double-spend rule.
-+    #[serde(skip)]
-     spent_by: BTreeMap<ReceiveKey, SpendKey>,
-     pending: BTreeMap<u64, PendingPages>,
-     next_pending: u64,
-@@ -39,32 +45,60 @@
-     commits: u64,
+ //! Cross-shard request concurrency: the requests of a pass, sent together.
+ //!
+ //! The sequential walk reads one shard at a time: its filter, its manifest, its
+@@ -96,18 +98,22 @@
  }
  
--/// An in-memory [`WalletStore`] with snapshot and restore for crash tests.
--#[derive(Clone, Debug, Default)]
-+/// Private source-evidence store with versioned logical continuation.
-+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
- pub struct MemoryStore {
-     state: State,
-     pending_limit: Option<usize>,
-+    // Runtime profile policy; never changes the stored MemoryStore encoding.
-+    #[serde(skip)]
-+    event_limit: Option<usize>,
+ impl<T: ShardTransport> ShardTransport for Staged<'_, T> {
+-    fn init(&mut self) -> Result<(Vec<u8>, u64), BoxError> {
+-        self.inner.init()
++    async fn init(&mut self) -> Result<(Vec<u8>, u64), BoxError> {
++        self.inner.init().await
+     }
+ 
+-    fn manifest(&mut self, shard_id: u64, revision: &str) -> Result<(Vec<u8>, u64), BoxError> {
++    async fn manifest(
++        &mut self,
++        shard_id: u64,
++        revision: &str,
++    ) -> Result<(Vec<u8>, u64), BoxError> {
+         match self.manifests.remove(&(shard_id, revision.to_string())) {
+             Some(reply) => reply,
+-            None => self.inner.manifest(shard_id, revision),
++            None => self.inner.manifest(shard_id, revision).await,
+         }
+     }
+ 
+-    fn setup(
++    async fn setup(
+         &mut self,
+         shard_id: u64,
+         revision: &str,
+@@ -119,26 +125,26 @@
+             .remove(&(shard_id, revision.to_string(), table, segment))
+         {
+             Some(reply) => reply,
+-            None => self.inner.setup(shard_id, revision, table, segment),
++            None => self.inner.setup(shard_id, revision, table, segment).await,
+         }
+     }
+ 
+-    fn query(
++    async fn query(
+         &mut self,
+         shard_id: u64,
+         revision: &str,
+         table: Table,
+         body: &[u8],
+     ) -> Result<Vec<u8>, BoxError> {
+-        self.inner.query(shard_id, revision, table, body)
++        self.inner.query(shard_id, revision, table, body).await
+     }
+ 
+     fn concurrency(&self) -> usize {
+         self.inner.concurrency()
+     }
+ 
+-    fn batch(&mut self, requests: &[ShardRequest<'_>]) -> Vec<Option<ShardReply>> {
+-        self.inner.batch(requests)
++    async fn batch(&mut self, requests: &[ShardRequest<'_>]) -> Vec<Option<ShardReply>> {
++        self.inner.batch(requests).await
+     }
  }
  
- impl MemoryStore {
-     pub fn new() -> Self {
-         Self::default()
-     }
--
--    pub fn with_pending_limit(limit: usize) -> Self {
--        Self {
--            state: State::default(),
--            pending_limit: Some(limit),
--        }
-+    pub(crate) fn set_event_limit(&mut self, limit: usize) {
-+        self.event_limit = Some(limit);
+@@ -170,14 +176,14 @@
+         self.inner.uses_parents()
      }
  
--    /// A copy of the whole store, to restore after a simulated crash.
--    pub fn snapshot(&self) -> Self {
--        self.clone()
-+    /// Replaces the web genesis placeholder. An explicit earlier floor stays.
-+    pub(crate) fn raise_genesis_placeholder(&mut self, script: &[u8], floor: u64) {
-+        if floor == 0 {
-+            return;
-+        }
-+        if let Some(existing) = self.state.scripts.get_mut(script) {
-+            if existing.required_from == 0 {
-+                existing.required_from = floor;
-+            }
-+        }
+-    fn shard_map(&mut self) -> Result<(Vec<u8>, u64), BoxError> {
+-        self.inner.shard_map()
++    async fn shard_map(&mut self) -> Result<(Vec<u8>, u64), BoxError> {
++        self.inner.shard_map().await
      }
  
--    pub fn restore(&mut self, snapshot: Self) {
--        *self = snapshot;
-+    pub(crate) fn retain_scope(&mut self, scripts: &std::collections::BTreeSet<Vec<u8>>) {
-+        self.state.scripts.retain(|s, _| scripts.contains(s));
-+        self.state.coverage.retain(|s, _| scripts.contains(s));
-+        self.state
-+            .receives
-+            .retain(|_, e| scripts.contains(&e.script));
-+        self.state.spends.retain(|_, e| scripts.contains(&e.script));
-+        self.state
-+            .pending
-+            .retain(|_, p| scripts.contains(&p.script));
-+        self.state.runs.retain(|(_, s), _| scripts.contains(s));
-+        self.rebuild_indexes();
-+    }
-+
-+    pub(crate) fn rebuild_indexes(&mut self) {
-+        self.state.spent_by.clear();
-+        for stored in self.state.spends.values() {
-+            if let TransparentEvent::Spend(event) = stored.event {
-+                self.state.spent_by.insert(
-+                    (event.spent_txid, event.spent_output_index),
-+                    spend_key(&event),
-+                );
-+            }
-+        }
+-    fn filter(&mut self, shard_id: u64) -> Result<(Vec<u8>, u64), BoxError> {
++    async fn filter(&mut self, shard_id: u64) -> Result<(Vec<u8>, u64), BoxError> {
+         match self.filters.remove(&shard_id) {
+             Some(reply) => reply,
+-            None => self.inner.filter(shard_id),
++            None => self.inner.filter(shard_id).await,
+         }
      }
  
-     fn height_of(event: &TransparentEvent) -> u64 {
-@@ -233,6 +267,24 @@
+@@ -185,23 +191,25 @@
+         self.inner.prefetch(shard_ids)
+     }
+ 
+-    fn prepare_parents(
++    async fn prepare_parents(
+         &mut self,
+         map: &ShardMap,
+         uncached: &[u64],
+         store: &mut dyn WalletStore,
+     ) -> Result<u64, BoxError> {
+-        self.inner.prepare_parents(map, uncached, store)
++        self.inner.prepare_parents(map, uncached, store).await
+     }
+ 
+-    fn parent_negative(
++    async fn parent_negative(
+         &mut self,
+         map: &ShardMap,
+         shard_id: u64,
+         scripts: &[Vec<u8>],
+         store: &mut dyn WalletStore,
+     ) -> Result<(bool, u64), BoxError> {
+-        self.inner.parent_negative(map, shard_id, scripts, store)
++        self.inner
++            .parent_negative(map, shard_id, scripts, store)
++            .await
+     }
+ }
+ 
+@@ -231,7 +239,7 @@
+ /// leaves the rest to the walk, which meets the same condition in its own
+ /// place and handles it as it always has.
+ #[allow(clippy::too_many_arguments)]
+-pub(super) fn look_ahead<S: WalletStore, F: FilterSource, T: ShardTransport>(
++pub(super) async fn look_ahead<S: WalletStore, F: FilterSource, T: ShardTransport>(
+     store: &S,
+     map: &ShardMap,
+     genesis: BlockHash,
+@@ -265,7 +273,7 @@
+                 // Whatever came back is the walk's outcome for this fetch, a
+                 // failure or bytes that do not hash to the map included: its
+                 // own check of them is what starts a refresh.
+-                let reply = filters.inner.filter(entry.shard_id);
++                let reply = filters.inner.filter(entry.shard_id).await;
+                 let usable = match &reply {
+                     Ok((bytes, _))
+                         if transparent_filter::filter_hash(bytes).to_display_hex()
+@@ -354,7 +362,7 @@
              }
          }
- 
-+        if let Some(limit) = self.event_limit {
-+            let receives: std::collections::BTreeSet<_> =
-+                new_receives.iter().map(|(key, _)| *key).collect();
-+            let spends: std::collections::BTreeSet<_> =
-+                new_spends.iter().map(|(key, _)| *key).collect();
-+            if self
-+                .state
-+                .receives
-+                .len()
-+                .saturating_add(self.state.spends.len())
-+                .saturating_add(receives.len())
-+                .saturating_add(spends.len())
-+                > limit
-+            {
-+                return Err(StoreError::HistoryMetadataLimit);
-+            }
-+        }
-+
-         for (key, event) in new_receives {
-             self.state.receives.insert(key, event);
-         }
---- a/src/sync.rs
-+++ b/src/sync.rs
+     }
+-    let replies = transport.inner.batch(&requests);
++    let replies = transport.inner.batch(&requests).await;
+     let mut manifests: HashMap<u64, ShardManifest> = HashMap::new();
+     for (request, reply) in requests.iter().zip(replies) {
+         // A sent request's outcome is kept whatever it was: a refusal reaches
+@@ -456,7 +464,7 @@
+             body: &ahead.query.body,
+         })
+         .collect();
+-    let replies = transport.inner.batch(&requests);
++    let replies = transport.inner.batch(&requests).await;
+     drop(requests);
+     // A revision's stash must be a prefix of what the walk will ask for it.
+     // After an unsent query the walk prepares and sends that one and the rest
+diff -ruN old/src/sync.rs new/src/sync.rs
+--- old/src/sync.rs	2026-12-04 14:58:04.944213631 -0500
++++ new/src/sync.rs	2026-12-04 14:58:04.944322038 -0500
 @@ -1,3 +1,5 @@
 +// Adapted from valargroup/wallet-pir c9262e8431b4caa7cf2e2c55edbf0084c1f2ddb2.
 +// Copyright (c) 2025-2026 Roman Akhtariev. MIT; see LICENSE-MIT and UPSTREAM.md.
@@ -750,7 +1091,25 @@
                      check_target_hash(&fresh, target_anchor)?;
                      if fresh
                          .shards
-@@ -1527,7 +1413,7 @@
+@@ -1240,6 +1126,17 @@
+     matched_shards.sort_unstable();
+     let mut failed = failures.entries;
+     failed.sort_by(|a, b| (a.shard_id, &a.script).cmp(&(b.shard_id, &b.script)));
++    // After the walk, not before the chain check. An earlier drop is itself a
++    // durable edit, so the next pass would checkpoint rewritten facts before
++    // it had verified a rollback.
++    let live_revisions: std::collections::BTreeSet<String> = active
++        .shards
++        .iter()
++        .map(|entry| entry.manifest_digest.clone())
++        .collect();
++    store
++        .retain_live_revisions(&live_revisions)
++        .map_err(SyncError::Store)?;
+     Ok(SyncReport {
+         ledger: store.ledger()?,
+         charges,
+@@ -1527,7 +1424,7 @@
  
  /// Reads one shard for the scripts that need it, committing to the store.
  #[allow(clippy::too_many_arguments)]
@@ -759,7 +1118,7 @@
      store: &mut S,
      map: &ShardMap,
      entry: &transparent_filter::ShardMapEntry,
-@@ -1567,6 +1453,7 @@
+@@ -1567,6 +1464,7 @@
      let (parent_negative, parent_cost) = if cached.is_none() {
          filters
              .parent_negative(map, entry.shard_id, scripts, store)
@@ -767,7 +1126,7 @@
              .map_err(|e| SyncError::Transport(e.to_string()))?
      } else {
          (false, 0)
-@@ -1578,7 +1465,7 @@
+@@ -1578,7 +1476,7 @@
          let bytes = match cached {
              Some(bytes) => bytes,
              None => {
@@ -776,7 +1135,7 @@
                      SyncError::Transport(crate::transport::describe_error(error.as_ref()))
                  })?;
                  charges.filter_bytes += cost;
-@@ -1689,7 +1576,7 @@
+@@ -1689,7 +1587,7 @@
          transport,
          charges,
          limits,
@@ -785,7 +1144,7 @@
              // Validated when the manifest was verified; decoded again here
              // rather than carried, since it is a few kilobytes.
              let choice = directory_choice(manifest)?;
-@@ -1710,8 +1597,10 @@
+@@ -1710,8 +1608,10 @@
                  chain,
                  failures,
              )
@@ -797,7 +1156,7 @@
      match outcome {
          Some(stopped) => Ok(ShardRead::Stopped(stopped)),
          None => {
-@@ -1790,10 +1679,9 @@
+@@ -1790,10 +1690,9 @@
  
  /// Runs `work` against a shard, verifying the manifest first and lifting the
  /// service's two refusals: a withdrawn revision propagates for the map
@@ -810,7 +1169,7 @@
      store: &mut S,
      map: &ShardMap,
      entry: &transparent_filter::ShardMapEntry,
-@@ -1806,7 +1694,7 @@
+@@ -1806,7 +1705,7 @@
      mut work: F,
  ) -> Result<Option<Completion>, SyncError>
  where
@@ -819,7 +1178,7 @@
          &mut S,
          &mut GeometryClients,
          &mut T,
-@@ -1815,12 +1703,11 @@
+@@ -1815,12 +1714,11 @@
      ) -> Result<Option<Completion>, SyncError>,
  {
      let _ = limits;
@@ -833,7 +1192,7 @@
                  Ok(verified) => {
                      if verified.schema != geometry.schema {
                          return Err(SyncError::ManifestMismatch {
-@@ -1837,24 +1724,19 @@
+@@ -1837,24 +1735,19 @@
                          refreshes: 0,
                      })
                  }
@@ -866,7 +1225,7 @@
              Ok(stopped) => return Ok(stopped),
              Err(SyncError::Client(ClientError::Stale(stale))) => {
                  return Err(SyncError::StaleRevision {
-@@ -1863,19 +1745,15 @@
+@@ -1863,19 +1756,15 @@
                      refreshes: 0,
                  })
              }
@@ -893,7 +1252,7 @@
              }
              Err(SyncError::Client(ClientError::SetupMismatch {
                  revision,
-@@ -1929,7 +1807,7 @@
+@@ -1929,7 +1818,7 @@
  }
  
  /// Fetches a matched shard's manifest and verifies it against the map.
@@ -902,7 +1261,7 @@
      entry: &transparent_filter::ShardMapEntry,
      previous_digest: &str,
      map: &ShardMap,
-@@ -1938,6 +1816,7 @@
+@@ -1938,6 +1827,7 @@
  ) -> Result<ShardManifest, SyncError> {
      let (raw, cost) = transport
          .manifest(entry.shard_id, &entry.manifest_digest)
@@ -910,7 +1269,7 @@
          .map_err(|error| SyncError::from(classify_transport(error)))?;
      charges.add_manifest(cost);
      verify_manifest(&raw, entry, previous_digest, map)
-@@ -1967,6 +1846,15 @@
+@@ -1967,6 +1857,15 @@
      let mismatch = |field: &'static str| SyncError::ManifestMismatch { shard_id, field };
      let manifest: ShardManifest = serde_json::from_slice(raw)
          .map_err(|error| SyncError::Invalid(format!("shard {shard_id} manifest: {error}")))?;
@@ -926,7 +1285,7 @@
      if manifest.digest() != entry.manifest_digest {
          return Err(mismatch("digest"));
      }
-@@ -2075,10 +1963,6 @@
+@@ -2075,10 +1974,6 @@
  /// misconfigured or hostile service could use to park a sync inside one call.
  /// Either way the wait is jittered by up to half again, so wallets refused
  /// together do not return together.
@@ -937,7 +1296,7 @@
  
  /// Refetches the map after a withdrawn revision, and checks it continues the
  /// one in hand.
-@@ -2086,7 +1970,7 @@
+@@ -2086,7 +1981,7 @@
  /// Returns the map and the digest of the bytes it came from, so a later refusal
  /// naming that same digest can be recognised as unresolvable rather than
  /// spending another refresh on it.
@@ -946,7 +1305,7 @@
      started_from: &ShardMap,
      covered_through: u64,
      filters: &mut impl FilterSource,
-@@ -2094,6 +1978,7 @@
+@@ -2094,6 +1989,7 @@
  ) -> Result<(ShardMap, String), SyncError> {
      let (bytes, cost) = filters
          .shard_map()
@@ -954,7 +1313,7 @@
          .map_err(|error| SyncError::Transport(crate::transport::describe_error(error.as_ref())))?;
      charges.map_bytes += cost;
      let fresh: ShardMap = serde_json::from_slice(&bytes).map_err(|error| {
-@@ -2243,7 +2128,7 @@
+@@ -2243,7 +2139,7 @@
  /// A retry after an overload sends them again for every script without a
  /// saved walk, failed ones included, so it too is the honest retry.
  #[allow(clippy::too_many_arguments)]
@@ -963,7 +1322,7 @@
      store: &mut S,
      entry: &transparent_filter::ShardMapEntry,
      manifest: &ShardManifest,
-@@ -2274,9 +2159,7 @@
+@@ -2274,9 +2170,7 @@
          .collect();
      let mut resumed = Vec::with_capacity(pending.len());
      for item in &pending {
@@ -974,7 +1333,7 @@
              resumed.push(item.clone());
          }
      }
-@@ -2293,7 +2176,9 @@
+@@ -2293,7 +2187,9 @@
              target_anchor,
              chain,
              failures,
@@ -985,7 +1344,7 @@
              return Ok(Some(stopped));
          }
      }
-@@ -2329,7 +2214,8 @@
+@@ -2329,7 +2225,8 @@
          transport,
          charges,
          None,
@@ -995,7 +1354,7 @@
  
      if let Some(reason) = budget_stopped(charges, limits) {
          return Ok(Some(Completion::Incomplete {
-@@ -2362,16 +2248,19 @@
+@@ -2362,16 +2259,19 @@
          for &row in queried {
              let (_, within) = transparent_shard::layout::split_row(row, geometry.directory_rows);
              let directory_rows = clients.directory.rows();
@@ -1025,7 +1384,7 @@
              replies.push((row, answer?));
          }
          if failed {
-@@ -2412,6 +2301,7 @@
+@@ -2412,6 +2312,7 @@
                          },
                          fragments: Vec::new(),
                          carried: found.inline.clone(),
@@ -1033,7 +1392,7 @@
                          attempts: 0,
                          target_anchor: Some(target_anchor.clone()),
                      }),
-@@ -2474,6 +2364,7 @@
+@@ -2474,6 +2375,7 @@
          chain,
          failures,
      )
@@ -1041,7 +1400,7 @@
  }
  
  /// The entry tagged `wanted` among the replies to one script's candidate
-@@ -2540,7 +2431,7 @@
+@@ -2540,7 +2442,7 @@
  /// Every query of `pages-<j>` selects among that page shard's first
  /// [`PageChild::query_rows`]. See [`walk_chains`] for the walk itself.
  #[allow(clippy::too_many_arguments)]
@@ -1050,7 +1409,15 @@
      store: &mut S,
      entry: &transparent_filter::ShardMapEntry,
      manifest: &ShardManifest,
-@@ -2588,6 +2479,7 @@
+@@ -2578,6 +2480,7 @@
+         transport,
+         charges,
+         limits,
++        budget_halted: false,
+     };
+     walk_chains(
+         store,
+@@ -2588,6 +2491,7 @@
          target_anchor,
          failures,
      )
@@ -1058,7 +1425,7 @@
  }
  
  /// One page row a walk asks for: page shard `child`, and a row over its
-@@ -2613,7 +2505,7 @@
+@@ -2613,7 +2517,7 @@
      fn stopped(&self) -> Option<IncompleteReason>;
      /// Replies for a prefix of the requests, in order. A budget may stop
      /// dispatch between requests; each reply contains every table segment.
@@ -1067,7 +1434,47 @@
          &mut self,
          store: &mut S,
          requests: &[RowRequest],
-@@ -2644,7 +2536,7 @@
+@@ -2634,17 +2538,47 @@
+     transport: &'a mut T,
+     charges: &'a mut ByteCharges,
+     limits: &'a WorkLimits,
++    /// The pass exchange cap refused another query. Replies already accepted
++    /// stay. Unsent real queries remain on the pending cursor, and the next
++    /// round pads those rather than retrying the committed prefix.
++    budget_halted: bool,
++}
++
++/// The pass counts Init and Map toward `max_exchanges`. That refusal is not a
++/// content failure: a round keeps the replies it already accepted.
++fn is_exchange_budget(error: &ClientError) -> bool {
++    matches!(
++        error,
++        ClientError::Transport(message) if message == "transparent recovery: budget"
++    )
++}
++
++#[cfg(test)]
++#[test]
++fn pass_exchange_cap_keeps_a_short_round() {
++    assert!(is_exchange_budget(&ClientError::Transport(
++        "transparent recovery: budget".into()
++    )));
++    assert!(!is_exchange_budget(&ClientError::Transport(
++        "transparent recovery: chain_budget".into()
++    )));
++    assert!(!is_exchange_budget(&ClientError::Transport(
++        "unavailable".into()
++    )));
+ }
+ 
+ impl<T: ShardTransport> RowSource for PirRows<'_, T> {
+     fn stopped(&self) -> Option<IncompleteReason> {
++        if self.budget_halted {
++            return Some(IncompleteReason::QueryBudget);
++        }
+         budget_stopped(self.charges, self.limits)
+     }
+ 
      /// Sends a round's queries together when the transport overlaps
      /// requests, one at a time otherwise. Which queries are sent is the
      /// walk's alone; a batch changes only when.
@@ -1076,7 +1483,7 @@
          &mut self,
          store: &mut S,
          requests: &[RowRequest],
-@@ -2684,7 +2576,8 @@
+@@ -2684,7 +2618,8 @@
                      self.transport,
                      self.charges,
                      None,
@@ -1086,7 +1493,7 @@
                  let (_, within) =
                      transparent_shard::layout::split_row(request.row, geometry.page_rows);
                  planned.push((
-@@ -2697,16 +2590,20 @@
+@@ -2697,16 +2632,20 @@
              let mut answers = Vec::with_capacity(planned.len());
              if self.transport.concurrency() <= 1 || planned.len() <= 1 {
                  for (table, segments, query_rows, within) in planned {
@@ -1117,7 +1524,7 @@
                  }
                  return Ok(answers);
              }
-@@ -2727,7 +2624,7 @@
+@@ -2727,7 +2666,7 @@
                      body: &query.body,
                  })
                  .collect();
@@ -1126,7 +1533,7 @@
              drop(batch);
              for (((table, segments, query_rows, within), query), reply) in
                  planned.into_iter().zip(queries).zip(replies)
-@@ -2745,16 +2642,20 @@
+@@ -2745,16 +2684,20 @@
                          );
                      }
                      Some(Err(error)) => return Err(SyncError::Client(classify_transport(error))),
@@ -1157,15 +1564,31 @@
                  }
              }
              return Ok(answers);
-@@ -2783,23 +2684,29 @@
+@@ -2772,7 +2715,7 @@
+                 .ok_or_else(|| SyncError::Invalid("a walk left the page shards".into()))?;
+             let table = Table::Pages(request.child);
+             let segments = child.page_segments.len() as u32;
+-            if !open_table(
++            match open_table(
+                 store,
+                 &set_digest,
+                 shard_id,
+@@ -2783,23 +2726,42 @@
                  self.transport,
                  self.charges,
                  Some(self.limits),
 -            )? {
+-                break;
 +            )
-+            .await?
++            .await
 +            {
-                 break;
++                Ok(true) => {}
++                Ok(false) => break,
++                Err(SyncError::Client(error)) if is_exchange_budget(&error) => {
++                    self.budget_halted = true;
++                    break;
++                }
++                Err(error) => return Err(error),
              }
              if self.stopped().is_some() {
                  break;
@@ -1181,24 +1604,44 @@
 -                within as usize,
 -                self.charges,
 -            )?);
-+            answers.push(
-+                self.client
-+                    .fetch_row(
-+                        self.transport,
-+                        shard_id,
-+                        revision,
-+                        table,
-+                        segments,
-+                        child.query_rows() as usize,
-+                        within as usize,
-+                        self.charges,
-+                    )
-+                    .await?,
-+            );
++            match self
++                .client
++                .fetch_row(
++                    self.transport,
++                    shard_id,
++                    revision,
++                    table,
++                    segments,
++                    child.query_rows() as usize,
++                    within as usize,
++                    self.charges,
++                )
++                .await
++            {
++                Ok(reply) => answers.push(reply),
++                Err(error) if is_exchange_budget(&error) => {
++                    self.budget_halted = true;
++                    break;
++                }
++                Err(error) => return Err(SyncError::Client(error)),
++            }
          }
          Ok(answers)
      }
-@@ -2868,7 +2775,7 @@
+@@ -2809,6 +2771,12 @@
+ /// starts from.
+ type CachedBelow = (u8, Vec<TransparentEvent>);
+ 
++/// Query count an unsealed round is padded up to. It depends only on how many
++/// page shards the directory shard publishes.
++fn stable_query_width(pages: usize) -> usize {
++    pages.max(1).next_power_of_two().clamp(4, 32)
++}
++
+ /// One script's chain walk in progress.
+ struct Walk {
+     item: PendingPages,
+@@ -2868,7 +2836,7 @@
  /// table, sends one dummy to its own page shard in the link's place, unless
  /// the honest walk would not query a head after this run. Nothing that
  /// depends on the bad reply is sent.
@@ -1207,7 +1650,7 @@
      store: &mut S,
      entry: &transparent_filter::ShardMapEntry,
      manifest: &ShardManifest,
-@@ -2911,10 +2818,14 @@
+@@ -2911,10 +2879,14 @@
              done: false,
              dummies: None,
          };
@@ -1226,16 +1669,27 @@
          } else if let Some(raw) = item.fragments.first() {
              let head = walker
                  .fragment(
-@@ -3004,7 +2915,7 @@
+@@ -3004,7 +2976,18 @@
              }
              spans.push((start, requests.len(), older));
          }
 -        let answers = rows.fetch(store, &requests)?;
++        // Pad an unsealed round so its query count is a function of the shard's
++        // page geometry. The extra answers sit past every recorded span. The
++        // dummy uses a page shard this round already asks for: page shard 0 can
++        // be empty, and a query against a page shard with no segments fails
++        // the whole round.
++        if !entry.sealed && !requests.is_empty() && manifest.page_children.first().is_some() {
++            let child = requests[0].child;
++            let width = stable_query_width(manifest.page_children.len());
++            let padded = requests.len().div_ceil(width) * width;
++            requests.extend((requests.len()..padded).map(|_| rows.dummy(child)));
++        }
 +        let answers = rows.fetch(store, &requests).await?;
          if answers.len() > requests.len()
              || answers.is_empty() && !requests.is_empty() && rows.stopped().is_none()
          {
-@@ -3014,11 +2925,29 @@
+@@ -3014,11 +2997,30 @@
              if walk.done {
                  continue;
              }
@@ -1246,8 +1700,9 @@
 -                walk.done = true;
 +            // Only the successfully returned prefix pays debt. A budget can
 +            // split this round, and a checkpoint/cold resume must retain the rest.
-+            // If fetch refuses the round, no prefix is committed, exactly as for
-+            // an honest fragment round whose local replies are discarded.
++            // An exchange-cap refusal keeps that prefix, including when the
++            // unsent tail is only padding. A content or transport refusal still
++            // discards the round, so an honest fragment round retries it.
 +            if let Some((child, count)) = walk.dummies {
 +                let paid = answers.len().saturating_sub(start).min(end - start) as u32;
 +                if paid > 0 {
@@ -1270,7 +1725,7 @@
                  continue;
              }
              if start >= answers.len() && start != end {
-@@ -3423,7 +3352,19 @@
+@@ -3423,7 +3425,19 @@
                      Some(progressed.clone()),
                      None,
                      Vec::new(),
@@ -1291,7 +1746,7 @@
                  walk.item = progressed;
                  walk.head = next_head;
                  failure.map_or(Ok(()), Err)
-@@ -3463,6 +3404,25 @@
+@@ -3463,6 +3477,25 @@
              return Err(error);
          };
          let entry = self.entry;
@@ -1317,7 +1772,7 @@
          commit_bounded(
              store,
              self.target_anchor,
-@@ -3475,6 +3435,7 @@
+@@ -3475,6 +3508,7 @@
                  end_height: entry.end_height,
                  terminal_block_hash: entry.terminal_block_hash.clone(),
                  failed_entries: vec![walk.item.script.clone()],
@@ -1325,7 +1780,7 @@
                  ..Default::default()
              },
          )?;
-@@ -3486,9 +3447,6 @@
+@@ -3486,9 +3520,6 @@
          )?;
          if dummies > 0 {
              walk.dummies = Some((child, dummies));
@@ -1335,7 +1790,7 @@
          } else {
              walk.done = true;
          }
-@@ -3693,7 +3651,7 @@
+@@ -3693,7 +3724,7 @@
  /// Each segment publishes its own `c1`, so each is opened separately; a shard
  /// with one segment — the ordinary case — costs exactly one setup per table.
  #[allow(clippy::too_many_arguments)]
@@ -1344,7 +1799,7 @@
      store: &mut S,
      set_digest: &str,
      shard_id: u64,
-@@ -3732,6 +3690,7 @@
+@@ -3732,6 +3763,7 @@
                  }
                  let (raw, cost) = transport
                      .setup(shard_id, revision, table, segment)
@@ -1352,7 +1807,7 @@
                      .map_err(|error| SyncError::from(classify_transport(error)))?;
                  charges.add_setup(table, cost);
                  let parsed: serde_json::Value = serde_json::from_slice(&raw)
-@@ -3826,24 +3785,6 @@
+@@ -3826,24 +3858,6 @@
  #[derive(Default)]
  struct Failures {
      entries: Vec<FailedEntry>,
@@ -1377,162 +1832,9 @@
  }
  
  /// Whether `script`'s entry in shard `shard_id` is held out of this sync:
-@@ -4000,3 +3941,5 @@
+@@ -4000,3 +4014,5 @@
      })
  }
  
 +#[cfg(test)]
 +mod cap_tests;
---- a/src/sync_ahead.rs
-+++ b/src/sync_ahead.rs
-@@ -1,3 +1,5 @@
-+// Adapted from valargroup/wallet-pir c9262e8431b4caa7cf2e2c55edbf0084c1f2ddb2.
-+// Copyright (c) 2025-2026 Roman Akhtariev. MIT; see LICENSE-MIT and UPSTREAM.md.
- //! Cross-shard request concurrency: the requests of a pass, sent together.
- //!
- //! The sequential walk reads one shard at a time: its filter, its manifest, its
-@@ -96,18 +98,22 @@
- }
- 
- impl<T: ShardTransport> ShardTransport for Staged<'_, T> {
--    fn init(&mut self) -> Result<(Vec<u8>, u64), BoxError> {
--        self.inner.init()
-+    async fn init(&mut self) -> Result<(Vec<u8>, u64), BoxError> {
-+        self.inner.init().await
-     }
- 
--    fn manifest(&mut self, shard_id: u64, revision: &str) -> Result<(Vec<u8>, u64), BoxError> {
-+    async fn manifest(
-+        &mut self,
-+        shard_id: u64,
-+        revision: &str,
-+    ) -> Result<(Vec<u8>, u64), BoxError> {
-         match self.manifests.remove(&(shard_id, revision.to_string())) {
-             Some(reply) => reply,
--            None => self.inner.manifest(shard_id, revision),
-+            None => self.inner.manifest(shard_id, revision).await,
-         }
-     }
- 
--    fn setup(
-+    async fn setup(
-         &mut self,
-         shard_id: u64,
-         revision: &str,
-@@ -119,26 +125,26 @@
-             .remove(&(shard_id, revision.to_string(), table, segment))
-         {
-             Some(reply) => reply,
--            None => self.inner.setup(shard_id, revision, table, segment),
-+            None => self.inner.setup(shard_id, revision, table, segment).await,
-         }
-     }
- 
--    fn query(
-+    async fn query(
-         &mut self,
-         shard_id: u64,
-         revision: &str,
-         table: Table,
-         body: &[u8],
-     ) -> Result<Vec<u8>, BoxError> {
--        self.inner.query(shard_id, revision, table, body)
-+        self.inner.query(shard_id, revision, table, body).await
-     }
- 
-     fn concurrency(&self) -> usize {
-         self.inner.concurrency()
-     }
- 
--    fn batch(&mut self, requests: &[ShardRequest<'_>]) -> Vec<Option<ShardReply>> {
--        self.inner.batch(requests)
-+    async fn batch(&mut self, requests: &[ShardRequest<'_>]) -> Vec<Option<ShardReply>> {
-+        self.inner.batch(requests).await
-     }
- }
- 
-@@ -170,14 +176,14 @@
-         self.inner.uses_parents()
-     }
- 
--    fn shard_map(&mut self) -> Result<(Vec<u8>, u64), BoxError> {
--        self.inner.shard_map()
-+    async fn shard_map(&mut self) -> Result<(Vec<u8>, u64), BoxError> {
-+        self.inner.shard_map().await
-     }
- 
--    fn filter(&mut self, shard_id: u64) -> Result<(Vec<u8>, u64), BoxError> {
-+    async fn filter(&mut self, shard_id: u64) -> Result<(Vec<u8>, u64), BoxError> {
-         match self.filters.remove(&shard_id) {
-             Some(reply) => reply,
--            None => self.inner.filter(shard_id),
-+            None => self.inner.filter(shard_id).await,
-         }
-     }
- 
-@@ -185,23 +191,25 @@
-         self.inner.prefetch(shard_ids)
-     }
- 
--    fn prepare_parents(
-+    async fn prepare_parents(
-         &mut self,
-         map: &ShardMap,
-         uncached: &[u64],
-         store: &mut dyn WalletStore,
-     ) -> Result<u64, BoxError> {
--        self.inner.prepare_parents(map, uncached, store)
-+        self.inner.prepare_parents(map, uncached, store).await
-     }
- 
--    fn parent_negative(
-+    async fn parent_negative(
-         &mut self,
-         map: &ShardMap,
-         shard_id: u64,
-         scripts: &[Vec<u8>],
-         store: &mut dyn WalletStore,
-     ) -> Result<(bool, u64), BoxError> {
--        self.inner.parent_negative(map, shard_id, scripts, store)
-+        self.inner
-+            .parent_negative(map, shard_id, scripts, store)
-+            .await
-     }
- }
- 
-@@ -231,7 +239,7 @@
- /// leaves the rest to the walk, which meets the same condition in its own
- /// place and handles it as it always has.
- #[allow(clippy::too_many_arguments)]
--pub(super) fn look_ahead<S: WalletStore, F: FilterSource, T: ShardTransport>(
-+pub(super) async fn look_ahead<S: WalletStore, F: FilterSource, T: ShardTransport>(
-     store: &S,
-     map: &ShardMap,
-     genesis: BlockHash,
-@@ -265,7 +273,7 @@
-                 // Whatever came back is the walk's outcome for this fetch, a
-                 // failure or bytes that do not hash to the map included: its
-                 // own check of them is what starts a refresh.
--                let reply = filters.inner.filter(entry.shard_id);
-+                let reply = filters.inner.filter(entry.shard_id).await;
-                 let usable = match &reply {
-                     Ok((bytes, _))
-                         if transparent_filter::filter_hash(bytes).to_display_hex()
-@@ -354,7 +362,7 @@
-             }
-         }
-     }
--    let replies = transport.inner.batch(&requests);
-+    let replies = transport.inner.batch(&requests).await;
-     let mut manifests: HashMap<u64, ShardManifest> = HashMap::new();
-     for (request, reply) in requests.iter().zip(replies) {
-         // A sent request's outcome is kept whatever it was: a refusal reaches
-@@ -456,7 +464,7 @@
-             body: &ahead.query.body,
-         })
-         .collect();
--    let replies = transport.inner.batch(&requests);
-+    let replies = transport.inner.batch(&requests).await;
-     drop(requests);
-     // A revision's stash must be a prefix of what the walk will ask for it.
-     // After an unsent query the walk prepares and sends that one and the rest
