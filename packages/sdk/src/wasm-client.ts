@@ -32,6 +32,7 @@ import {
 } from "./snapshot-storage";
 import { beginWalletOperation, cancelWalletOperation, captureWalletOperation, type WalletOperation } from "./wallet-lifecycle";
 import { abortable, readWalletGeneration, walletStorageAvailable, type WalletGeneration } from "./wallet-storage";
+import type { RootsPoll } from './subtree-roots';
 import type { WasmClientContext } from './wasm-client-context';
 import * as runtime from './wasm-client-runtime';
 import { createSpendingController } from './wasm-client-spending';
@@ -70,7 +71,7 @@ export function createWasmClient(
 
   let sessionOperation: WalletOperation | null = null;
 
-  let rootsChecked: { source: ScanSession; at: number; retryAt?: number } | null = null;
+  let rootsChecked: ({ source: ScanSession } & RootsPoll) | null = null;
 
   let storageGeneration: WalletGeneration | undefined;
 

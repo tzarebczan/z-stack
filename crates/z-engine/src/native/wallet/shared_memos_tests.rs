@@ -34,6 +34,12 @@ fn fixture_with_memo(private_only: bool, public_memo: &str) -> Fixture {
     fixture_with_scan(private_only, public_memo, false)
 }
 fn fixture_with_scan(private_only: bool, public_memo: &str, sparse: bool) -> Fixture {
+    scanned_fixture(private_only, public_memo, sparse, true)
+}
+
+/// `enrolled` wallets are source-bound and cannot fetch ordinary memos.
+/// The unbound fixture is a loopback wallet that can.
+fn scanned_fixture(private_only: bool, public_memo: &str, sparse: bool, enrolled: bool) -> Fixture {
     let tip = if sparse { END + 101 } else { END };
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -42,7 +48,9 @@ fn fixture_with_scan(private_only: bool, public_memo: &str, sparse: bool) -> Fix
         Network::Regtest,
         [0x71; 32],
     );
-    crate::native::source::enroll_wallet(root, &source).unwrap();
+    if enrolled {
+        crate::native::source::enroll_wallet(root, &source).unwrap();
+    }
     let account = account_from_mnemonic(REGTEST_FAUCET_MNEMONIC, Network::Regtest, 0).unwrap();
     let ufvk = UnifiedFullViewingKey::decode(&Network::Regtest, &account.ufvk).unwrap();
     let web = crate::web::WebWallet::from_account(
@@ -212,15 +220,22 @@ fn fixture_with_scan(private_only: bool, public_memo: &str, sparse: bool) -> Fix
         db.put_blocks(&state, scanned).unwrap();
     }
     drop(db);
-    crate::native::source::enroll_wallet(root, &source).unwrap();
+    if enrolled {
+        crate::native::source::enroll_wallet(root, &source).unwrap();
+    }
+    let server = if enrolled {
+        "source-wallet:offline".to_string()
+    } else {
+        "http://127.0.0.1:9067".to_string()
+    };
     let wallet = NativeWallet {
         paths: WalletPaths::new(root),
         network: Network::Regtest,
-        network_access: false,
-        server: LightServer::Url("source-wallet:offline".into()),
+        network_access: !enrolled,
+        server: LightServer::Url(server.clone()),
         meta: WalletMeta {
             network: "regtest".into(),
-            server: "source-wallet:offline".into(),
+            server,
             birthday_height: BIRTHDAY,
             account_index: 0,
             validator_rpc: None,
@@ -555,11 +570,8 @@ async fn rediscovery_row_decode_error_keeps_authenticated_empty_memo_unknown() {
     );
 }
 
-#[tokio::test]
-async fn protected_public_retrieval_is_pending_only_for_loopback_enhancement() {
-    let mut f = fixture(false);
-    let conn = rusqlite::Connection::open(&f.wallet.paths.data_db).unwrap();
-    let txid = f.private.as_ref();
+fn stage_protected_public(wallet: &NativeWallet, txid: &[u8], queued: bool) {
+    let conn = rusqlite::Connection::open(&wallet.paths.data_db).unwrap();
     for table in [
         "ironwood_enhance_discovery_queue",
         "ironwood_enhance_metadata_queue",
@@ -590,27 +602,61 @@ async fn protected_public_retrieval_is_pending_only_for_loopback_enhancement() {
     .unwrap();
     conn.execute("DELETE FROM tx_retrieval_queue WHERE txid=?1", [txid])
         .unwrap();
-    let private_txid = f.private.to_string();
-    let status = |wallet: &NativeWallet| {
+    if queued {
+        conn.execute(
+            "INSERT INTO tx_retrieval_queue(txid, query_type, dependent_transaction_id) VALUES(?1, 1, NULL)",
+            [txid],
+        )
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn protected_public_retrieval_is_pending_only_for_loopback_enhancement() {
+    let mut bound = fixture(false);
+    let bound_txid = bound.private.as_ref().to_vec();
+    let bound_label = bound.private.to_string();
+    stage_protected_public(&bound.wallet, &bound_txid, false);
+    let status = |wallet: &NativeWallet, label: &str| {
         wallet
             .history(10)
             .unwrap()
             .into_iter()
-            .find(|tx| tx.txid == private_txid)
+            .find(|tx| tx.txid == label)
             .unwrap()
             .memo_status
     };
-    assert_ne!(status(&f.wallet), crate::MemoStatus::Pending);
-    conn.execute(
-        "INSERT INTO tx_retrieval_queue(txid, query_type, dependent_transaction_id) VALUES(?1, 1, NULL)",
-        [txid],
-    )
-    .unwrap();
-    // This fixture is source-bound and offline, so nothing will fetch the row.
-    assert_ne!(status(&f.wallet), crate::MemoStatus::Pending);
-    f.wallet.network_access = true;
-    f.wallet.server = LightServer::Url("http://127.0.0.1:9067".into());
-    assert_eq!(status(&f.wallet), crate::MemoStatus::Pending);
+    assert_ne!(
+        status(&bound.wallet, &bound_label),
+        crate::MemoStatus::Pending
+    );
+    stage_protected_public(&bound.wallet, &bound_txid, true);
+    // Enrollment stays on disk. A loopback URL on this handle cannot fetch the row.
+    bound.wallet.network_access = true;
+    bound.wallet.server = LightServer::Url("http://127.0.0.1:9067".into());
+    assert_ne!(
+        status(&bound.wallet, &bound_label),
+        crate::MemoStatus::Pending
+    );
+
+    let mut open = scanned_fixture(false, "complete public memo", false, false);
+    let open_txid = open.private.as_ref().to_vec();
+    let open_label = open.private.to_string();
+    stage_protected_public(&open.wallet, &open_txid, false);
+    assert_ne!(
+        status(&open.wallet, &open_label),
+        crate::MemoStatus::Pending
+    );
+    stage_protected_public(&open.wallet, &open_txid, true);
+    assert_eq!(
+        status(&open.wallet, &open_label),
+        crate::MemoStatus::Pending
+    );
+    open.wallet.server = LightServer::Url("https://light.example".into());
+    assert_ne!(
+        status(&open.wallet, &open_label),
+        crate::MemoStatus::Pending
+    );
 }
 
 #[tokio::test]

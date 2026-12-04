@@ -100,8 +100,17 @@ test("a failed subtree poll retries once, then waits", () => {
 
 test("a repeated root failure waits while the birthday frontier is still missing", () => {
   const now = 1_000_000;
-  const repeated = nextRootsPoll(nextRootsPoll(null, true, now), true, now + 1_000);
-  assert.equal(planSubtreeRoots(false, repeated, now + 1_000), "frontier");
-  assert.equal(planSubtreeRoots(true, repeated, now + 1_000), "done");
-  assert.equal(planSubtreeRoots(false, repeated, now + 1_000 + SUBTREE_ROOTS_RETRY_MS), "roots");
+  const starts = { sapling: 0, orchard: 0, ironwood: 0 };
+  const repeated = nextRootsPoll(nextRootsPoll(null, true, now, starts), true, now + 1_000, starts);
+  assert.equal(planSubtreeRoots(false, repeated, now + 1_000, starts), "frontier");
+  assert.equal(planSubtreeRoots(true, repeated, now + 1_000, starts), "done");
+  assert.equal(planSubtreeRoots(false, repeated, now + 1_000 + SUBTREE_ROOTS_RETRY_MS, starts), "roots");
+  const recovered = { sapling: 40, orchard: 12, ironwood: 0 };
+  assert.equal(planSubtreeRoots(false, repeated, now + 1_000, recovered), "roots");
+  assert.equal(planSubtreeRoots(true, repeated, now + 1_000, recovered), "roots");
+  assert.equal(
+    planSubtreeRoots(false, repeated, now + 1_000, { sapling: 0, orchard: 0, ironwood: 90 }, ["sapling", "orchard"]),
+    "frontier",
+  );
+  assert.equal(nextRootsPoll(repeated, false, now + 10_000, recovered).failedStarts, undefined);
 });

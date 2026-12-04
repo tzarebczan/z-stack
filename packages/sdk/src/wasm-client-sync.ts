@@ -34,7 +34,7 @@ import {
   type ScanSession,
   type PendingSubmission
 } from "./scan-host";
-import { fetchSubtreeRoots, nextRootsPoll, planSubtreeRoots, SUBTREE_ROOTS_PAGE } from "./subtree-roots";
+import { fetchSubtreeRoots, nextRootsPoll, planSubtreeRoots, rootsPollIsFresh, SUBTREE_ROOTS_PAGE } from "./subtree-roots";
 import { captureWalletOperation } from "./wallet-lifecycle";
 import { abortable, readWalletGeneration, walletStorageAvailable } from "./wallet-storage";
 import type { WasmClientContext } from './wasm-client-context';
@@ -855,8 +855,10 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     // Refresh on a new session and periodically while running, so an existing
     // wallet can prune settled shards without resetting its scan history.
     const currentPoll = ctx.rootsChecked?.source === source ? ctx.rootsChecked : null;
-    const rootPlan = planSubtreeRoots(treesReady, currentPoll, Date.now());
-    if (rootPlan === "done") return;
+    // A fresh success already stored the roots it asked for. A backoff stays
+    // open until the start shards are known: the birthday frontier below can
+    // move them past the shards that timed out.
+    if (treesReady && rootsPollIsFresh(currentPoll, Date.now()) && currentPoll?.retryAt == null) return;
     // The birthday frontier goes first: its tree sizes decide which shard the
     // roots start at. Asking from shard 0 made Zaino walk every root since the
     // pool activated (about a second each), which never finished, so the scan
@@ -897,13 +899,15 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       ctx.assertSource(operation, source);
       return;
     }
+    const protos =
+      ctx.network === "regtest" ? (["sapling", "orchard"] as const) : (["sapling", "orchard", "ironwood"] as const);
+    // Older wasm cannot report the birthday shard; resume from the stored count.
+    // Read this after the frontier so a recovered birthday is the start we judge.
+    const starts = (await source.subtreeRootsStart()) ?? (await source.subtreeRootCounts());
+    const rootPlan = planSubtreeRoots(treesReady, currentPoll, Date.now(), starts, protos);
     let rootsApplied = false;
     let rootsFailed = false;
     if (rootPlan === "roots" && ctx.transport.subtreeRoots) {
-      const protos =
-        ctx.network === "regtest" ? (["sapling", "orchard"] as const) : (["sapling", "orchard", "ironwood"] as const);
-      // Older wasm cannot report the birthday shard; resume from the stored count.
-      const starts = (await source.subtreeRootsStart()) ?? (await source.subtreeRootCounts());
       const fetched = await Promise.all(
         protos.map(async (proto) => {
           const startIndex = starts?.[proto] ?? 0;
@@ -944,12 +948,19 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     if (rootsApplied || treeApplied) await ctx.persist();
     ctx.assertSource(operation, source);
     // A failed page must not start the six-hour poll. The next sync retries it.
-    // A second failure waits out the short backoff, including while the birthday
-    // frontier is still missing. An empty successful page is a completed poll.
-    // A frontier-only pass leaves the recorded backoff alone.
+    // A second failure waits while the start shards stay the ones that failed,
+    // including while the birthday frontier is still missing. A frontier that
+    // moves a start shard is fetched above and stamped with that new start.
+    // An empty successful page is a completed poll. A frontier-only pass leaves
+    // the recorded backoff alone.
     if (rootPlan === "roots") {
       const previousPoll = ctx.rootsChecked?.source === source ? ctx.rootsChecked : null;
-      const nextPoll = nextRootsPoll(previousPoll, rootsFailed, Date.now());
+      const requested = {
+        sapling: starts?.sapling ?? 0,
+        orchard: starts?.orchard ?? 0,
+        ironwood: starts?.ironwood ?? 0,
+      };
+      const nextPoll = nextRootsPoll(previousPoll, rootsFailed, Date.now(), requested);
       ctx.rootsChecked = { source, ...nextPoll };
     }
   }

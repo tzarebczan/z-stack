@@ -65,8 +65,8 @@ pub(super) fn work(
 ///
 /// A missing table or a failed read returns `None`, which history shows as
 /// `Unknown`. Pending wins when a transaction is also marked unavailable.
-/// `count_protected_public` is set only for a loopback wallet that fetches
-/// ordinary retrievals itself. Source-bound and remote wallets do not.
+/// `count_protected_public` is set only for an unbound loopback wallet that
+/// fetches ordinary retrievals itself. Source-bound and remote wallets do not.
 pub(super) fn work_for(
     conn: &rusqlite::Connection,
     txids: &[[u8; 32]],

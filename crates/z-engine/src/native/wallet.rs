@@ -3478,7 +3478,12 @@ impl NativeWallet {
             memo_status::work_for(
                 &conn,
                 &blank,
-                self.network_access && crate::is_loopback_light_url(&self.server.as_url()),
+                // Enrollment is durable, so a loopback URL on a source-bound
+                // handle still cannot fetch the row. `require_network_access`
+                // is the same gate `enhance_memos` uses.
+                self.network_access
+                    && crate::is_loopback_light_url(&self.server.as_url())
+                    && self.require_network_access().is_ok(),
             )
         };
         let mut out = Vec::with_capacity(labeled.len());

@@ -22,7 +22,15 @@ export const SUBTREE_ROOTS_POLL_INTERVAL_MS = 6 * 60 * 60_000;
  */
 export const SUBTREE_ROOTS_RETRY_MS = 5 * 60_000;
 
-export type RootsPoll = { at: number; retryAt?: number };
+/** First shard index a pool would request. The birthday frontier can move it. */
+export type SubtreeStarts = { sapling: number; orchard: number; ironwood: number };
+
+export type RootsPoll = {
+  at: number;
+  retryAt?: number;
+  /** Shard starts requested by the failed poll. A later start past one of these is a different request. */
+  failedStarts?: SubtreeStarts;
+};
 
 /** True when this sync should skip the subtree-root poll. */
 export function rootsPollIsFresh(poll: RootsPoll | null | undefined, now: number): boolean {
@@ -32,18 +40,41 @@ export function rootsPollIsFresh(poll: RootsPoll | null | undefined, now: number
 }
 
 /** A success starts the long poll. A repeated failure starts the short backoff. */
-export function nextRootsPoll(previous: RootsPoll | null | undefined, failed: boolean, now: number): RootsPoll {
+export function nextRootsPoll(
+  previous: RootsPoll | null | undefined,
+  failed: boolean,
+  now: number,
+  failedStarts?: SubtreeStarts,
+): RootsPoll {
   if (!failed) return { at: now };
-  if (previous?.retryAt != null) return { at: 0, retryAt: now + SUBTREE_ROOTS_RETRY_MS };
-  return { at: 0, retryAt: 0 };
+  const starts = failedStarts ?? previous?.failedStarts;
+  if (previous?.retryAt != null) {
+    return starts
+      ? { at: 0, retryAt: now + SUBTREE_ROOTS_RETRY_MS, failedStarts: starts }
+      : { at: 0, retryAt: now + SUBTREE_ROOTS_RETRY_MS };
+  }
+  return starts ? { at: 0, retryAt: 0, failedStarts: starts } : { at: 0, retryAt: 0 };
 }
 
 /**
  * `done` skips the poll. `frontier` still fetches a missing birthday tree but
  * does not pay the root deadline again. `roots` fetches both.
+ *
+ * Pass `starts` from after the birthday frontier. A backoff covers only the
+ * shard starts that failed, so a pool whose start moved forward is fetched.
  */
-export function planSubtreeRoots(treesReady: boolean, poll: RootsPoll | null | undefined, now: number): "done" | "frontier" | "roots" {
+export function planSubtreeRoots(
+  treesReady: boolean,
+  poll: RootsPoll | null | undefined,
+  now: number,
+  starts?: SubtreeStarts | null,
+  protos?: readonly ("sapling" | "orchard" | "ironwood")[],
+): "done" | "frontier" | "roots" {
   if (!rootsPollIsFresh(poll, now)) return "roots";
+  if (poll?.retryAt != null && poll.failedStarts && starts) {
+    const watched = protos ?? (["sapling", "orchard", "ironwood"] as const);
+    if (watched.some((proto) => starts[proto] > poll.failedStarts![proto])) return "roots";
+  }
   return treesReady ? "done" : "frontier";
 }
 
