@@ -20,8 +20,8 @@ export type PrivateTransparentOperation = "begin" | "advance" | "accept" | "chai
 export type PrivateTransparentCandidate = { bytes: Uint8Array; previewJson: string };
 export type PrivateTransparentHost = {
   supportsPrivateTransparentCheckpoints?: () => Promise<boolean>;
-  privateTransparentSnapshot?: (checkpointId: string) => Promise<PrivateTransparentCandidate>;
-  commitPrivateTransparentCheckpoint?: (checkpointId: string, commit: (candidate: PrivateTransparentCandidate, acknowledge: () => Promise<void>) => Promise<void>, assertCurrent: () => void, failed: (error: unknown, discard: () => Promise<void>) => Promise<"preserve" | "retire">) => Promise<void>;
+  privateTransparentSnapshot?: (checkpointId: string, binary?: boolean) => Promise<PrivateTransparentCandidate>;
+  commitPrivateTransparentCheckpoint?: (checkpointId: string, commit: (candidate: PrivateTransparentCandidate, acknowledge: () => Promise<void>) => Promise<void>, assertCurrent: () => void, failed: (error: unknown, discard: () => Promise<void>) => Promise<"preserve" | "retire">, binary?: boolean) => Promise<void>;
   privateTransparent?: (operation: PrivateTransparentOperation, bytes: Uint8Array) => Promise<Uint8Array>;
 };
 

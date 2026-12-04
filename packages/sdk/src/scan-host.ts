@@ -81,7 +81,7 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
   maxSend: (to?: string) => Promise<string>;
   snapshotJson: (server: string) => Promise<string>;
   toSnapshot: () => Promise<Uint8Array>;
-  persistenceSnapshot: () => Promise<{ bytes: Uint8Array; previewJson: string }>;
+  persistenceSnapshot: (binary?: boolean) => Promise<{ bytes: Uint8Array; previewJson: string }>;
   /** Conservative session revision; undefined while a mutation is in flight. */
   persistenceRevision?: () => number | undefined;
   history: (limit: number) => Promise<string>;
@@ -132,7 +132,7 @@ type WalletHandle = HardwareWalletHandle & {
   unverifiedTransparentHeights?: () => string;
   verifyTransparentCompactBucket?: (blob: Uint8Array, trustedEndHashHex?: string) => number;
   privateTransparent?: (operation: PrivateTransparentOperation, bytes: Uint8Array) => Uint8Array;
-  privateTransparentSnapshot?: (checkpointId: string) => unknown;
+  privateTransparentSnapshot?: (checkpointId: string, binary?: boolean) => unknown;
   privateEnhance?: (operation: PrivateEnhanceOperation, bytes: Uint8Array, time: number) => Uint8Array;
   memoEnhancementTxids?: (limit: number) => string;
   rewindTo?: (height: number) => number;
@@ -155,6 +155,7 @@ type WalletHandle = HardwareWalletHandle & {
   maxSend?: (to?: string) => string;
   snapshotJson: (server: string) => string;
   toSnapshot: () => Uint8Array;
+  toBinarySnapshot?: () => Uint8Array;
   history: (limit: number) => string;
   historyQuery?: (limit: number, status: string, txid: string) => string;
   abandonExpired?: (txid: string) => boolean;
@@ -297,10 +298,11 @@ export function localScanSession(
       return wallet.verifyTransparentCompactBucket(blob, trustedEndHashHex);
     },
     supportsPrivateTransparentCheckpoints: async () => typeof w().privateTransparentSnapshot === "function",
-    privateTransparentSnapshot: async (checkpointId) => {
+    privateTransparentSnapshot: async (checkpointId, binary) => {
       const wallet = w();
       if (!wallet.privateTransparentSnapshot) throw new Error("WASM needs a transactional transparent PIR upgrade");
-      const candidate: unknown = wallet.privateTransparentSnapshot(checkpointId);
+      if (binary && !wallet.toBinarySnapshot) throw new Error("WASM needs binary snapshot support");
+      const candidate: unknown = wallet.privateTransparentSnapshot(checkpointId, binary);
       if (!Array.isArray(candidate) || candidate.length !== 2 || !(candidate[0] instanceof Uint8Array) || typeof candidate[1] !== "string")
         throw new Error("transparent_pir_engine_invalid");
       return { bytes: candidate[0].slice(), previewJson: candidate[1] };
@@ -394,10 +396,11 @@ export function localScanSession(
     },
     snapshotJson: async (server) => w().snapshotJson(server),
     toSnapshot: async () => w().toSnapshot(),
-    persistenceSnapshot: async () => {
+    persistenceSnapshot: async (binary) => {
       const cur = w();
       // No await between serialization and preview: both describe one wallet state.
-      const bytes = cur.toSnapshot();
+      if (binary && !cur.toBinarySnapshot) throw new Error("WASM needs binary snapshot support");
+      const bytes = binary ? cur.toBinarySnapshot!() : cur.toSnapshot();
       return { bytes, previewJson: cur.snapshotJson("") };
     },
     history: async (limit) => w().history(limit),
@@ -902,8 +905,8 @@ export function workerScanSession(): ScanSession | null {
       return Number((await sessionRpc("verifyTransparentCompactBucket", { blob: buf, ...(trustedEndHashHex ? { trustedEndHashHex } : {}) }, [buf], 180_000)).n) || 0;
     },
     supportsPrivateTransparentCheckpoints: async () => (await sessionRpc("meta")).transparentPirCheckpoint === true,
-    privateTransparentSnapshot: async (checkpointId) => {
-      const data = await sessionRpc("privateTransparentSnapshot", { checkpointId }, undefined, 180_000);
+    privateTransparentSnapshot: async (checkpointId, binary) => {
+      const data = await sessionRpc("privateTransparentSnapshot", { checkpointId, ...(binary ? { binarySnapshot: true } : {}) }, undefined, 180_000);
       if (!(data.snapshot instanceof ArrayBuffer) || typeof data.json !== "string") throw new Error("transparent_pir_engine_invalid");
       return { bytes: new Uint8Array(data.snapshot), previewJson: data.json };
     },
@@ -992,8 +995,8 @@ export function workerScanSession(): ScanSession | null {
       const buf = data.snapshot as ArrayBuffer | Uint8Array;
       return buf instanceof Uint8Array ? buf : new Uint8Array(buf);
     },
-    persistenceSnapshot: async () => {
-      const data = await sessionRpc("persistenceSnapshot", {}, undefined, 180_000);
+    persistenceSnapshot: async (binary) => {
+      const data = await sessionRpc("persistenceSnapshot", binary ? { binarySnapshot: true } : {}, undefined, 180_000);
       const buf = data.snapshot as ArrayBuffer | Uint8Array;
       return { bytes: buf instanceof Uint8Array ? buf : new Uint8Array(buf), previewJson: String(data.json) };
     },

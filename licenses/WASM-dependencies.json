@@ -1,7 +1,7 @@
 {
   "target": "wasm32-unknown-unknown",
   "edges": "normal,build",
-  "cargoLockSha256": "2c4af063d9bba78b1f7325ab4f27d34a5aa58718a6d31965605b2592c9c5261a",
+  "cargoLockSha256": "88074d06b201bd23f801ac2487e4efe4d2f2bf7a35ebf5b229bab840a6c9adb4",
   "dependencies": [
     {
       "name": "aead",
@@ -688,6 +688,48 @@
           "file": "LICENSE-MIT",
           "sha256": "3c0dfa33fd2e6976038555b52095699452653b1fcabe113074f14e0848a6b11e",
           "origin": "https://docs.rs/crate/chacha20poly1305/0.10.1/source/LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "ciborium",
+      "version": "0.2.2",
+      "license": "Apache-2.0",
+      "source": "https://crates.io/crates/ciborium/0.2.2",
+      "repository": "https://github.com/enarx/ciborium",
+      "texts": [
+        {
+          "file": "LICENSE",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "origin": "https://docs.rs/crate/ciborium/0.2.2/source/LICENSE"
+        }
+      ]
+    },
+    {
+      "name": "ciborium-io",
+      "version": "0.2.2",
+      "license": "Apache-2.0",
+      "source": "https://crates.io/crates/ciborium-io/0.2.2",
+      "repository": "https://github.com/enarx/ciborium",
+      "texts": [
+        {
+          "file": "LICENSE",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "origin": "https://docs.rs/crate/ciborium-io/0.2.2/source/LICENSE"
+        }
+      ]
+    },
+    {
+      "name": "ciborium-ll",
+      "version": "0.2.2",
+      "license": "Apache-2.0",
+      "source": "https://crates.io/crates/ciborium-ll/0.2.2",
+      "repository": "https://github.com/enarx/ciborium",
+      "texts": [
+        {
+          "file": "LICENSE",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "origin": "https://docs.rs/crate/ciborium-ll/0.2.2/source/LICENSE"
         }
       ]
     },
@@ -1632,6 +1674,25 @@
           "file": "LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
           "origin": "https://docs.rs/crate/group/0.14.0/source/LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "half",
+      "version": "2.7.1",
+      "license": "MIT OR Apache-2.0",
+      "source": "https://crates.io/crates/half/2.7.1",
+      "repository": "https://github.com/VoidStarKat/half-rs",
+      "texts": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
+          "origin": "https://docs.rs/crate/half/2.7.1/source/LICENSE-APACHE"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1",
+          "origin": "https://docs.rs/crate/half/2.7.1/source/LICENSE-MIT"
         }
       ]
     },
@@ -4692,6 +4753,30 @@
           "file": "LICENSE-MIT",
           "sha256": "1a2f5c12ddc934d58956aa5dbdd3255fe55fd957633ab7d0d39e4f0daa73f7df",
           "origin": "https://docs.rs/crate/zerocopy/0.8.56/source/LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "zerocopy-derive",
+      "version": "0.8.56",
+      "license": "BSD-2-Clause OR Apache-2.0 OR MIT",
+      "source": "https://crates.io/crates/zerocopy-derive/0.8.56",
+      "repository": "https://github.com/google/zerocopy",
+      "texts": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "9d185ac6703c4b0453974c0d85e9eee43e6941009296bb1f5eb0b54e2329e9f3",
+          "origin": "https://docs.rs/crate/zerocopy-derive/0.8.56/source/LICENSE-APACHE"
+        },
+        {
+          "file": "LICENSE-BSD",
+          "sha256": "83c1763356e822adde0a2cae748d938a73fdc263849ccff6b27776dff213bd32",
+          "origin": "https://docs.rs/crate/zerocopy-derive/0.8.56/source/LICENSE-BSD"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "1a2f5c12ddc934d58956aa5dbdd3255fe55fd957633ab7d0d39e4f0daa73f7df",
+          "origin": "https://docs.rs/crate/zerocopy-derive/0.8.56/source/LICENSE-MIT"
         }
       ]
     },

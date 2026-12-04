@@ -6,6 +6,9 @@ import {
 
 /** Full JSON.parse of the IndexedDB blob. Bigger wallets use a header peek so the UI thread does not freeze. */
 export const PEEK_FULL_PARSE_MAX = 4 * 1024 * 1024;
+const BINARY_PREFIX = new TextEncoder().encode("ZSTKCBR");
+const BINARY_PREFIX_LENGTH = BINARY_PREFIX.byteLength + 1;
+const MAX_BINARY_PREVIEW = 16 * 1024;
 
 export type PeekFields = {
   magic?: string;
@@ -18,7 +21,10 @@ export type PeekFields = {
   viewOnly?: boolean;
   hardware?: WalletSnapshot["hardware"] | null;
   ufvk?: string;
+  saplingAvailable?: number;
   orchardAvailable?: number;
+  ironwoodAvailable?: number;
+  transparentAvailable?: number;
   totalAvailable?: number;
   totalPending?: number;
   notes?: Array<{ pool?: string; valueZat?: number; spent?: boolean }>;
@@ -90,11 +96,11 @@ export function jsonNamedArray(text: string, key: string): unknown[] | undefined
   }
 }
 
-export function walletFromPeek(snap: PeekFields): WalletSnapshot | null {
+export function walletFromPeek(snap: PeekFields, binary = false): WalletSnapshot | null {
   if (snap.magic !== "zstk1" || !snap.unifiedAddress) return null;
-  let sapling = 0;
+  let sapling = binary ? snap.saplingAvailable ?? 0 : 0;
   let orchard = 0;
-  let ironwood = 0;
+  let ironwood = binary ? snap.ironwoodAvailable ?? 0 : 0;
   for (const n of snap.notes ?? []) {
     if (n.spent) continue;
     const v = Number(n.valueZat) || 0;
@@ -102,7 +108,7 @@ export function walletFromPeek(snap: PeekFields): WalletSnapshot | null {
     else if (n.pool === "ironwood") ironwood += v;
     else orchard += v;
   }
-  let transparent = 0;
+  let transparent = binary ? snap.transparentAvailable ?? 0 : 0;
   for (const u of snap.utxos ?? []) {
     if (!u.spent) transparent += Number(u.valueZat) || 0;
   }
@@ -179,8 +185,31 @@ export function peekSnapshotJson(bytes: Uint8Array): WalletSnapshot | null {
   }
 }
 
-/** Last-known UA + balances from IndexedDB JSON. No wasm, no trees, no network. */
+function peekBinarySnapshot(bytes: Uint8Array): WalletSnapshot | null {
+  const start = BINARY_PREFIX_LENGTH + 4;
+  if (bytes.byteLength <= start) return null;
+  const length = new DataView(bytes.buffer, bytes.byteOffset, start)
+    .getUint32(BINARY_PREFIX_LENGTH, true);
+  if (length === 0 || length > MAX_BINARY_PREVIEW || start + length >= bytes.byteLength) return null;
+  try {
+    const preview = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(start, start + length))) as PeekFields;
+    if (!preview || !["mainnet", "testnet", "regtest"].includes(preview.network ?? "") ||
+        typeof preview.unifiedAddress !== "string" || typeof preview.ufvk !== "string" ||
+        ![preview.birthday, preview.scannedHeight, preview.saplingAvailable, preview.orchardAvailable,
+          preview.ironwoodAvailable, preview.transparentAvailable, preview.totalAvailable, preview.totalPending]
+          .every(value => typeof value === "number" && Number.isSafeInteger(value) && value >= 0) ||
+        preview.notes !== undefined || preview.utxos !== undefined) return null;
+    return walletFromPeek(preview, true);
+  } catch {
+    return null;
+  }
+}
+
+/** Last-known UA and balances from a wallet checkpoint. No wasm, no trees, no network. */
 export function peekSnapshotBytes(bytes: Uint8Array): WalletSnapshot | null {
+  if (BINARY_PREFIX.every((byte, index) => bytes[index] === byte)) {
+    return bytes[BINARY_PREFIX.byteLength] === 0x31 ? peekBinarySnapshot(bytes) : null;
+  }
   if (bytes.byteLength > PEEK_FULL_PARSE_MAX) {
     return peekSnapshotHeader(bytes) ?? peekSnapshotJson(bytes);
   }

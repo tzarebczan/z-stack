@@ -431,6 +431,11 @@ impl WasmWallet {
         self.inner.to_snapshot().map_err(js_err)
     }
 
+    #[wasm_bindgen(js_name = toBinarySnapshot)]
+    pub fn to_binary_snapshot(&self) -> Result<Vec<u8>, JsValue> {
+        self.inner.to_binary_snapshot().map_err(js_err)
+    }
+
     #[wasm_bindgen(js_name = applyCompactBlock)]
     pub fn apply_compact_block(&mut self, bytes: &[u8]) -> Result<String, JsValue> {
         let d = self.inner.apply_compact_block(bytes).map_err(js_err)?;

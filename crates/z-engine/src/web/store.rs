@@ -625,6 +625,19 @@ struct SnapshotLeaves<'a> {
 }
 
 const COMPACT_LEAVES_PREFIX: &str = "b1:";
+const BINARY_SNAPSHOT_PREFIX: &[u8; 8] = b"ZSTKCBR1";
+const MAX_SNAPSHOT_PREVIEW: usize = 16 * 1024;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BinarySnapshotIdentity<'a> {
+    magic: &'a str,
+    network: &'a str,
+    ufvk: &'a str,
+    unified_address: &'a str,
+    birthday: u32,
+    scanned_height: u32,
+}
 const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 fn b64_encode(input: &[u8], out: &mut String) {
@@ -709,7 +722,10 @@ fn decode_packed_leaves(encoded: &str) -> std::result::Result<Vec<TreeLeaf>, Str
     let b64 = encoded
         .strip_prefix(COMPACT_LEAVES_PREFIX)
         .ok_or_else(|| "unknown compact leaves prefix".to_string())?;
-    let bytes = b64_decode(b64)?;
+    decode_leaf_bytes(&b64_decode(b64)?)
+}
+
+fn decode_leaf_bytes(bytes: &[u8]) -> std::result::Result<Vec<TreeLeaf>, String> {
     let mut leaves = Vec::with_capacity(bytes.len() / 45);
     let mut cursor = 0usize;
     while cursor < bytes.len() {
@@ -756,16 +772,36 @@ fn serialize_leaves<S: serde::Serializer>(
 fn deserialize_leaves<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Vec<TreeLeaf>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Stored {
-        Compact(String),
-        Legacy(Vec<TreeLeaf>),
+    struct Leaves;
+    impl<'de> serde::de::Visitor<'de> for Leaves {
+        type Value = Vec<TreeLeaf>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("packed leaves or an array of legacy leaves")
+        }
+
+        fn visit_str<E: serde::de::Error>(
+            self,
+            value: &str,
+        ) -> std::result::Result<Self::Value, E> {
+            decode_packed_leaves(value).map_err(E::custom)
+        }
+
+        fn visit_bytes<E: serde::de::Error>(
+            self,
+            value: &[u8],
+        ) -> std::result::Result<Self::Value, E> {
+            decode_leaf_bytes(value).map_err(E::custom)
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            seq: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            Vec::deserialize(serde::de::value::SeqAccessDeserializer::new(seq))
+        }
     }
-    match Stored::deserialize(deserializer)? {
-        Stored::Compact(s) => decode_packed_leaves(&s).map_err(serde::de::Error::custom),
-        Stored::Legacy(v) => Ok(v),
-    }
+    deserializer.deserialize_any(Leaves)
 }
 
 impl Serialize for SnapshotLeaves<'_> {
@@ -810,6 +846,9 @@ impl Serialize for SnapshotLeaves<'_> {
                 leaf.height,
                 leaf.position,
             );
+        }
+        if !serializer.is_human_readable() {
+            return serializer.serialize_bytes(&raw);
         }
         let mut encoded =
             String::with_capacity(COMPACT_LEAVES_PREFIX.len() + raw.len().div_ceil(3) * 4);
@@ -1478,10 +1517,9 @@ impl WebWallet {
         reuse_newest(self)
     }
 
-    pub fn to_snapshot(&self) -> Result<Vec<u8>> {
+    fn snapshot_ref(&self, b: &Balance) -> Result<SnapshotRef<'_>> {
         self.ensure_scan_healthy()?;
-        let b = self.balance();
-        let snap = SnapshotRef {
+        Ok(SnapshotRef {
             magic: SNAPSHOT_MAGIC,
             network: self.network.as_str(),
             account_index: self.account_index,
@@ -1555,13 +1593,78 @@ impl WebWallet {
                 .map(|(key, raw)| (key, to_hex(raw)))
                 .collect(),
             live_trees: self.stored_live_trees()?,
-        };
+        })
+    }
+
+    pub fn to_snapshot(&self) -> Result<Vec<u8>> {
+        let snap = self.snapshot_ref(&self.balance())?;
         serde_json::to_vec(&snap).map_err(|e| EngineError::Message(format!("snapshot: {e}")))
     }
 
+    /// Versioned CBOR wallet body with a bounded, display-only JSON preview.
+    pub fn to_binary_snapshot(&self) -> Result<Vec<u8>> {
+        let balance = self.balance();
+        let snap = self.snapshot_ref(&balance)?;
+        let preview = serde_json::to_vec(&serde_json::json!({
+            "magic": snap.magic,
+            "network": snap.network,
+            "ufvk": snap.ufvk,
+            "unifiedAddress": snap.unified_address,
+            "transparentAddress": snap.transparent_address,
+            "hardware": snap.hardware,
+            "birthday": snap.birthday,
+            "scannedHeight": snap.scanned_height,
+            "treesReady": snap.trees_ready,
+            "viewOnly": snap.view_only,
+            "saplingAvailable": balance.sapling_available,
+            "orchardAvailable": balance.orchard_available,
+            "ironwoodAvailable": balance.ironwood_available,
+            "transparentAvailable": balance.transparent_available,
+            "totalAvailable": balance.total_available,
+            "totalPending": balance.total_pending,
+        }))
+        .map_err(|e| EngineError::Message(format!("snapshot preview: {e}")))?;
+        if preview.len() > MAX_SNAPSHOT_PREVIEW {
+            return Err(EngineError::Message(
+                "snapshot preview exceeds its limit".into(),
+            ));
+        }
+        let mut bytes = BINARY_SNAPSHOT_PREFIX.to_vec();
+        bytes.extend_from_slice(&(preview.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&preview);
+        ciborium::into_writer(&snap, &mut bytes)
+            .map_err(|e| EngineError::Message(format!("binary snapshot: {e}")))?;
+        Ok(bytes)
+    }
+
     pub fn from_snapshot(bytes: &[u8]) -> Result<Self> {
-        let mut snap: Snapshot = serde_json::from_slice(bytes)
-            .map_err(|e| EngineError::Message(format!("snapshot parse: {e}")))?;
+        let mut snap: Snapshot = if let Some(frame) = bytes.strip_prefix(BINARY_SNAPSHOT_PREFIX) {
+            let invalid = || EngineError::Message("invalid binary snapshot frame".into());
+            let (length, tail) = frame.split_first_chunk::<4>().ok_or_else(invalid)?;
+            let size = u32::from_le_bytes(*length) as usize;
+            if size == 0 || size > MAX_SNAPSHOT_PREVIEW || size >= tail.len() {
+                return Err(invalid());
+            }
+            let identity: BinarySnapshotIdentity<'_> =
+                serde_json::from_slice(&tail[..size]).map_err(|_| invalid())?;
+            let mut body = &tail[size..];
+            let snap: Snapshot = ciborium::de::from_reader_with_recursion_limit(&mut body, 64)
+                .map_err(|e| EngineError::Message(format!("binary snapshot parse: {e}")))?;
+            if !body.is_empty()
+                || identity.magic != snap.magic
+                || identity.network != snap.network
+                || identity.ufvk != snap.ufvk
+                || identity.unified_address != snap.unified_address
+                || identity.birthday != snap.birthday
+                || identity.scanned_height != snap.scanned_height
+            {
+                return Err(invalid());
+            }
+            snap
+        } else {
+            serde_json::from_slice(bytes)
+                .map_err(|e| EngineError::Message(format!("snapshot parse: {e}")))?
+        };
         if snap.magic != SNAPSHOT_MAGIC {
             return Err(EngineError::Message(format!(
                 "unknown snapshot magic {}",

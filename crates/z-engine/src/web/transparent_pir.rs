@@ -548,7 +548,7 @@ impl WebWallet {
     /// projection. The synchronous preparation owns only the fields this
     /// checkpoint can modify; unrelated wallet state is never rolled back.
     pub fn transparent_pir_checkpoint_snapshot(&mut self, json: &str) -> Result<(Vec<u8>, String)> {
-        self.transparent_pir_checkpoint_snapshot_inner(json, None)
+        self.transparent_pir_persistence_candidate(json, None, false)
     }
 
     pub fn transparent_pir_checkpoint_snapshot_with_rewind(
@@ -556,13 +556,14 @@ impl WebWallet {
         json: &str,
         rewind: z_transparent_pir_v2::AcceptedRewind<'_>,
     ) -> Result<(Vec<u8>, String)> {
-        self.transparent_pir_checkpoint_snapshot_inner(json, Some(rewind))
+        self.transparent_pir_persistence_candidate(json, Some(rewind), false)
     }
 
-    fn transparent_pir_checkpoint_snapshot_inner(
+    pub fn transparent_pir_persistence_candidate(
         &mut self,
         json: &str,
         rewind: Option<z_transparent_pir_v2::AcceptedRewind<'_>>,
+        binary: bool,
     ) -> Result<(Vec<u8>, String)> {
         let utxos = self.utxos.clone();
         let txs = self.txs.clone();
@@ -578,7 +579,12 @@ impl WebWallet {
                 }
                 None => self.apply_transparent_pir_checkpoint(json)?,
             };
-            Ok((self.to_snapshot()?, self.wallet_snapshot("").to_string()))
+            let bytes = if binary {
+                self.to_binary_snapshot()?
+            } else {
+                self.to_snapshot()?
+            };
+            Ok((bytes, self.wallet_snapshot("").to_string()))
         })();
         self.utxos = utxos;
         self.tx_scan_index = None;
@@ -953,10 +959,21 @@ mod tests {
         let before = w.to_snapshot().unwrap();
         let input = serde_json::to_string(&cp).unwrap();
         let (bytes, preview) = w.transparent_pir_checkpoint_snapshot(&input).unwrap();
+        let (binary, binary_preview) = w
+            .transparent_pir_persistence_candidate(&input, None, true)
+            .unwrap();
+        assert_eq!(preview, binary_preview);
         assert!(w.to_snapshot().unwrap() == before);
         assert!(w.history(20).is_empty());
         assert_eq!(w.transparent_pir_status()["confirmedZat"], "0");
         let cold = WebWallet::from_snapshot(&bytes).unwrap();
+        assert_eq!(
+            WebWallet::from_snapshot(&binary)
+                .unwrap()
+                .to_snapshot()
+                .unwrap(),
+            cold.to_snapshot().unwrap()
+        );
         assert_eq!(cold.history(20).len(), 3);
         assert_eq!(cold.transparent_pir_status()["confirmedZat"], "17000");
         // Importing snapshot bytes is the existing durable-owner boundary,

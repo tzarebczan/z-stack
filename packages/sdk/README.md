@@ -82,6 +82,13 @@ to overwrite saved data without an explicit `{ replace: true }`. Encrypted seed 
 provide an off-device backup. Saving and confirming an encrypted recovery record
 on your server is application work.
 
+Set `binarySnapshots: true` in `createWallet` to write local scan checkpoints
+as CBOR with packed commitment leaves. The existing atomic IndexedDB chunk
+store can reuse unchanged chunks in either format. Existing JSON checkpoints
+open normally. Keep the matching WASM engines when enabling this option. To
+return to a version that can read only JSON, open the wallet with binary
+checkpoints disabled in this SDK and save a new checkpoint first.
+
 Network requests disclose your IP address and scan timing. The default memo mode
 is `on-demand`, deferring wallet-transaction lookups until `fetchMemos()`.
 `auto` explicitly opts into disclosing those transaction IDs during sync. Transparent address

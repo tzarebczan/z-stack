@@ -131,6 +131,59 @@ fn scan_indexes_follow_inserts_snapshot_restore_and_rewind() {
     assert_eq!(w.tracked_note_index(&nullifier), None);
 }
 
+#[test]
+fn binary_snapshot_round_trips_legacy_state_and_rejects_bad_frames() {
+    let mut w = wallet();
+    append_pool(&mut w, "orchard", 1, 400, false);
+    record_test_height(&mut w, 1);
+    let txid = to_hex(&[23; 32]);
+    let agg = w.track_tx(&txid);
+    agg.mined_height = Some(1);
+    agg.memos.push("A retained memo".into());
+    w.append_tracked_note(TrackedNote {
+        pool: "orchard".into(),
+        txid,
+        output_index: 0,
+        value_zat: 21_000,
+        nf: to_hex(&[7; 32]),
+        is_change: false,
+        spent: false,
+        spent_in: None,
+        spent_height: None,
+        mined_height: 1,
+    });
+    let legacy = w.to_snapshot().unwrap();
+    let binary = w.to_binary_snapshot().unwrap();
+    assert!(binary.starts_with(BINARY_SNAPSHOT_PREFIX));
+    assert!(binary.len() < legacy.len());
+    let canonical = WebWallet::from_snapshot(&legacy)
+        .unwrap()
+        .to_snapshot()
+        .unwrap();
+    assert_eq!(
+        WebWallet::from_snapshot(&binary)
+            .unwrap()
+            .to_snapshot()
+            .unwrap(),
+        canonical
+    );
+
+    let mut incorrect_length = binary.clone();
+    incorrect_length[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(WebWallet::from_snapshot(&incorrect_length).is_err());
+    let mut incorrect_identity = binary.clone();
+    let offset = incorrect_identity
+        .windows(7)
+        .position(|bytes| bytes == b"regtest")
+        .unwrap();
+    incorrect_identity[offset] = b't';
+    assert!(WebWallet::from_snapshot(&incorrect_identity).is_err());
+    assert!(WebWallet::from_snapshot(&binary[..binary.len() - 1]).is_err());
+    let mut trailing_bytes = binary;
+    trailing_bytes.push(0);
+    assert!(WebWallet::from_snapshot(&trailing_bytes).is_err());
+}
+
 fn assert_pool_witness(
     w: &mut WebWallet,
     reference: &mut WebWallet,

@@ -39,7 +39,7 @@ export function trackScanRevision(session: ScanSession): ScanSession {
     } });
   }
   if (engine && candidateSnapshot) {
-    session.commitPrivateTransparentCheckpoint = async (id, commit, assertCurrent, failed) => {
+    session.commitPrivateTransparentCheckpoint = async (id, commit, assertCurrent, failed, binary) => {
       assertCurrent();
       phases++;
       if (!phaseGate) {
@@ -57,7 +57,7 @@ export function trackScanRevision(session: ScanSession): ScanSession {
         assertCurrent();
         revision++; pending++;
         try {
-          const candidate = await candidateSnapshot.call(session, id);
+          const candidate = await candidateSnapshot.call(session, id, binary);
           assertCurrent();
           let acknowledged = false;
           await commit(candidate, async () => {
