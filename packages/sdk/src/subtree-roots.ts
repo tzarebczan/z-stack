@@ -28,8 +28,11 @@ export type SubtreeStarts = { sapling: number; orchard: number; ironwood: number
 export type RootsPoll = {
   at: number;
   retryAt?: number;
-  /** Shard starts requested by the failed poll. A later start past one of these is a different request. */
-  failedStarts?: SubtreeStarts;
+  /**
+   * First shard of the page that failed, per pool. A later start past that
+   * page is a different request. The cursor after a saved prefix is not.
+   */
+  failedStarts?: Partial<SubtreeStarts>;
 };
 
 /** True when this sync should skip the subtree-root poll. */
@@ -44,7 +47,7 @@ export function nextRootsPoll(
   previous: RootsPoll | null | undefined,
   failed: boolean,
   now: number,
-  failedStarts?: SubtreeStarts,
+  failedStarts?: Partial<SubtreeStarts>,
 ): RootsPoll {
   if (!failed) return { at: now };
   const starts = failedStarts ?? previous?.failedStarts;
@@ -60,8 +63,8 @@ export function nextRootsPoll(
  * `done` skips the poll. `frontier` still fetches a missing birthday tree but
  * does not pay the root deadline again. `roots` fetches both.
  *
- * Pass `starts` from after the birthday frontier. A backoff covers only the
- * shard starts that failed, so a pool whose start moved forward is fetched.
+ * Pass `starts` from after the birthday frontier. A backoff covers the page
+ * that failed. A pool is fetched only when its new start skips that page.
  */
 export function planSubtreeRoots(
   treesReady: boolean,
@@ -73,7 +76,11 @@ export function planSubtreeRoots(
   if (!rootsPollIsFresh(poll, now)) return "roots";
   if (poll?.retryAt != null && poll.failedStarts && starts) {
     const watched = protos ?? (["sapling", "orchard", "ironwood"] as const);
-    if (watched.some((proto) => starts[proto] > poll.failedStarts![proto])) return "roots";
+    const failedAt = poll.failedStarts;
+    if (watched.some((proto) => {
+      const page = failedAt[proto];
+      return page != null && starts[proto] > page;
+    })) return "roots";
   }
   return treesReady ? "done" : "frontier";
 }

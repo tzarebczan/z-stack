@@ -113,4 +113,11 @@ test("a repeated root failure waits while the birthday frontier is still missing
     "frontier",
   );
   assert.equal(nextRootsPoll(repeated, false, now + 10_000, recovered).failedStarts, undefined);
+  // A saved prefix resumes at the page that failed. That cursor is still the failed request.
+  const prefix = { sapling: 32, orchard: 32 };
+  const afterPrefix = nextRootsPoll(nextRootsPoll(null, true, now, prefix), true, now + 1_000, prefix);
+  const resumed = { sapling: 32, orchard: 32, ironwood: 0 };
+  assert.equal(planSubtreeRoots(true, afterPrefix, now + 1_000, resumed), "done");
+  assert.equal(planSubtreeRoots(false, afterPrefix, now + 1_000, resumed), "frontier");
+  assert.equal(planSubtreeRoots(true, afterPrefix, now + 1_000, { sapling: 64, orchard: 64, ironwood: 0 }), "roots");
 });

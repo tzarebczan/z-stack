@@ -34,7 +34,7 @@ import {
   type ScanSession,
   type PendingSubmission
 } from "./scan-host";
-import { fetchSubtreeRoots, nextRootsPoll, planSubtreeRoots, rootsPollIsFresh, SUBTREE_ROOTS_PAGE } from "./subtree-roots";
+import { fetchSubtreeRoots, nextRootsPoll, planSubtreeRoots, rootsPollIsFresh, SUBTREE_ROOTS_PAGE, type SubtreeStarts } from "./subtree-roots";
 import { captureWalletOperation } from "./wallet-lifecycle";
 import { abortable, readWalletGeneration, walletStorageAvailable } from "./wallet-storage";
 import type { WasmClientContext } from './wasm-client-context';
@@ -907,6 +907,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     const rootPlan = planSubtreeRoots(treesReady, currentPoll, Date.now(), starts, protos);
     let rootsApplied = false;
     let rootsFailed = false;
+    const failedPages: Partial<SubtreeStarts> = {};
     if (rootPlan === "roots" && ctx.transport.subtreeRoots) {
       const fetched = await Promise.all(
         protos.map(async (proto) => {
@@ -929,7 +930,11 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
           }
         }),
       );
-      for (const { proto, startIndex, roots } of fetched) {
+      for (const { proto, startIndex, roots, failed } of fetched) {
+        // The saved prefix advances the cursor onto the page that failed.
+        // The backoff has to name that page, or the next sync treats the
+        // cursor move as a new frontier and pays the deadline again.
+        if (failed) failedPages[proto] = startIndex + roots.length;
         if (!roots.length) continue;
         ctx.assertSource(operation, source);
         try {
@@ -948,19 +953,15 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     if (rootsApplied || treeApplied) await ctx.persist();
     ctx.assertSource(operation, source);
     // A failed page must not start the six-hour poll. The next sync retries it.
-    // A second failure waits while the start shards stay the ones that failed,
-    // including while the birthday frontier is still missing. A frontier that
-    // moves a start shard is fetched above and stamped with that new start.
+    // A second failure waits while a later sync would request that same page,
+    // including while the birthday frontier is still missing. Saving the prefix
+    // moves the cursor onto the failed page, so that is the shard the backoff
+    // records. A frontier that skips the failed page is fetched above.
     // An empty successful page is a completed poll. A frontier-only pass leaves
     // the recorded backoff alone.
     if (rootPlan === "roots") {
       const previousPoll = ctx.rootsChecked?.source === source ? ctx.rootsChecked : null;
-      const requested = {
-        sapling: starts?.sapling ?? 0,
-        orchard: starts?.orchard ?? 0,
-        ironwood: starts?.ironwood ?? 0,
-      };
-      const nextPoll = nextRootsPoll(previousPoll, rootsFailed, Date.now(), requested);
+      const nextPoll = nextRootsPoll(previousPoll, rootsFailed, Date.now(), failedPages);
       ctx.rootsChecked = { source, ...nextPoll };
     }
   }
