@@ -34,7 +34,7 @@ import {
   type ScanSession,
   type PendingSubmission
 } from "./scan-host";
-import { fetchSubtreeRoots, nextRootsPoll, rootsPollIsFresh, SUBTREE_ROOTS_PAGE } from "./subtree-roots";
+import { fetchSubtreeRoots, nextRootsPoll, planSubtreeRoots, SUBTREE_ROOTS_PAGE } from "./subtree-roots";
 import { captureWalletOperation } from "./wallet-lifecycle";
 import { abortable, readWalletGeneration, walletStorageAvailable } from "./wallet-storage";
 import type { WasmClientContext } from './wasm-client-context';
@@ -855,7 +855,8 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     // Refresh on a new session and periodically while running, so an existing
     // wallet can prune settled shards without resetting its scan history.
     const currentPoll = ctx.rootsChecked?.source === source ? ctx.rootsChecked : null;
-    if (treesReady && rootsPollIsFresh(currentPoll, Date.now())) return;
+    const rootPlan = planSubtreeRoots(treesReady, currentPoll, Date.now());
+    if (rootPlan === "done") return;
     // The birthday frontier goes first: its tree sizes decide which shard the
     // roots start at. Asking from shard 0 made Zaino walk every root since the
     // pool activated (about a second each), which never finished, so the scan
@@ -898,7 +899,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     }
     let rootsApplied = false;
     let rootsFailed = false;
-    if (ctx.transport.subtreeRoots) {
+    if (rootPlan === "roots" && ctx.transport.subtreeRoots) {
       const protos =
         ctx.network === "regtest" ? (["sapling", "orchard"] as const) : (["sapling", "orchard", "ironwood"] as const);
       // Older wasm cannot report the birthday shard; resume from the stored count.
@@ -943,11 +944,14 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     if (rootsApplied || treeApplied) await ctx.persist();
     ctx.assertSource(operation, source);
     // A failed page must not start the six-hour poll. The next sync retries it.
-    // A second failure waits out the short backoff instead of the deadline on
-    // every sync. An empty successful page is still a completed poll.
-    const previousPoll = ctx.rootsChecked?.source === source ? ctx.rootsChecked : null;
-    const nextPoll = nextRootsPoll(previousPoll, rootsFailed, Date.now());
-    ctx.rootsChecked = { source, ...nextPoll };
+    // A second failure waits out the short backoff, including while the birthday
+    // frontier is still missing. An empty successful page is a completed poll.
+    // A frontier-only pass leaves the recorded backoff alone.
+    if (rootPlan === "roots") {
+      const previousPoll = ctx.rootsChecked?.source === source ? ctx.rootsChecked : null;
+      const nextPoll = nextRootsPoll(previousPoll, rootsFailed, Date.now());
+      ctx.rootsChecked = { source, ...nextPoll };
+    }
   }
 
   async function refreshUtxos(doPersist = true, signal?: AbortSignal): Promise<void> {

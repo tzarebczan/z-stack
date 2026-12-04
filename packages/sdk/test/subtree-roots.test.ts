@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fetchSubtreeRoots, nextRootsPoll, rootsPollIsFresh, SUBTREE_ROOTS_PAGE, SUBTREE_ROOTS_POLL_INTERVAL_MS, SUBTREE_ROOTS_RETRY_MS } from "../src/subtree-roots.ts";
+import { fetchSubtreeRoots, nextRootsPoll, planSubtreeRoots, rootsPollIsFresh, SUBTREE_ROOTS_PAGE, SUBTREE_ROOTS_POLL_INTERVAL_MS, SUBTREE_ROOTS_RETRY_MS } from "../src/subtree-roots.ts";
 
 const root = (i: number) => ({ completingHeight: 1000 + i, rootHash: `r${i}` });
 
@@ -96,4 +96,12 @@ test("a failed subtree poll retries once, then waits", () => {
   const done = nextRootsPoll(second, false, now + 10_000);
   assert.equal(rootsPollIsFresh(done, now + 10_000), true);
   assert.equal(rootsPollIsFresh(done, now + 10_000 + SUBTREE_ROOTS_POLL_INTERVAL_MS), false);
+});
+
+test("a repeated root failure waits while the birthday frontier is still missing", () => {
+  const now = 1_000_000;
+  const repeated = nextRootsPoll(nextRootsPoll(null, true, now), true, now + 1_000);
+  assert.equal(planSubtreeRoots(false, repeated, now + 1_000), "frontier");
+  assert.equal(planSubtreeRoots(true, repeated, now + 1_000), "done");
+  assert.equal(planSubtreeRoots(false, repeated, now + 1_000 + SUBTREE_ROOTS_RETRY_MS), "roots");
 });

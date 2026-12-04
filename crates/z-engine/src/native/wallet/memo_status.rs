@@ -65,9 +65,12 @@ pub(super) fn work(
 ///
 /// A missing table or a failed read returns `None`, which history shows as
 /// `Unknown`. Pending wins when a transaction is also marked unavailable.
+/// `count_protected_public` is set only for a loopback wallet that fetches
+/// ordinary retrievals itself. Source-bound and remote wallets do not.
 pub(super) fn work_for(
     conn: &rusqlite::Connection,
     txids: &[[u8; 32]],
+    count_protected_public: bool,
 ) -> Option<BTreeMap<TxId, MemoStatus>> {
     // A discovery row whose txid does not decode means the queue cannot be
     // trusted. Returning no labels keeps the page Unknown, including an
@@ -78,7 +81,13 @@ pub(super) fn work_for(
     let mut pending = BTreeSet::new();
     let mut unavailable = BTreeSet::new();
     for chunk in txids.chunks(64) {
-        if !classify_page(conn, chunk, &mut pending, &mut unavailable) {
+        if !classify_page(
+            conn,
+            chunk,
+            count_protected_public,
+            &mut pending,
+            &mut unavailable,
+        ) {
             return None;
         }
     }
@@ -116,12 +125,13 @@ fn discovery_queue_decodes(conn: &rusqlite::Connection) -> bool {
 
 /// `query_type = 1` is enhancement on the pinned `zakura-client-sqlite` 0.1.0-rc7.
 /// Private queues keep that build's protected-route predicate, because those
-/// jobs do not run without it. Ordinary retrieval stays pending either way:
-/// native sync fetches it in standard mode, including a transaction that also
-/// has a protected route.
+/// jobs do not run without it. A protected transaction's ordinary retrieval
+/// counts only when loopback sync will run it. Otherwise it would leave an
+/// unrecoverable outgoing memo looking pending.
 fn classify_page(
     conn: &rusqlite::Connection,
     txids: &[[u8; 32]],
+    count_protected_public: bool,
     pending: &mut BTreeSet<TxId>,
     unavailable: &mut BTreeSet<TxId>,
 ) -> bool {
@@ -129,6 +139,11 @@ fn classify_page(
         return true;
     }
     let marks = vec!["?"; txids.len()].join(",");
+    let protected_public = if count_protected_public {
+        "1=1"
+    } else {
+        "NOT EXISTS (SELECT 1 FROM ironwood_enhance_routing p WHERE p.transaction_id = t.id_tx AND p.route = 0)"
+    };
     let sql = format!(
         "SELECT txid, kind FROM (
             SELECT t.txid AS txid, 1 AS kind
@@ -162,7 +177,9 @@ fn classify_page(
             UNION ALL
             SELECT q.txid, 1
               FROM tx_retrieval_queue q
+              LEFT JOIN transactions t ON t.txid = q.txid
              WHERE q.query_type = 1 AND q.txid IN ({marks})
+               AND {protected_public}
         )"
     );
     let mut bound = Vec::with_capacity(txids.len() * 5);

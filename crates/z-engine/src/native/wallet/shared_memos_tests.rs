@@ -556,8 +556,8 @@ async fn rediscovery_row_decode_error_keeps_authenticated_empty_memo_unknown() {
 }
 
 #[tokio::test]
-async fn standard_retrieval_stays_pending_when_a_protected_route_remains() {
-    let f = fixture(false);
+async fn protected_public_retrieval_is_pending_only_for_loopback_enhancement() {
+    let mut f = fixture(false);
     let conn = rusqlite::Connection::open(&f.wallet.paths.data_db).unwrap();
     let txid = f.private.as_ref();
     for table in [
@@ -590,22 +590,27 @@ async fn standard_retrieval_stays_pending_when_a_protected_route_remains() {
     .unwrap();
     conn.execute("DELETE FROM tx_retrieval_queue WHERE txid=?1", [txid])
         .unwrap();
-    let status = || {
-        f.wallet
+    let private_txid = f.private.to_string();
+    let status = |wallet: &NativeWallet| {
+        wallet
             .history(10)
             .unwrap()
             .into_iter()
-            .find(|tx| tx.txid == f.private.to_string())
+            .find(|tx| tx.txid == private_txid)
             .unwrap()
             .memo_status
     };
-    assert_ne!(status(), crate::MemoStatus::Pending);
+    assert_ne!(status(&f.wallet), crate::MemoStatus::Pending);
     conn.execute(
         "INSERT INTO tx_retrieval_queue(txid, query_type, dependent_transaction_id) VALUES(?1, 1, NULL)",
         [txid],
     )
     .unwrap();
-    assert_eq!(status(), crate::MemoStatus::Pending);
+    // This fixture is source-bound and offline, so nothing will fetch the row.
+    assert_ne!(status(&f.wallet), crate::MemoStatus::Pending);
+    f.wallet.network_access = true;
+    f.wallet.server = LightServer::Url("http://127.0.0.1:9067".into());
+    assert_eq!(status(&f.wallet), crate::MemoStatus::Pending);
 }
 
 #[tokio::test]

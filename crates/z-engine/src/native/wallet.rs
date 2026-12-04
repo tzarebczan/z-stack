@@ -3475,7 +3475,11 @@ impl NativeWallet {
         let work_status = if blank.is_empty() {
             Some(std::collections::BTreeMap::new())
         } else {
-            memo_status::work_for(&conn, &blank)
+            memo_status::work_for(
+                &conn,
+                &blank,
+                self.network_access && crate::is_loopback_light_url(&self.server.as_url()),
+            )
         };
         let mut out = Vec::with_capacity(labeled.len());
         for (txid, mut entry, authenticated_empty) in labeled {

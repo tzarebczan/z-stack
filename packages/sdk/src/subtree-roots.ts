@@ -39,6 +39,15 @@ export function nextRootsPoll(previous: RootsPoll | null | undefined, failed: bo
 }
 
 /**
+ * `done` skips the poll. `frontier` still fetches a missing birthday tree but
+ * does not pay the root deadline again. `roots` fetches both.
+ */
+export function planSubtreeRoots(treesReady: boolean, poll: RootsPoll | null | undefined, now: number): "done" | "frontier" | "roots" {
+  if (!rootsPollIsFresh(poll, now)) return "roots";
+  return treesReady ? "done" : "frontier";
+}
+
+/**
  * Contiguous roots from shard `start`: first one page, then, once the server
  * shows it honors the page limit, several pages in flight. Stops at the first
  * short page, since the open tip shard has no root. A page that fails twice
