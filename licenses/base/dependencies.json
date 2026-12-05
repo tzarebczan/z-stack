@@ -124,9 +124,9 @@
     },
     {
       "name": "ox",
-      "version": "0.11.3",
+      "version": "0.14.67",
       "license": "MIT",
-      "source": "https://registry.npmjs.org/ox/-/ox-0.11.3.tgz",
+      "source": "https://registry.npmjs.org/ox/-/ox-0.14.67.tgz",
       "legalFiles": [
         {
           "filename": "LICENSE",
@@ -136,9 +136,9 @@
     },
     {
       "name": "viem",
-      "version": "2.44.4",
+      "version": "2.58.10",
       "license": "MIT",
-      "source": "https://registry.npmjs.org/viem/-/viem-2.44.4.tgz",
+      "source": "https://registry.npmjs.org/viem/-/viem-2.58.10.tgz",
       "legalFiles": [
         {
           "filename": "LICENSE",

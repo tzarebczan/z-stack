@@ -46,7 +46,7 @@
     "prepack": "node ../../scripts/check-package.mjs base"
   },
   "dependencies": {
-    "viem": "2.44.4"
+    "viem": "2.58.10"
   },
   "engines": {
     "node": ">=22.18.0"
