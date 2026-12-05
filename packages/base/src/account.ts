@@ -42,7 +42,10 @@ export interface BaseLocalAccount {
   readonly address: Address;
   readonly publicKey: Hex;
   sign(parameters: { hash: Hash }): Promise<Hex>;
-  signMessage(parameters: { message: string | { raw: Hex } }): Promise<Hex>;
+  // A property, not a method: method parameters are bivariant, so a signer
+  // that accepts only `{ raw }` would otherwise type-check and then throw
+  // when this wallet passes a text message.
+  readonly signMessage: (parameters: { message: string | { raw: Hex } }) => Promise<Hex>;
   signTypedData<
     const typedData extends TypedData | Record<string, unknown>,
     primaryType extends keyof typedData | "EIP712Domain" = keyof typedData,
@@ -121,6 +124,20 @@ type _ContractAuthorization = Expect<
 >;
 type _RejectsNumericMessage = Expect<
   Assignable<number, SignableMessage> extends false ? true : false
+>;
+type _RejectsRawOnlyMessage = Expect<
+  Assignable<
+    (parameters: { message: { raw: Hex } }) => Promise<Hex>,
+    BaseLocalAccount["signMessage"]
+  > extends false
+    ? true
+    : false
+>;
+type _AcceptsTextOrRawMessage = Expect<
+  Assignable<
+    (parameters: { message: string | { raw: Hex } }) => Promise<Hex>,
+    BaseLocalAccount["signMessage"]
+  >
 >;
 type _RejectsDecimalTransactionValue = Expect<
   Assignable<{ value: "0.01" }, TransactionSerializable> extends false ? true : false
