@@ -228,8 +228,9 @@ Unused pools continue deferred retention during catch-up; their first owned note
 invalidates live trees and rebuilds the retained siblings before proving. Used
 pools continue hashing incrementally. Successful rebuild publishes the mask;
 reset, rewind, hydration and failed updates cannot reuse an invalid tree. The
-snapshot format is unchanged, including selective shard scanning compaction of root-covered
-unmarked shards.
+selective shard scanning still compacts root-covered unmarked shards. A snapshot
+with queued deferred outputs is version 5 so an older reader rejects it; an empty
+queue stays version 4.
 
 Snapshot capture stays on the owning scan worker. IndexedDB commits a unique
 payload and its small preview manifest atomically. Reload can paint the manifest

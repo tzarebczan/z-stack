@@ -306,11 +306,11 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       message: ctx.memoFetch === "on-demand" ? "updating pending transactions" : "decrypting mined transaction memos",
     });
     const drainDeferred = async () => {
-      if (!source.deferredOutputCount) return;
+      if (!source.deferredOutputCount) return 0;
       let remaining = await source.deferredOutputCount();
       if (remaining === 0) {
         await source.setDeferLargeOutputs?.(false);
-        return;
+        return 0;
       }
       if (!source.decryptDeferred) throw new Error("sync cannot finish verifying received notes");
       publish({
@@ -324,18 +324,29 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
         percent: 96,
         message: "The balance stays pending until this check finishes",
       });
+      let found = 0;
       while (remaining > 0) {
         if (cancelled()) throw new Error("sync cancelled");
-        await source.decryptDeferred(Math.min(32, remaining));
+        found += await source.decryptDeferred(Math.min(32, remaining));
         await ctx.persist();
         const next = await source.deferredOutputCount();
         if (next >= remaining) throw new Error("sync cannot finish verifying received notes");
         remaining = next;
       }
       await source.setDeferLargeOutputs?.(false);
+      return found;
     };
     if (start > tip) {
       await seedBirthdayTrees(undefined, recovery, signal);
+      // Receipts discovered from a saved queue have to exist before memo
+      // discovery, or an automatic txid lookup marks enhancement complete
+      // without them.
+      const deferredFound = await drainDeferred();
+      notesFound += deferredFound;
+      if (deferredFound > 0 && (await source.sinsemillaLive())) {
+        await source.recomputePools();
+        if (cancelled()) throw new Error("sync cancelled");
+      }
       publishPostScan(await source.scannedHeight());
       await refreshPrivateEnhance(signal);
       await refreshPublicData(signal);
@@ -346,7 +357,6 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       if (ctx.memoFetch === "auto") await enhanceMemos(true);
       if (cancelled()) throw new Error("sync cancelled");
       await rebroadcastPending(source, signal);
-      await drainDeferred();
       await ctx.persist();
       const after = await ctx.snap();
       const scanned = after.scannedHeight ?? await source.scannedHeight();
@@ -681,7 +691,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     }
     await drainCheckpoints();
     if (cancelled()) throw new Error("sync cancelled");
-    await drainDeferred();
+    notesFound += await drainDeferred();
     if (!followOn) {
       publish({
         stage: "scanning",

@@ -1,4 +1,6 @@
 //! Action-bound Ironwood suffix validation. Transport and query entropy stay outside storage.
+use std::collections::HashSet;
+
 use super::{from_hex, store::WebWallet, to_hex};
 use crate::error::{EngineError, Result};
 use incrementalmerkletree::Position;
@@ -116,12 +118,17 @@ pub(crate) fn candidates(block: &CompactBlock) -> Vec<CompactEnhanceAction> {
 impl WebWallet {
     pub(crate) fn retain_enhance_candidates(&mut self, actions: Vec<CompactEnhanceAction>) {
         for action in actions {
-            if self
-                .txs()
-                .get(&action.txid)
-                .is_none_or(|tx| tx.mined_height != Some(action.height))
-            {
-                continue;
+            match self.txs().get(&action.txid) {
+                // A receipt mined in a different block is not this candidate.
+                Some(tx) if tx.mined_height != Some(action.height) => continue,
+                Some(_) => {}
+                // Ownership is still unknown. Keep this block's context until trial
+                // decryption. A candidate from another height is not this output.
+                None if self
+                    .deferred
+                    .iter()
+                    .any(|item| item.txid == action.txid && item.height == action.height) => {}
+                None => continue,
             }
             if !self.private_enhance.iter().any(|known| {
                 known.txid == action.txid
@@ -131,6 +138,14 @@ impl WebWallet {
                 self.private_enhance.push(action);
             }
         }
+    }
+
+    /// A finished decrypt that owns nothing should not keep stranger memo work.
+    pub(crate) fn drop_unowned_enhance_candidates(&mut self) {
+        let owned: HashSet<String> = self.txs().keys().cloned().collect();
+        let queued: HashSet<String> = self.deferred.iter().map(|item| item.txid.clone()).collect();
+        self.private_enhance
+            .retain(|action| owned.contains(&action.txid) || queued.contains(&action.txid));
     }
     pub fn private_enhance_work(&self) -> Result<Vec<PrivateEnhanceRequest>> {
         self.ensure_scan_healthy()?;
@@ -576,6 +591,64 @@ mod tests {
             HEIGHT,
         )
         .unwrap()
+    }
+
+    fn candidate(txid: &str, height: u32) -> CompactEnhanceAction {
+        CompactEnhanceAction {
+            txid: txid.into(),
+            index: 0,
+            position: 1,
+            height,
+            block_hash: "cd".repeat(32),
+            nullifier: "11".repeat(32),
+            cmx: "22".repeat(32),
+            ephemeral_key: "33".repeat(32),
+            prefix: "44".repeat(26),
+            done: false,
+            suspended: false,
+            recovered_outgoing_value: None,
+        }
+    }
+
+    #[test]
+    fn deferred_txid_keeps_enhance_candidates_until_ownership_is_known() {
+        use crate::web::store::DeferredOutput;
+        let txid = "ab".repeat(32);
+        let mut w = wallet();
+        w.deferred.push(DeferredOutput {
+            pool: "ironwood".into(),
+            height: HEIGHT,
+            txid: txid.clone(),
+            index: 0,
+            position: 1,
+            commitment: String::new(),
+            ephemeral_key: String::new(),
+            ciphertext: String::new(),
+            nullifier: String::new(),
+            block_time: 1_700_000_000,
+        });
+        w.retain_enhance_candidates(vec![candidate(&txid, HEIGHT)]);
+        assert_eq!(w.private_enhance.len(), 1);
+        w.private_enhance_work().unwrap();
+        assert!(w.private_enhance_work().unwrap().is_empty());
+
+        let mut other_height = candidate(&txid, HEIGHT + 1);
+        other_height.block_hash = "ee".repeat(32);
+        w.retain_enhance_candidates(vec![other_height]);
+        assert_eq!(w.private_enhance.len(), 1);
+
+        w.deferred.clear();
+        w.drop_unowned_enhance_candidates();
+        assert!(w.private_enhance.is_empty());
+
+        w.retain_enhance_candidates(vec![candidate(&txid, HEIGHT)]);
+        assert!(w.private_enhance.is_empty());
+
+        w.track_tx(&txid).mined_height = Some(HEIGHT);
+        w.retain_enhance_candidates(vec![candidate(&txid, HEIGHT)]);
+        assert_eq!(w.private_enhance.len(), 1);
+        w.drop_unowned_enhance_candidates();
+        assert_eq!(w.private_enhance.len(), 1);
     }
     fn fixture(w: &WebWallet) -> (CompactBlock, EnhanceRecord) {
         let ufvk = w.decode_ufvk().unwrap();

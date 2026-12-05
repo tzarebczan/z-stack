@@ -46,7 +46,11 @@ pub struct PendingSubmission {
 
 /// JSON snapshot layout. Magic stays `zstk1`; v3 adds independent transparent/internal/ephemeral cursors;
 /// v4 packs commitment-tree leaves as `"b1:<base64>"`.
-const SNAPSHOT_VERSION: u32 = 4;
+/// v5 is the newest readable snapshot. It is written only while deferred outputs
+/// are queued, so an older reader rejects the file instead of ignoring the queue
+/// and keeping the advanced scan height. An empty queue stays on v4.
+const SNAPSHOT_VERSION: u32 = 5;
+const SNAPSHOT_VERSION_PLAIN: u32 = 4;
 fn snapshot_version_legacy() -> u32 {
     1
 }
@@ -125,6 +129,9 @@ pub(crate) struct DeferredOutput {
     pub ciphertext: String,
     /// Empty for Sapling. Orchard and Ironwood compact actions include it.
     pub nullifier: String,
+    /// Compact-block time. 0 when a snapshot from before this field has none.
+    #[serde(default)]
+    pub block_time: u32,
 }
 
 /// An output reserved by an in-flight proposal (a PCZT waiting on a hardware
@@ -1700,7 +1707,11 @@ impl WebWallet {
             orchard_next: self.orchard_next,
             ironwood_next: self.ironwood_next,
             trees_ready: self.trees_ready,
-            version: SNAPSHOT_VERSION,
+            version: if self.deferred.is_empty() {
+                SNAPSHOT_VERSION_PLAIN
+            } else {
+                SNAPSHOT_VERSION
+            },
             tree_sizes: &self.tree_sizes,
             pending_txs: self
                 .retained_signed_txs()
@@ -2943,6 +2954,7 @@ impl WebWallet {
                 "pendingZec": format_zatoshis(b.total_pending),
                 "orchardPendingZec": format_zatoshis(b.orchard_pending),
                 "transparentPendingZec": format_zatoshis(b.transparent_pending),
+                "verificationPending": b.verification_pending,
             }
         })
     }
@@ -4210,6 +4222,54 @@ impl WebWallet {
             commitments,
             defer,
         )
+    }
+
+    /// Drop the witness mark on a compact output the wallet does not own.
+    /// A checkpoint boundary at that position stays, and an owned note is not passed here.
+    pub(crate) fn release_temporary_mark(&mut self, pool: &str, position: u64) -> Result<()> {
+        let live = self.sinsemilla_live
+            && match pool {
+                "sapling" => self.live_pools & SAPLING_LIVE != 0,
+                "orchard" => self.live_pools & ORCHARD_LIVE != 0,
+                "ironwood" => self.live_pools & IRONWOOD_LIVE != 0,
+                _ => return Err(EngineError::Message("compact output".into())),
+            };
+        let (checkpoint, index) = {
+            let leaves = match pool {
+                "sapling" => &self.sapling_leaves,
+                "orchard" => &self.orchard_leaves,
+                "ironwood" => &self.ironwood_leaves,
+                _ => return Err(EngineError::Message("compact output".into())),
+            };
+            let Some(index) = leaves
+                .iter()
+                .position(|leaf| leaf.position == position && !leaf.hash.is_empty())
+            else {
+                return Ok(());
+            };
+            if leaves[index].kind & 1 == 0 {
+                return Ok(());
+            }
+            (BlockHeight::from_u32(leaves[index].height), index)
+        };
+        if live {
+            let at = Position::from(position);
+            let removed = match pool {
+                "sapling" => self.sapling_tree.remove_mark(at, Some(&checkpoint)),
+                "orchard" => self.orchard_tree.remove_mark(at, Some(&checkpoint)),
+                "ironwood" => self.ironwood_tree.remove_mark(at, Some(&checkpoint)),
+                _ => return Err(EngineError::Message("compact output".into())),
+            };
+            removed.map_err(|err| EngineError::Message(format!("commitment tree: {err}")))?;
+        }
+        let leaves = match pool {
+            "sapling" => &mut self.sapling_leaves,
+            "orchard" => &mut self.orchard_leaves,
+            "ironwood" => &mut self.ironwood_leaves,
+            _ => return Err(EngineError::Message("compact output".into())),
+        };
+        leaves[index].kind &= !1;
+        Ok(())
     }
 
     fn append_sapling_into(

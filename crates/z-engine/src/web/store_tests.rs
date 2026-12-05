@@ -3465,12 +3465,12 @@ fn snapshot_v3_legacy_leaves_migrate_to_v4_b1_and_reject_future_versions() {
     assert_eq!(reloaded.sapling_leaves[0].hash.as_bytes(), Some([0x11; 32]));
     assert!(reloaded.sapling_leaves[1].hash.is_empty());
     // Future snapshot version fails closed with explicit unsupported version message.
-    snap["version"] = serde_json::json!(5);
+    snap["version"] = serde_json::json!(6);
     let err = WebWallet::from_snapshot(&serde_json::to_vec(&snap).unwrap())
         .err()
         .unwrap()
         .to_string();
-    assert!(err.contains("unsupported snapshot version 5"), "got: {err}");
+    assert!(err.contains("unsupported snapshot version 6"), "got: {err}");
 }
 
 #[test]

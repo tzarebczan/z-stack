@@ -6,15 +6,19 @@
 //! transaction cannot move the witness tree or hide a spend. The ciphertext
 //! stays in the snapshot and is decrypted later at that same position.
 //!
-//! Every deferred output is retained as a marked leaf. The wallet does not yet
-//! know which outputs it owns, and an ephemeral leaf can be pruned before the
-//! later decrypt. Extra marks cost memory. They do not create spendable notes.
-//! Notes from a deferred transaction stay unspendable until every output of
-//! that transaction has been decrypted. A later block that reveals nullifiers
-//! decrypts older queued outputs first, so a spend of one of those notes is
-//! applied instead of being inserted later as unspent.
+//! Every deferred output is retained as a marked leaf until trial decryption.
+//! The wallet does not yet know which outputs it owns, and an ephemeral leaf
+//! can be pruned before the later decrypt. A miss releases that temporary mark
+//! and keeps a checkpoint boundary. Owned notes stay marked. The marks do not
+//! create spendable notes. Notes from a deferred transaction stay unspendable
+//! until every output of that transaction has been decrypted. A later block
+//! that reveals nullifiers decrypts older queued outputs first, on the worker
+//! pool when one is available, so a spend of one of those notes is applied
+//! instead of being inserted later as unspent.
 
 use std::collections::HashSet;
+
+use rayon::prelude::*;
 
 use incrementalmerkletree::{Marking, Retention};
 use orchard::note_encryption::CompactAction;
@@ -127,12 +131,26 @@ fn with_retention<T: Clone>(
     Ok(out)
 }
 
+fn validate_compact_tx(tx: &CompactTx) -> Result<()> {
+    if tx.txid.len() != 32 {
+        return Err(EngineError::Message("compact output".into()));
+    }
+    for spend in &tx.spends {
+        spend.nf().map_err(compact_message)?;
+    }
+    for action in tx.actions.iter().chain(&tx.ironwood_actions) {
+        action.nf().map_err(compact_message)?;
+    }
+    Ok(())
+}
+
 fn queue_sapling(
     queued: &mut Vec<DeferredOutput>,
     commitments: &mut Vec<(sapling::Node, Retention<BlockHeight>)>,
     outputs: &[CompactSaplingOutput],
     txid: &str,
     height: u32,
+    block_time: u32,
     start: u32,
     block_final: u32,
 ) -> Result<()> {
@@ -157,6 +175,7 @@ fn queue_sapling(
             ephemeral_key: to_hex(&output.ephemeral_key),
             ciphertext: to_hex(&output.ciphertext),
             nullifier: String::new(),
+            block_time,
         });
     }
     Ok(())
@@ -168,6 +187,7 @@ fn queue_orchard(
     actions: &[CompactOrchardAction],
     txid: &str,
     height: u32,
+    block_time: u32,
     start: u32,
     block_final: u32,
     pool: &str,
@@ -193,9 +213,171 @@ fn queue_orchard(
             ephemeral_key: to_hex(&action.ephemeral_key),
             ciphertext: to_hex(&action.ciphertext),
             nullifier: to_hex(&action.nullifier),
+            block_time,
         });
     }
     Ok(())
+}
+
+enum TrialHit {
+    Miss,
+    Sapling(WalletSaplingOutput<u32>),
+    Orchard(WalletOrchardOutput<u32>),
+    Ironwood(WalletOrchardOutput<u32>),
+}
+
+fn trial_outcomes(
+    network: crate::Network,
+    keys: &super::ScanKeys,
+    items: &[DeferredOutput],
+) -> Vec<Result<TrialHit>> {
+    let parallel = items.len() > 1
+        && rayon::current_num_threads() > 1
+        && rayon::current_thread_index().is_none();
+    if parallel {
+        items
+            .par_iter()
+            .map(|item| trial_one(network, keys, item))
+            .collect()
+    } else {
+        items
+            .iter()
+            .map(|item| trial_one(network, keys, item))
+            .collect()
+    }
+}
+
+fn trial_one(
+    network: crate::Network,
+    keys: &super::ScanKeys,
+    item: &DeferredOutput,
+) -> Result<TrialHit> {
+    let position =
+        u32::try_from(item.position).map_err(|_| EngineError::Message("note position".into()))?;
+    let final_size = position
+        .checked_add(1)
+        .ok_or_else(|| EngineError::Message("note position".into()))?;
+    let commitment = super::super::from_hex(&item.commitment)
+        .map_err(|_| EngineError::Message("compact output".into()))?;
+    let ephemeral_key = super::super::from_hex(&item.ephemeral_key)
+        .map_err(|_| EngineError::Message("compact output".into()))?;
+    let ciphertext = super::super::from_hex(&item.ciphertext)
+        .map_err(|_| EngineError::Message("compact output".into()))?;
+    let nullifier = super::super::from_hex(&item.nullifier)
+        .map_err(|_| EngineError::Message("compact output".into()))?;
+    let txid = super::super::from_hex(&item.txid)
+        .map_err(|_| EngineError::Message("compact output".into()))?;
+    let (sapling_size, orchard_size, ironwood_size, outputs, actions, ironwood) =
+        match item.pool.as_str() {
+            "sapling" => (
+                final_size,
+                0,
+                0,
+                vec![CompactSaplingOutput {
+                    cmu: commitment,
+                    ephemeral_key,
+                    ciphertext,
+                }],
+                Vec::new(),
+                Vec::new(),
+            ),
+            "orchard" => (
+                0,
+                final_size,
+                0,
+                Vec::new(),
+                vec![CompactOrchardAction {
+                    nullifier,
+                    cmx: commitment,
+                    ephemeral_key,
+                    ciphertext,
+                }],
+                Vec::new(),
+            ),
+            "ironwood" => (
+                0,
+                0,
+                final_size,
+                Vec::new(),
+                Vec::new(),
+                vec![CompactOrchardAction {
+                    nullifier,
+                    cmx: commitment,
+                    ephemeral_key,
+                    ciphertext,
+                }],
+            ),
+            _ => return Err(EngineError::Message("compact output".into())),
+        };
+    let synthetic = CompactBlock {
+        height: u64::from(item.height),
+        hash: vec![0; 32],
+        prev_hash: vec![0; 32],
+        time: item.block_time,
+        header: Vec::new(),
+        vtx: vec![CompactTx {
+            index: 0,
+            txid,
+            outputs,
+            actions,
+            ironwood_actions: ironwood,
+            ..CompactTx::default()
+        }],
+        chain_metadata: Some(ChainMetadata {
+            sapling_commitment_tree_size: sapling_size,
+            orchard_commitment_tree_size: orchard_size,
+            ironwood_commitment_tree_size: ironwood_size,
+        }),
+        ..CompactBlock::default()
+    };
+    let scanned = scan_block(&network, synthetic, keys, &Nullifiers::empty(), None)
+        .map_err(|_| EngineError::Message("deferred output".into()))?;
+    let transactions = scanned.transactions();
+    if transactions.len() > 1 {
+        return Err(EngineError::Message("deferred note position".into()));
+    }
+    let Some(wtx) = transactions.first() else {
+        return Ok(TrialHit::Miss);
+    };
+    if to_hex(wtx.txid().as_ref()) != item.txid {
+        return Err(EngineError::Message("deferred note position".into()));
+    }
+    match item.pool.as_str() {
+        "sapling" => {
+            let outs = wtx.sapling_outputs();
+            if outs.len() != 1 {
+                return Err(EngineError::Message("deferred note position".into()));
+            }
+            let output = outs[0].clone();
+            if u64::from(output.note_commitment_tree_position()) != item.position {
+                return Err(EngineError::Message("deferred note position".into()));
+            }
+            Ok(TrialHit::Sapling(output))
+        }
+        "orchard" => {
+            let outs = wtx.orchard_outputs();
+            if outs.len() != 1 {
+                return Err(EngineError::Message("deferred note position".into()));
+            }
+            let output = outs[0].clone();
+            if u64::from(output.note_commitment_tree_position()) != item.position {
+                return Err(EngineError::Message("deferred note position".into()));
+            }
+            Ok(TrialHit::Orchard(output))
+        }
+        "ironwood" => {
+            let outs = wtx.ironwood_outputs();
+            if outs.len() != 1 {
+                return Err(EngineError::Message("deferred note position".into()));
+            }
+            let output = outs[0].clone();
+            if u64::from(output.note_commitment_tree_position()) != item.position {
+                return Err(EngineError::Message("deferred note position".into()));
+            }
+            Ok(TrialHit::Ironwood(output))
+        }
+        _ => Err(EngineError::Message("compact output".into())),
+    }
 }
 
 impl WebWallet {
@@ -218,18 +400,26 @@ impl WebWallet {
     /// The queue does not yet know those notes' nullifiers. Applying a later
     /// block's nullifiers first would drop a spend, and the later decrypt would
     /// insert the note as unspent. The queue stays in height order, so this
-    /// stops at the first output from `height` or later.
+    /// stops at the first output from `height` or later. The batch is decrypted
+    /// before any of those nullifiers are matched.
     pub(super) fn reveal_deferred_before(&mut self, height: u32) -> Result<()> {
-        while self
+        let count = self
             .deferred
-            .first()
-            .is_some_and(|item| item.height < height)
+            .iter()
+            .take_while(|item| item.height < height)
+            .count();
+        if count == 0 {
+            return Ok(());
+        }
+        let before = self.deferred.len();
+        self.decrypt_deferred(count)?;
+        if self.deferred.len() + count != before
+            || self
+                .deferred
+                .first()
+                .is_some_and(|item| item.height < height)
         {
-            let before = self.deferred.len();
-            self.decrypt_deferred(1)?;
-            if self.deferred.len() >= before {
-                return Err(EngineError::Message("deferred output".into()));
-            }
+            return Err(EngineError::Message("deferred output".into()));
         }
         Ok(())
     }
@@ -237,19 +427,72 @@ impl WebWallet {
     /// Trial-decrypt the next `limit` queued outputs. `0` does no work.
     /// A note is recorded at the position stored with its ciphertext. It stays
     /// unspendable until every output from its transaction has been decrypted.
+    /// Outputs the wallet does not own lose their temporary witness mark.
     pub fn decrypt_deferred(&mut self, limit: usize) -> Result<u32> {
         self.ensure_scan_healthy()?;
+        if limit == 0 || self.deferred.is_empty() {
+            return Ok(0);
+        }
+        let count = limit.min(self.deferred.len());
+        let items: Vec<DeferredOutput> = self.deferred.iter().take(count).cloned().collect();
+        let network = self.network();
+        let keys = self.scan_keys()?;
+        let outcomes = trial_outcomes(network, &keys, &items);
         let mut found = 0u32;
-        for _ in 0..limit {
-            let Some(item) = self.deferred.first().cloned() else {
-                break;
+        let mut applied = 0usize;
+        for (item, outcome) in items.iter().zip(outcomes) {
+            let step = match outcome {
+                Ok(TrialHit::Miss) => self
+                    .release_temporary_mark(&item.pool, item.position)
+                    .map(|()| 0),
+                Ok(hit) => self.record_trial(item, hit),
+                Err(err) => Err(err),
             };
-            found = found.saturating_add(self.decrypt_one_deferred(&item)?);
-            if self.deferred.first().is_some_and(|next| next == &item) {
-                self.deferred.remove(0);
+            match step {
+                Ok(n) => found = found.saturating_add(n),
+                Err(err) => {
+                    self.deferred.drain(..applied);
+                    self.drop_unowned_enhance_candidates();
+                    return Err(err);
+                }
+            }
+            applied += 1;
+        }
+        self.deferred.drain(..applied);
+        self.drop_unowned_enhance_candidates();
+        Ok(found)
+    }
+
+    fn record_trial(&mut self, item: &DeferredOutput, hit: TrialHit) -> Result<u32> {
+        match hit {
+            TrialHit::Miss => Ok(0),
+            TrialHit::Sapling(output) => {
+                self.record_deferred_sapling(item, &output)?;
+                self.stamp_block_time(item);
+                Ok(1)
+            }
+            TrialHit::Orchard(output) => {
+                self.record_deferred_orchard(item, "orchard", &output)?;
+                self.stamp_block_time(item);
+                Ok(1)
+            }
+            TrialHit::Ironwood(output) => {
+                self.record_deferred_orchard(item, "ironwood", &output)?;
+                self.stamp_block_time(item);
+                Ok(1)
             }
         }
-        Ok(found)
+    }
+
+    fn stamp_block_time(&mut self, item: &DeferredOutput) {
+        if item.block_time == 0 {
+            return;
+        }
+        if let Some(agg) = self.tracked_tx_mut(&item.txid) {
+            if agg.block_time.is_none() {
+                agg.block_time = Some(item.block_time);
+            }
+        }
     }
 
     pub(super) fn ingest_deferred_block(
@@ -307,6 +550,11 @@ impl WebWallet {
         let mut queued = Vec::new();
         let mut notes_found = 0u32;
         for tx in &block.vtx {
+            if tx_defers(tx) {
+                validate_compact_tx(tx)?;
+            }
+        }
+        for tx in &block.vtx {
             let txid = to_hex(&tx.txid);
             let sap_n = count_to_u32(tx.outputs.len())?;
             let orch_n = count_to_u32(tx.actions.len())?;
@@ -327,6 +575,7 @@ impl WebWallet {
                     &tx.outputs,
                     &txid,
                     height,
+                    block.time,
                     sap_pos,
                     meta.sapling_commitment_tree_size,
                 )?;
@@ -336,6 +585,7 @@ impl WebWallet {
                     &tx.actions,
                     &txid,
                     height,
+                    block.time,
                     orch_pos,
                     meta.orchard_commitment_tree_size,
                     "orchard",
@@ -346,6 +596,7 @@ impl WebWallet {
                     &tx.ironwood_actions,
                     &txid,
                     height,
+                    block.time,
                     iron_pos,
                     meta.ironwood_commitment_tree_size,
                     "ironwood",
@@ -449,139 +700,6 @@ impl WebWallet {
             orchard: meta.orchard_commitment_tree_size,
             ironwood: meta.ironwood_commitment_tree_size,
         })
-    }
-
-    fn decrypt_one_deferred(&mut self, item: &DeferredOutput) -> Result<u32> {
-        let position = u32::try_from(item.position)
-            .map_err(|_| EngineError::Message("note position".into()))?;
-        let final_size = position
-            .checked_add(1)
-            .ok_or_else(|| EngineError::Message("note position".into()))?;
-        let commitment = super::super::from_hex(&item.commitment)
-            .map_err(|_| EngineError::Message("compact output".into()))?;
-        let ephemeral_key = super::super::from_hex(&item.ephemeral_key)
-            .map_err(|_| EngineError::Message("compact output".into()))?;
-        let ciphertext = super::super::from_hex(&item.ciphertext)
-            .map_err(|_| EngineError::Message("compact output".into()))?;
-        let nullifier = super::super::from_hex(&item.nullifier)
-            .map_err(|_| EngineError::Message("compact output".into()))?;
-        let txid = super::super::from_hex(&item.txid)
-            .map_err(|_| EngineError::Message("compact output".into()))?;
-        let (sapling_size, orchard_size, ironwood_size, outputs, actions, ironwood) =
-            match item.pool.as_str() {
-                "sapling" => (
-                    final_size,
-                    0,
-                    0,
-                    vec![CompactSaplingOutput {
-                        cmu: commitment,
-                        ephemeral_key,
-                        ciphertext,
-                    }],
-                    Vec::new(),
-                    Vec::new(),
-                ),
-                "orchard" => (
-                    0,
-                    final_size,
-                    0,
-                    Vec::new(),
-                    vec![CompactOrchardAction {
-                        nullifier,
-                        cmx: commitment,
-                        ephemeral_key,
-                        ciphertext,
-                    }],
-                    Vec::new(),
-                ),
-                "ironwood" => (
-                    0,
-                    0,
-                    final_size,
-                    Vec::new(),
-                    Vec::new(),
-                    vec![CompactOrchardAction {
-                        nullifier,
-                        cmx: commitment,
-                        ephemeral_key,
-                        ciphertext,
-                    }],
-                ),
-                _ => return Err(EngineError::Message("compact output".into())),
-            };
-        let synthetic = CompactBlock {
-            height: u64::from(item.height),
-            hash: vec![0; 32],
-            prev_hash: vec![0; 32],
-            time: 0,
-            header: Vec::new(),
-            vtx: vec![CompactTx {
-                index: 0,
-                txid,
-                outputs,
-                actions,
-                ironwood_actions: ironwood,
-                ..CompactTx::default()
-            }],
-            chain_metadata: Some(ChainMetadata {
-                sapling_commitment_tree_size: sapling_size,
-                orchard_commitment_tree_size: orchard_size,
-                ironwood_commitment_tree_size: ironwood_size,
-            }),
-            ..CompactBlock::default()
-        };
-        let network = self.network();
-        let keys = self.scan_keys()?;
-        let scanned = scan_block(
-            &network,
-            synthetic,
-            keys.as_ref(),
-            &Nullifiers::empty(),
-            None,
-        )
-        .map_err(|_| EngineError::Message("deferred output".into()))?;
-        let transactions = scanned.transactions();
-        if transactions.len() > 1 {
-            return Err(EngineError::Message("deferred note position".into()));
-        }
-        let Some(wtx) = transactions.first() else {
-            return Ok(0);
-        };
-        if to_hex(wtx.txid().as_ref()) != item.txid {
-            return Err(EngineError::Message("deferred note position".into()));
-        }
-        // Reject a structural surprise before any note is stored. The queue row
-        // stays until this returns Ok.
-        match item.pool.as_str() {
-            "sapling" => {
-                let outs = wtx.sapling_outputs();
-                if outs.len() != 1 {
-                    return Err(EngineError::Message("deferred note position".into()));
-                }
-                let output = outs[0].clone();
-                self.record_deferred_sapling(item, &output)?;
-                Ok(1)
-            }
-            "orchard" => {
-                let outs = wtx.orchard_outputs();
-                if outs.len() != 1 {
-                    return Err(EngineError::Message("deferred note position".into()));
-                }
-                let output = outs[0].clone();
-                self.record_deferred_orchard(item, "orchard", &output)?;
-                Ok(1)
-            }
-            "ironwood" => {
-                let outs = wtx.ironwood_outputs();
-                if outs.len() != 1 {
-                    return Err(EngineError::Message("deferred note position".into()));
-                }
-                let output = outs[0].clone();
-                self.record_deferred_orchard(item, "ironwood", &output)?;
-                Ok(1)
-            }
-            _ => Err(EngineError::Message("compact output".into())),
-        }
     }
 
     fn record_deferred_sapling(
