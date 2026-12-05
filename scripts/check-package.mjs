@@ -47,6 +47,8 @@ if (name === "gift-cards") {
   assert.ok(!/new URL\(["'][^"']*\.worker\.ts["']/.test(browserFiles), "gift worker URL points to unpublished source");
 }
 if (name === "base") {
+  assert.deepEqual(Object.keys(pkg.dependencies ?? {}), [], "Base must not ship its own viem");
+  assert.deepEqual(pkg.peerDependencies, { viem: "2.58.10" }, "Base peers on viem 2.58.10 only");
   assert.equal(JSON.parse(readFileSync(join(dir, "dist/build-inputs.json"))).sha256, basePackageInputs(dir), "Base sources/config changed; rebuild before packing");
   const legal = spawnSync(process.execPath, [join(root, "scripts/base-license-inventory.mjs"), "--check"], { stdio: "inherit" });
   assert.equal(legal.status, 0, "Base dependency licenses must match the installed runtime");

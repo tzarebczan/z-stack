@@ -2,7 +2,7 @@ import { BaseError } from "./errors";
 import { getAddress, isAddress, zeroAddress, type Address } from "viem";
 import { base, baseSepolia } from "viem/chains";
 
-/** Chain fields that stay assignable to the Chain type of viem 2.44 and 2.58. */
+/** Chain fields that stay assignable to the Chain type of viem 2.58.10. */
 export interface BaseChainDefinition {
   readonly id: number;
   readonly name: string;
@@ -26,7 +26,7 @@ function snapshot<T>(value: T): T {
   return value;
 }
 
-/** Preset metadata both viem releases still carry at runtime. Inputs stay `BaseChainDefinition`. */
+/** Preset metadata viem 2.58.10 carries at runtime. Inputs stay `BaseChainDefinition`. */
 export interface BaseChainPreset extends BaseChainDefinition {
   readonly blockExplorers: {
     readonly default: {

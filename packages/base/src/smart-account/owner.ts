@@ -23,7 +23,7 @@ function messageForSigner(message: SignableMessage): string | { raw: Hex } {
 }
 
 /**
- * Typed-data request both supported viem releases already check.
+ * Typed-data request viem 2.58.10 checks.
  * `types`, `primaryType`, and `message` stay related. A domain-only request
  * has `primaryType: "EIP712Domain"` and no message.
  */
@@ -33,9 +33,8 @@ export type BaseTypedDataRequest<
 > = TypedDataDefinition<typedData, primaryType>;
 
 /**
- * Owner shape both viem releases pass to `toSimple7702SmartAccount`.
- * The package does not return its own viem `PrivateKeyAccount`, which is not
- * that type on viem 2.44.
+ * Owner shape viem 2.58.10 passes to `toSimple7702SmartAccount`.
+ * The package does not return viem's `PrivateKeyAccount`.
  */
 export interface Base7702Owner {
   readonly address: Address;

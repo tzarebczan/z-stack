@@ -15,8 +15,8 @@ import {
 } from "viem";
 
 /**
- * Key operations both supported viem releases expose. viem's `HDKey` class is
- * not the same type across those releases, so this is not an `HDAccount` key.
+ * Key operations viem 2.58.10 exposes. This is not viem's `HDKey` class, so it
+ * is not an `HDAccount` key.
  */
 export interface BaseHdKey {
   readonly publicKey: Uint8Array | null;
@@ -26,17 +26,17 @@ export interface BaseHdKey {
 }
 
 /**
- * Delegate request both supported viem releases use. `address` and
- * `contractAddress` are alternatives, so a value cannot set both.
+ * Delegate request viem 2.58.10 uses. `address` and `contractAddress` are
+ * alternatives, so a value cannot set both.
  */
 export type BaseAuthorizationRequest = AuthorizationRequest;
 
-/** Signed EIP-7702 authorization both supported viem releases return. */
+/** Signed EIP-7702 authorization viem 2.58.10 returns. */
 export type BaseSignedAuthorization = SignedAuthorization;
 
 /**
- * Signer fields both supported viem releases share. viem's own account type
- * is not interchangeable across those releases.
+ * Signer fields viem 2.58.10 shares. The application must supply that same
+ * viem, or these types are a different identity from its wallet client.
  */
 export interface BaseLocalAccount {
   readonly address: Address;
@@ -67,7 +67,7 @@ export interface BaseLocalAccount {
 }
 
 /**
- * Fields `createWalletClient` reads on both supported viem releases.
+ * Fields `createWalletClient` reads on viem 2.58.10.
  * Inputs elsewhere stay `BaseLocalAccount`; this return keeps `type`, `source`,
  * and `getHdKey` so the derived account is still a wallet-client account.
  * Sign methods keep the shared hash, message, and transaction types.
