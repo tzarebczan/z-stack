@@ -252,6 +252,12 @@ test("preset chains keep the explorer and multicall metadata", () => {
   expect(BASE_MAINNET.chain.contracts.multicall3.address).toBe(
     "0xca11bde05977b3631167028862be2a173976ca11",
   );
+  expect(BASE_MAINNET.chain.contracts.l1StandardBridge[BASE_MAINNET.chain.sourceId].address).toBe(
+    "0x3154Cf16ccdb4C6d922629664174b904d80F2C35",
+  );
+  expect(BASE_SEPOLIA.chain.contracts.l1StandardBridge[BASE_SEPOLIA.chain.sourceId].address).toBe(
+    "0xfd0Bf71F60660E2f608ed56e1659C450eB113120",
+  );
   expect(BASE_MAINNET.chain.testnet).not.toBe(true);
   const frozen = freezeBaseNetwork({ ...BASE_SEPOLIA, rpcUrl: "http://127.0.0.1:8545" });
   expect(frozen.chain.blockExplorers.default.url).toBe("https://sepolia.basescan.org");

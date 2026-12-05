@@ -1,9 +1,11 @@
 # Optional Base wallet
 
-`@z-stack/base` is separate from `@z-stack/sdk`. It installs viem, not the Zcash
-engine, passkeys, Cloudflare services or banking providers. Import it only when
-your app enables its Base wallet. There is no registration, background polling,
-cloud backup, telemetry or automatic delegation.
+`@z-stack/base` is separate from `@z-stack/sdk`. It peers on viem 2.44.4 or
+2.58.10, and installs 2.58.10 when the application does not, so the signing
+types are that one copy. It does not install the Zcash engine, passkeys,
+Cloudflare services or banking providers. Import it only when your app enables
+its Base wallet. There is no registration, background polling, cloud backup,
+telemetry or automatic delegation.
 
 ## 1. Build or install the optional archive
 
@@ -43,14 +45,16 @@ The account path is `m/44'/60'/0'/0/0`. `deriveBaseAccount(...).getHdKey()` retu
 supported viem releases share. It is not viem's `HDKey` class, so it cannot be
 passed to a helper typed as one release's `HDAccount`. Authorization signing
 accepts either `address` or `contractAddress`, not both. Preset chains expose
-the explorer, multicall address, testnet flag, source chain id, and portal
-address. The named presets keep chain ids `8453` and `84532`, and Sepolia stays
-`testnet: true`. Account signing rejects a numeric message and a decimal
-transaction value. A custom transaction serializer may take the signature as
-its second argument. A wrapped owner rejects a missing hash, a decimal
-transaction value, and an empty typed-data object. A domain-only EIP-712
-request is signed from the domain hash and is not passed to a signer as a
-message. OP Stack receipt fields such as `l1Fee` stay on viem's own `base` and
+the explorer, multicall address, testnet flag, source chain id, portal address,
+and L1 standard bridge address. The bridge and the portal are keyed by that
+source chain id. The named presets keep chain ids `8453` and `84532`, and
+Sepolia stays `testnet: true`. Account signing rejects a numeric message and a
+decimal transaction value. Typed data keeps viem's relationship between
+`types`, `primaryType`, and `message`. A custom transaction serializer may take
+the signature as its second argument and may describe its own transaction
+fields. A wrapped owner rejects a missing hash, a decimal transaction value,
+and an empty typed-data object. A domain-only EIP-712 request is signed from
+the domain hash and is not passed to a signer as a message. OP Stack receipt fields such as `l1Fee` stay on viem's own `base` and
 `baseSepolia` chain objects, because those formatter types differ across
 releases. Your existing Zcash recovery phrase can
 produce this Base account, so users need no separate recovery secret. Reusing

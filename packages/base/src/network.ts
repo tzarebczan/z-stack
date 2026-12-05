@@ -41,10 +41,10 @@ export interface BaseChainPreset extends BaseChainDefinition {
     };
   };
   /**
-   * `multicall3` is one address. `portal` is keyed by the L1 source id:
-   * Ethereum mainnet for Base, Sepolia for Base Sepolia. OP Stack receipt
-   * formatters are not in this type. A client that needs `l1Fee` uses viem's
-   * `base` or `baseSepolia` object.
+   * `multicall3` is one address. `portal` and `l1StandardBridge` are keyed by
+   * the L1 source id: Ethereum mainnet for Base, Sepolia for Base Sepolia.
+   * OP Stack receipt formatters are not in this type. A client that needs
+   * `l1Fee` uses viem's `base` or `baseSepolia` object.
    */
   readonly contracts: {
     readonly multicall3: {
@@ -52,6 +52,14 @@ export interface BaseChainPreset extends BaseChainDefinition {
       readonly blockCreated?: number | undefined;
     };
     readonly portal: {
+      readonly [sourceId: number]:
+        | {
+            readonly address: Address;
+            readonly blockCreated?: number | undefined;
+          }
+        | undefined;
+    };
+    readonly l1StandardBridge: {
       readonly [sourceId: number]:
         | {
             readonly address: Address;
@@ -69,6 +77,12 @@ export type BasePresetChain<Id extends number> = BaseChainPreset & {
   readonly sourceId: Id;
   readonly contracts: BaseChainPreset["contracts"] & {
     readonly portal: {
+      readonly [Key in Id]: {
+        readonly address: Address;
+        readonly blockCreated?: number | undefined;
+      };
+    };
+    readonly l1StandardBridge: {
       readonly [Key in Id]: {
         readonly address: Address;
         readonly blockCreated?: number | undefined;

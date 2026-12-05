@@ -1,4 +1,15 @@
-import { hashTypedData, toHex, type Address, type Hash, type Hex, type SignableMessage, type Signature, type TransactionSerializable } from "viem";
+import {
+  hashTypedData,
+  toHex,
+  type Address,
+  type Hash,
+  type Hex,
+  type SerializeTransactionFn,
+  type SignableMessage,
+  type TransactionSerializable,
+  type TypedData,
+  type TypedDataDefinition,
+} from "viem";
 import type {
   BaseAuthorizationRequest,
   BaseLocalAccount,
@@ -12,26 +23,14 @@ function messageForSigner(message: SignableMessage): string | { raw: Hex } {
 }
 
 /**
- * Domain separator request. `message` stays absent: a signer that reads
- * `message` must not see this call. `domain` stays wide because one branch of
- * viem's typed-data domain is `unknown`.
+ * Typed-data request both supported viem releases already check.
+ * `types`, `primaryType`, and `message` stay related. A domain-only request
+ * has `primaryType: "EIP712Domain"` and no message.
  */
-export type BaseDomainTypedData = {
-  domain: any;
-  types?: any;
-  primaryType: "EIP712Domain";
-  message?: undefined;
-};
-
-/** Message request. `message` is required, so `{}` is not a typed-data call. */
-export type BaseMessageTypedData = {
-  domain?: any;
-  types: any;
-  primaryType: string;
-  message: any;
-};
-
-export type BaseTypedDataRequest = BaseDomainTypedData | BaseMessageTypedData;
+export type BaseTypedDataRequest<
+  typedData extends TypedData | Record<string, unknown> = TypedData,
+  primaryType extends keyof typedData | "EIP712Domain" = keyof typedData,
+> = TypedDataDefinition<typedData, primaryType>;
 
 /**
  * Owner shape both viem releases pass to `toSimple7702SmartAccount`.
@@ -45,25 +44,19 @@ export interface Base7702Owner {
   readonly source: "privateKey";
   sign(parameters: { hash: Hash }): Promise<Hex>;
   signMessage(parameters: { message: SignableMessage }): Promise<Hex>;
-  signTypedData(parameters: BaseTypedDataRequest): Promise<Hex>;
-  signTransaction(
-    transaction: TransactionSerializable,
-    options?:
-      | {
-          serializer?:
-            | ((
-                transaction: TransactionSerializable,
-                signature?: Signature,
-              ) => Hex | Promise<Hex>)
-            | undefined;
-        }
-      | undefined,
+  signTypedData<
+    const typedData extends TypedData | Record<string, unknown>,
+    primaryType extends keyof typedData | "EIP712Domain" = keyof typedData,
+  >(parameters: BaseTypedDataRequest<typedData, primaryType>): Promise<Hex>;
+  signTransaction<
+    serializer extends SerializeTransactionFn<TransactionSerializable> =
+      SerializeTransactionFn<TransactionSerializable>,
+    transaction extends Parameters<serializer>[0] = Parameters<serializer>[0],
+  >(
+    transaction: transaction,
+    options?: { serializer?: serializer | undefined } | undefined,
   ): Promise<Hex>;
   signAuthorization(parameters: BaseAuthorizationRequest): Promise<BaseSignedAuthorization>;
-}
-
-function isDomainRequest(parameters: BaseTypedDataRequest): parameters is BaseDomainTypedData {
-  return parameters.primaryType === "EIP712Domain" && parameters.message === undefined;
 }
 
 /** Forward the existing signer. Never extract its key. */
@@ -80,38 +73,27 @@ export function simple7702Owner(account: BaseLocalAccount): Base7702Owner {
       account.signAuthorization!(parameters),
     signMessage: (parameters: { message: SignableMessage }) =>
       account.signMessage({ message: messageForSigner(parameters.message) }),
-    signTypedData: (parameters: BaseTypedDataRequest) => {
+    signTypedData<
+      const typedData extends TypedData | Record<string, unknown>,
+      primaryType extends keyof typedData | "EIP712Domain" = keyof typedData,
+    >(parameters: BaseTypedDataRequest<typedData, primaryType>) {
       // A domain separator has no message. Hash it and sign that hash so a
       // custom signer is not handed a request it will read `message` from.
-      if (isDomainRequest(parameters)) {
-        return account.sign({
-          hash: hashTypedData({
-            domain: parameters.domain,
-            primaryType: "EIP712Domain",
-            types: parameters.types,
-          }),
-        });
+      if (parameters.primaryType === "EIP712Domain" && parameters.message === undefined) {
+        return account.sign({ hash: hashTypedData(parameters) });
       }
-      return account.signTypedData({
-        domain: parameters.domain,
-        types: parameters.types,
-        primaryType: parameters.primaryType,
-        message: parameters.message,
-      });
+      return account.signTypedData(parameters);
     },
-    signTransaction: (
-      transaction: TransactionSerializable,
-      options?:
-        | {
-            serializer?:
-              | ((
-                  transaction: TransactionSerializable,
-                  signature?: Signature,
-                ) => Hex | Promise<Hex>)
-              | undefined;
-          }
-        | undefined,
-    ) => account.signTransaction(transaction, options),
+    signTransaction<
+      serializer extends SerializeTransactionFn<TransactionSerializable> =
+        SerializeTransactionFn<TransactionSerializable>,
+      transaction extends Parameters<serializer>[0] = Parameters<serializer>[0],
+    >(
+      transaction: transaction,
+      options?: { serializer?: serializer | undefined },
+    ) {
+      return account.signTransaction(transaction, options);
+    },
   });
 }
 
@@ -123,7 +105,7 @@ type _RejectsEmptyTypedData = Expect<
 type _AcceptsDomainOnly = Expect<
   Assignable<
     { primaryType: "EIP712Domain"; domain: { name: "Test"; chainId: 84532 } },
-    BaseTypedDataRequest
+    BaseTypedDataRequest<Record<string, unknown>, "EIP712Domain">
   >
 >;
 type _RejectsMissingHash = Expect<
@@ -134,3 +116,28 @@ type _RejectsDecimalTransaction = Expect<
     ? true
     : false
 >;
+type CeloSerializer = (typeof import("viem/chains"))["celo"]["serializers"]["transaction"];
+
+function _ownerAcceptsCeloCip64(owner: Base7702Owner, serializer: CeloSerializer) {
+  return owner.signTransaction(
+    {
+      type: "cip64",
+      chainId: 42220,
+      feeCurrency: "0x0000000000000000000000000000000000000000",
+      to: owner.address,
+    },
+    { serializer },
+  );
+}
+
+function _ownerRejectsMismatchedTypedData(owner: Base7702Owner) {
+  return owner.signTypedData({
+    types: { Mail: [{ name: "to", type: "address" }] },
+    primaryType: "Mail",
+    // @ts-expect-error recipient is not the Mail field `to`
+    message: { recipient: owner.address },
+  });
+}
+
+void _ownerAcceptsCeloCip64;
+void _ownerRejectsMismatchedTypedData;

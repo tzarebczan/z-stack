@@ -5,10 +5,13 @@ import {
   type AuthorizationRequest,
   type Hash,
   type Hex,
+  type SerializeTransactionFn,
   type Signature,
   type SignedAuthorization,
   type SignableMessage,
   type TransactionSerializable,
+  type TypedData,
+  type TypedDataDefinition,
 } from "viem";
 
 /**
@@ -40,35 +43,23 @@ export interface BaseLocalAccount {
   readonly publicKey: Hex;
   sign(parameters: { hash: Hash }): Promise<Hex>;
   signMessage(parameters: { message: string | { raw: Hex } }): Promise<Hex>;
-  signTypedData(parameters: {
-    domain?: {
-      name?: string;
-      version?: string;
-      chainId?: number | bigint;
-      verifyingContract?: Address;
-      salt?: Hex;
-    };
-    types: Record<string, readonly { name: string; type: string }[]>;
-    primaryType: string;
-    message: Record<string, unknown>;
-  }): Promise<Hex>;
+  signTypedData<
+    const typedData extends TypedData | Record<string, unknown>,
+    primaryType extends keyof typedData | "EIP712Domain" = keyof typedData,
+  >(parameters: TypedDataDefinition<typedData, primaryType>): Promise<Hex>;
   /**
    * The serializer may return a hex string or a promise of one, and it may
-   * take the signature viem already produced. A one-argument callback is not
-   * that serializer. The transaction still rejects a decimal value.
+   * take the signature viem already produced. Its transaction argument is the
+   * value being signed, so a serializer can accept fields that are not on the
+   * default transaction. The default transaction still rejects a decimal value.
    */
-  signTransaction(
-    transaction: TransactionSerializable,
-    options?:
-      | {
-          serializer?:
-            | ((
-                transaction: TransactionSerializable,
-                signature?: Signature,
-              ) => Hex | Promise<Hex>)
-            | undefined;
-        }
-      | undefined,
+  signTransaction<
+    serializer extends SerializeTransactionFn<TransactionSerializable> =
+      SerializeTransactionFn<TransactionSerializable>,
+    transaction extends Parameters<serializer>[0] = Parameters<serializer>[0],
+  >(
+    transaction: transaction,
+    options?: { serializer?: serializer | undefined } | undefined,
   ): Promise<Hex>;
   signAuthorization?:
     | ((parameters: BaseAuthorizationRequest) => Promise<BaseSignedAuthorization>)
@@ -90,15 +81,13 @@ export interface BaseDerivedAccount
   /** Accepts viem's message, including raw bytes. A number is not a message. */
   signMessage(parameters: { message: SignableMessage }): Promise<Hex>;
   /**
-   * Wide on purpose. viem's typed-data parameter is a generic conditional, and a
-   * narrower domain type is not that parameter on either supported release.
+   * Same generic as viem: `types`, `primaryType`, and `message` stay related,
+   * including a domain-only EIP-712 request.
    */
-  signTypedData(parameters: {
-    domain?: any;
-    types?: any;
-    primaryType?: any;
-    message?: any;
-  }): Promise<Hex>;
+  signTypedData<
+    const typedData extends TypedData | Record<string, unknown>,
+    primaryType extends keyof typedData | "EIP712Domain" = keyof typedData,
+  >(parameters: TypedDataDefinition<typedData, primaryType>): Promise<Hex>;
   getHdKey(): BaseHdKey;
 }
 
@@ -155,3 +144,28 @@ type _RejectsBothAuthorizationFields = Expect<
     ? true
     : false
 >;
+type CeloSerializer = (typeof import("viem/chains"))["celo"]["serializers"]["transaction"];
+
+function _acceptsCeloCip64(account: BaseDerivedAccount, serializer: CeloSerializer) {
+  return account.signTransaction(
+    {
+      type: "cip64",
+      chainId: 42220,
+      feeCurrency: "0x0000000000000000000000000000000000000000",
+      to: account.address,
+    },
+    { serializer },
+  );
+}
+
+function _rejectsMismatchedTypedData(account: BaseDerivedAccount) {
+  return account.signTypedData({
+    types: { Mail: [{ name: "to", type: "address" }] },
+    primaryType: "Mail",
+    // @ts-expect-error recipient is not the Mail field `to`
+    message: { recipient: account.address },
+  });
+}
+
+void _acceptsCeloCip64;
+void _rejectsMismatchedTypedData;

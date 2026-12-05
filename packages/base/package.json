@@ -48,6 +48,9 @@
   "dependencies": {
     "viem": "2.58.10"
   },
+  "peerDependencies": {
+    "viem": "2.44.4 || 2.58.10"
+  },
   "engines": {
     "node": ">=22.18.0"
   },
