@@ -1,7 +1,11 @@
 import { BaseError } from "./errors";
 import { getAddress, isAddress, zeroAddress, type Address, type Chain } from "viem";
 import { base, baseSepolia } from "viem/chains";
-import type { GetGamesParameters, GetTimeToFinalizeParameters } from "viem/op-stack";
+import type {
+  FinalizeWithdrawalParameters,
+  GetGamesParameters,
+  GetTimeToFinalizeParameters,
+} from "viem/op-stack";
 
 /** Chain fields that stay assignable to the Chain type of viem 2.58.10. */
 export interface BaseChainDefinition {
@@ -82,15 +86,28 @@ export type BasePresetChain<Id extends number> = BaseChainPreset & {
   };
 };
 
-/** Library-owned chain output. Inputs stay `BaseChainDefinition`. */
-export interface BaseFrozenNetwork extends BaseNetwork {
+/**
+ * Contract map for one L1 source id. No numeric index: an index that includes
+ * `undefined` is not a viem withdrawal target when the L1 client is `Chain`.
+ */
+type NamedContracts<Id extends number> = {
+  readonly multicall3: BaseSourceContract;
+  readonly portal: RequiredSourceContracts<Id>;
+  readonly l1StandardBridge: RequiredSourceContracts<Id>;
+  readonly disputeGameFactory: RequiredSourceContracts<Id>;
+  readonly l2OutputOracle: RequiredSourceContracts<Id>;
+};
+
+/** Library-owned chain output. Callers may pass a full viem chain; it is replaced. */
+export interface BaseFrozenNetwork extends Omit<BaseNetwork, "chain"> {
   readonly chain: BaseChainPreset;
 }
 
 export type BaseFrozenChain = Omit<BaseFrozenNetwork, "rpcUrl">;
 
 export interface BaseNetwork {
-  readonly chain: BaseChainDefinition;
+  /** A viem chain literal is accepted. Construction keeps only the chain id. */
+  readonly chain: Chain;
   readonly usdc: Address;
   /** Explicit provider choice. Never put a privileged API key here. */
   readonly rpcUrl: string;
@@ -99,13 +116,17 @@ export interface BaseNetwork {
 export type BaseChain = Omit<BaseNetwork, "rpcUrl">;
 
 /** Named mainnet preset. The chain id stays the literal `8453`. */
-export type BaseMainnetChain = BasePresetChain<1> & {
+export type BaseMainnetChain = Omit<BaseChainPreset, "contracts" | "sourceId" | "id"> & {
   readonly id: 8453;
+  readonly sourceId: 1;
+  readonly contracts: NamedContracts<1>;
 };
 /** Named Sepolia preset. The chain id stays the literal `84532`, and `testnet` stays `true`. */
-export type BaseSepoliaChain = BasePresetChain<11155111> & {
+export type BaseSepoliaChain = Omit<BaseChainPreset, "contracts" | "sourceId" | "id" | "testnet"> & {
   readonly id: 84532;
+  readonly sourceId: 11155111;
   readonly testnet: true;
+  readonly contracts: NamedContracts<11155111>;
 };
 
 export const BASE_MAINNET: {
@@ -161,20 +182,44 @@ type WithdrawalTarget<T> = Extract<T, { targetChain: unknown }> extends { target
   ? Target
   : never;
 
+type _MainnetWithdrawal = Expect<
+  Assignable<BaseMainnetChain, WithdrawalTarget<FinalizeWithdrawalParameters<Chain>>>
+>;
+type _SepoliaWithdrawal = Expect<
+  Assignable<BaseSepoliaChain, WithdrawalTarget<FinalizeWithdrawalParameters<Chain>>>
+>;
 type _MainnetGames = Expect<
-  Assignable<BaseMainnetChain, WithdrawalTarget<GetGamesParameters<Chain & { id: 1 }>>>
+  Assignable<BaseMainnetChain, WithdrawalTarget<GetGamesParameters<Chain>>>
 >;
 type _SepoliaGames = Expect<
-  Assignable<BaseSepoliaChain, WithdrawalTarget<GetGamesParameters<Chain & { id: 11155111 }>>>
+  Assignable<BaseSepoliaChain, WithdrawalTarget<GetGamesParameters<Chain>>>
 >;
 type _MainnetFinalize = Expect<
-  Assignable<BaseMainnetChain, WithdrawalTarget<GetTimeToFinalizeParameters<Chain & { id: 1 }>>>
+  Assignable<BaseMainnetChain, WithdrawalTarget<GetTimeToFinalizeParameters<Chain>>>
 >;
 type _SepoliaFinalize = Expect<
-  Assignable<
-    BaseSepoliaChain,
-    WithdrawalTarget<GetTimeToFinalizeParameters<Chain & { id: 11155111 }>>
-  >
+  Assignable<BaseSepoliaChain, WithdrawalTarget<GetTimeToFinalizeParameters<Chain>>>
 >;
-type _WithdrawalTargets = [_MainnetGames, _SepoliaGames, _MainnetFinalize, _SepoliaFinalize];
+type _WithdrawalTargets = [
+  _MainnetWithdrawal,
+  _SepoliaWithdrawal,
+  _MainnetGames,
+  _SepoliaGames,
+  _MainnetFinalize,
+  _SepoliaFinalize,
+];
 void 0 as unknown as _WithdrawalTargets;
+
+const _chainLiteral = {
+  chain: {
+    id: 84532,
+    name: "Base Sepolia",
+    nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+    rpcUrls: { default: { http: ["https://sepolia.base.org"] } },
+    blockExplorers: { default: { name: "Basescan", url: "https://sepolia.basescan.org" } },
+    testnet: true,
+  },
+  usdc: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+  rpcUrl: "http://127.0.0.1:8545",
+} satisfies BaseNetwork;
+void _chainLiteral;

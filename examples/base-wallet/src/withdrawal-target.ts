@@ -1,0 +1,39 @@
+import type { Chain } from "viem";
+import type { FinalizeWithdrawalParameters } from "viem/op-stack";
+import {
+  BASE_MAINNET,
+  BASE_SEPOLIA,
+  freezeBaseNetwork,
+  type BaseNetwork,
+} from "@z-stack/base";
+
+type Expect<T extends true> = T;
+type Assignable<A, B> = [A] extends [B] ? true : false;
+type WithdrawalTarget<T> = Extract<T, { targetChain: unknown }> extends { targetChain: infer Target }
+  ? Target
+  : never;
+
+type _Mainnet = Expect<
+  Assignable<typeof BASE_MAINNET.chain, WithdrawalTarget<FinalizeWithdrawalParameters<Chain>>>
+>;
+type _Sepolia = Expect<
+  Assignable<typeof BASE_SEPOLIA.chain, WithdrawalTarget<FinalizeWithdrawalParameters<Chain>>>
+>;
+type _WithdrawalTargets = [_Mainnet, _Sepolia];
+
+const chainLiteral = {
+  chain: {
+    id: 84532,
+    name: "Base Sepolia",
+    nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+    rpcUrls: { default: { http: ["https://sepolia.base.org"] } },
+    blockExplorers: { default: { name: "Basescan", url: "https://sepolia.basescan.org" } },
+    testnet: true,
+  },
+  usdc: BASE_SEPOLIA.usdc,
+  rpcUrl: "http://127.0.0.1:8545",
+} satisfies BaseNetwork;
+
+void freezeBaseNetwork;
+void 0 as unknown as _WithdrawalTargets;
+void chainLiteral;
