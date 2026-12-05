@@ -1710,6 +1710,73 @@ fn deferred_queue_limit_stops_accepting_more_outputs() {
 }
 
 #[test]
+fn a_full_queue_decrypts_the_next_large_transaction_in_the_same_block() {
+    use zcash_client_backend::proto::compact_formats::{CompactBlock, CompactTx};
+    let owner = wallet(REGTEST_FAUCET_MNEMONIC);
+    let stranger =
+        wallet("legal winner thank year wave sausage worth useful legal winner thank yellow");
+    let mut first_actions = Vec::new();
+    let mut second_actions = Vec::new();
+    first_actions.push(action(&owner, 15_000, rho_bytes(1), false).0);
+    second_actions.push(action(&owner, 21_000, rho_bytes(2), false).0);
+    for i in 0..super::deferred_scan::DEFERRED_OUTPUT_LIMIT {
+        first_actions.push(action(&stranger, 1_000, rho_bytes(10 + i as u8), false).0);
+        second_actions.push(action(&stranger, 1_000, rho_bytes(80 + i as u8), false).0);
+    }
+    let per = first_actions.len();
+    let mut block = CompactBlock {
+        height: u64::from(BIRTHDAY),
+        hash: vec![0x61; 32],
+        prev_hash: vec![0; 32],
+        time: BIRTHDAY,
+        chain_metadata: None,
+        vtx: vec![
+            CompactTx {
+                index: 1,
+                txid: vec![0x71; 32],
+                actions: first_actions,
+                ..Default::default()
+            },
+            CompactTx {
+                index: 2,
+                txid: vec![0x72; 32],
+                actions: second_actions,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    crate::scan::ensure_compact_chain_metadata(std::slice::from_mut(&mut block), 0, 0, 0);
+    let mut queued = wallet(REGTEST_FAUCET_MNEMONIC);
+    queued.set_defer_large_outputs(true);
+    for _ in 0..(super::deferred_scan::DEFERRED_QUEUE_LIMIT - 1) {
+        queued
+            .deferred
+            .push_back(super::super::store::DeferredOutput {
+                pool: "sapling".into(),
+                height: 1,
+                txid: "aa".repeat(32),
+                index: 0,
+                position: 0,
+                commitment: String::new(),
+                ephemeral_key: String::new(),
+                ciphertext: String::new(),
+                nullifier: String::new(),
+                block_time: 0,
+            });
+    }
+    let before = queued.deferred.len();
+    queued.ingest_deferred_block(block).unwrap();
+    let first_txid = to_hex(&[0x71; 32]);
+    let second_txid = to_hex(&[0x72; 32]);
+    assert_eq!(queued.deferred.len(), before + per);
+    assert!(queued.deferred.iter().any(|row| row.txid == first_txid));
+    assert!(queued.deferred.iter().all(|row| row.txid != second_txid));
+    assert!(queued.notes().iter().any(|note| note.value_zat == 21_000));
+    assert!(queued.notes().iter().all(|note| note.value_zat != 15_000));
+}
+
+#[test]
 fn deferred_block_before_a_nullifier_stays_on_the_parallel_path() {
     use zcash_client_backend::proto::compact_formats::{ChainMetadata, CompactBlock, CompactTx};
     let owner = wallet(REGTEST_FAUCET_MNEMONIC);

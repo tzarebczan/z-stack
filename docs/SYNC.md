@@ -233,8 +233,9 @@ with queued deferred outputs is version 5 so an older reader rejects it. Version
 without that queue is rejected. An empty queue stays version 4. A deferred block
 has to start at the wallet's note cursors, including the birthday frontier. A
 history-only wallet without that frontier decrypts a large transaction immediately, including a later block in that same batch. A compact block that omits chain metadata stays on that path unless the prior block's tree size is already the wallet's note cursor.
-The queue stays bounded; once it is full, later large transactions are decrypted
-with the batch. Shared memo coverage does not advance through a block whose
+The queue stays bounded. One transaction may cross the limit. A later large
+transaction in that same block is decrypted immediately, and so is a later
+block once the queue is full. Shared memo coverage does not advance through a block whose
 receipts are still queued. A checkpoint adopted while memos are being read is
 verified before that lookup runs again, through the configured memo mode.
 A cold sync near the tip refreshes history totals from notes without rebuilding
@@ -247,7 +248,9 @@ A Sapling or Ironwood note from a receipt that was not already known is not also
 counted as Orchard. Restoring a checkpoint keeps a known receipt in its original
 pool until that transaction leaves the queue. A drain that consumes a queue
 adopted during the check still repeats the configured memo lookup, including when
-every new output is a miss. A raw preview keeps `verificationPending`
+every new output is a miss. A lookup that adopts another checkpoint is repeated
+after that queue is drained. The save at the end of sync is checked again, and
+sync does not report completion while that balance is still unverified. A raw preview keeps `verificationPending`
 and the saved totals, so a partially decrypted receipt is not shown as spendable.
 
 Snapshot capture stays on the owning scan worker. IndexedDB commits a unique

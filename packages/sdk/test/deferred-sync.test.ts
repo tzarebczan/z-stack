@@ -70,6 +70,16 @@ function harness(opts: {
    */
   adoptAfterZeroReads?: number;
   adoptAfterZeroQueue?: number;
+  /** On the final empty-queue save, adopt this many outputs once. */
+  adoptOnPersist?: number;
+  /** Keep outputs adopted by that save queued so verification cannot finish. */
+  holdAdoptedQueue?: boolean;
+  /**
+   * On this memo-lookup call, adopt `adoptOnNthMemoQueue` outputs and change
+   * the session epoch so that lookup returns before reading them.
+   */
+  adoptOnNthMemo?: number;
+  adoptOnNthMemoQueue?: number;
 }) {
   const ops: string[] = [];
   let queued = opts.initialQueue ?? 0;
@@ -79,6 +89,10 @@ function harness(opts: {
   let emptyClears = 0;
   let zeroReads = 0;
   let armedAdopt = opts.adoptOnEmptyClear ?? 0;
+  let persistAdopt = opts.adoptOnPersist ?? 0;
+  let holdAdopted = false;
+  let memoCalls = 0;
+  const epoch = { value: 0 };
   const session = {
     kind: "local" as const,
     scannedHeight: async () => opts.nextHeight - 1,
@@ -111,6 +125,7 @@ function harness(opts: {
     },
     decryptDeferred: async (count: number) => {
       ops.push("decrypt");
+      if (holdAdopted) return 0;
       const take = Math.min(count, queued);
       queued = queued - take;
       if (opts.cancelAfterReturn && take > 0) interruptWasmSync();
@@ -147,7 +162,12 @@ function harness(opts: {
     },
     memoEnhancementTxids: async () => {
       ops.push("memo");
+      memoCalls += 1;
       if (opts.adoptOnMemo && queued === 0 && !ops.includes("decrypt")) queued = opts.adoptOnMemo;
+      if (opts.adoptOnNthMemo === memoCalls && queued === 0) {
+        queued = opts.adoptOnNthMemoQueue ?? 0;
+        epoch.value += 1;
+      }
       return [];
     },
     pendingSubmissions: async () => [],
@@ -165,7 +185,8 @@ function harness(opts: {
     rescanning: false,
     syncLock: null,
     memoLock: null,
-    stateEpoch: 0,
+    get stateEpoch() { return epoch.value; },
+    set stateEpoch(value: number) { epoch.value = value; },
     maxBlocksPerRequest: 100,
     onProgress: (update?: { stage?: string }) => {
       if (update?.stage === "synced" && queued > 0) ops.push("synced-queued");
@@ -174,6 +195,11 @@ function harness(opts: {
     preferWorker: async () => {},
     persist: async () => {
       ops.push("persist");
+      if (persistAdopt > 0 && queued === 0) {
+        queued = persistAdopt;
+        persistAdopt = 0;
+        holdAdopted = opts.holdAdoptedQueue === true;
+      }
       if (queued > 0) ops.push("persist-queued");
     },
     assertSource: () => {},
@@ -184,7 +210,11 @@ function harness(opts: {
       ops.push("adopt");
       if (opts.adoptOnRefresh) queued = opts.adoptOnRefresh;
     },
-    snap: async () => ({ viewOnly: true, scannedHeight: opts.tip, balance }),
+    snap: async () => ({
+      viewOnly: true,
+      scannedHeight: opts.tip,
+      balance: queued > 0 ? { ...balance, verificationPending: true } : balance,
+    }),
     transport: {
       tip: async () => opts.tip,
       blocks: async () => opts.verifyChainTip ? compactBlock(opts.tip) : new Uint8Array([1]),
@@ -487,6 +517,50 @@ serial("a drain that consumes a queue adopted after the outer count still looks 
   const decrypt = ops.indexOf("decrypt");
   const memo = ops.lastIndexOf("memo");
   assert.ok(decrypt >= 0 && memo > decrypt);
+});
+
+serial("a memo lookup that adopts a queue looks up memos again after the drain", async () => {
+  const { ops, controller, queued } = harness({
+    tip: 5,
+    nextHeight: 100,
+    memoFetch: "auto",
+    adoptAfterZeroReads: 5,
+    adoptAfterZeroQueue: 4,
+    adoptOnNthMemo: 2,
+    adoptOnNthMemoQueue: 4,
+  });
+  await controller.runSync();
+  assert.equal(queued(), 0);
+  const decrypt = ops.lastIndexOf("decrypt");
+  const memo = ops.lastIndexOf("memo");
+  assert.ok(decrypt >= 0 && memo > decrypt);
+});
+
+serial("sync drains a queue adopted by the final save before reporting synced", async () => {
+  const { ops, controller, queued } = harness({
+    tip: 5,
+    nextHeight: 100,
+    adoptOnPersist: 4,
+  });
+  await controller.runSync();
+  assert.equal(queued(), 0);
+  assert.equal(ops.includes("synced-queued"), false);
+  const savedPending = ops.indexOf("persist-queued");
+  const decrypt = ops.lastIndexOf("decrypt");
+  const persist = ops.lastIndexOf("persist");
+  assert.ok(savedPending >= 0 && decrypt > savedPending && persist > decrypt);
+  assert.ok(ops.lastIndexOf("persist-queued") < persist);
+});
+
+serial("sync does not report synced when the final save stays unverified", async () => {
+  const { ops, controller } = harness({
+    tip: 5,
+    nextHeight: 100,
+    adoptOnPersist: 4,
+    holdAdoptedQueue: true,
+  });
+  await assert.rejects(controller.runSync(), /sync cannot finish verifying received notes/);
+  assert.equal(ops.includes("synced-queued"), false);
 });
 
 serial("memo fetch retries lookup after a miss-only drain of an adopted checkpoint", async () => {

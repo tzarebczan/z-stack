@@ -386,12 +386,20 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     // The drain's own count can miss a checkpoint adopted while it ran.
     // Verify once more, then refuse to report synced with notes still queued.
     const finishDeferred = async () => {
-      const adoptedDuringSync = await recordDeferred();
+      let needsLookup = await recordDeferred();
       if (cancelled()) throw new Error("sync cancelled");
-      if (adoptedDuringSync) {
+      // A lookup can adopt another checkpoint and return before reading it.
+      // Drain that queue and look again. Two passes cover that adoption and
+      // one more during the following drain. A peer that keeps adopting does
+      // not hold the sync open.
+      for (let pass = 0; needsLookup && pass < 2; pass += 1) {
         await discoverConfiguredMemos();
         if (cancelled()) throw new Error("sync cancelled");
-        await recordDeferred();
+        needsLookup = await recordDeferred();
+        if (cancelled()) throw new Error("sync cancelled");
+      }
+      if (needsLookup) {
+        await discoverConfiguredMemos();
         if (cancelled()) throw new Error("sync cancelled");
       }
       const stillQueued = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
@@ -402,6 +410,28 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
         if (again > 0) throw new Error("sync cannot finish verifying received notes");
       }
       if (cancelled()) throw new Error("sync cancelled");
+    };
+    // Another tab can adopt a checkpoint into this session after the drain
+    // above. The final save then succeeds with that queue still present.
+    // Decrypt it before reporting synced, or fail closed when it remains.
+    const commitSynced = async () => {
+      await finishDeferred();
+      await ctx.persist();
+      if (cancelled()) throw new Error("sync cancelled");
+      let after = await ctx.snap();
+      if (after.balance.verificationPending === true) {
+        await finishDeferred();
+        if (cancelled()) throw new Error("sync cancelled");
+        const stillQueued = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
+        if (stillQueued > 0) throw new Error("sync cannot finish verifying received notes");
+        await ctx.persist();
+        if (cancelled()) throw new Error("sync cancelled");
+        after = await ctx.snap();
+        if (after.balance.verificationPending === true) {
+          throw new Error("sync cannot finish verifying received notes");
+        }
+      }
+      return after;
     };
     if (overlappedTip) {
       await recordDeferred();
@@ -426,9 +456,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       if (ctx.memoFetch === "auto") await enhanceMemos(true);
       if (cancelled()) throw new Error("sync cancelled");
       await rebroadcastPending(source, signal);
-      await finishDeferred();
-      await ctx.persist();
-      const after = await ctx.snap();
+      const after = await commitSynced();
       const scanned = after.scannedHeight ?? await source.scannedHeight();
       if (cancelled()) throw new Error("sync cancelled");
       publish({
@@ -870,9 +898,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     if (ctx.memoFetch === "auto" && !ctx.transport.enhance) await enhanceMemos(true);
     if (cancelled()) throw new Error("sync cancelled");
     await rebroadcastPending(source, signal);
-    await finishDeferred();
-    await ctx.persist();
-    const after = await ctx.snap();
+    const after = await commitSynced();
     const scanned = after.scannedHeight ?? await source.scannedHeight();
     if (cancelled()) throw new Error("sync cancelled");
     publish({

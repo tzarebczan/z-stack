@@ -811,6 +811,10 @@ impl WebWallet {
         for tx in &block.vtx {
             validate_compact_tx(tx)?;
         }
+        // Outputs staged for this block are not in `self.deferred` until the
+        // block commits. One transaction may cross the limit. The next one
+        // stays on the immediate path.
+        let mut staged = 0usize;
         for tx in &block.vtx {
             let txid = to_hex(&tx.txid);
             let sap_n = count_to_u32(tx.outputs.len())?;
@@ -825,7 +829,13 @@ impl WebWallet {
             let iron_end = iron_pos
                 .checked_add(iron_n)
                 .ok_or_else(|| EngineError::Message("ironwood tree size".into()))?;
-            if tx_defers(tx) {
+            let output_count = tx
+                .outputs
+                .len()
+                .saturating_add(tx.actions.len())
+                .saturating_add(tx.ironwood_actions.len());
+            let at_limit = self.deferred.len().saturating_add(staged) >= DEFERRED_QUEUE_LIMIT;
+            if tx_defers(tx) && !at_limit {
                 queue_sapling(
                     &mut queued,
                     &mut sapling_commitments,
@@ -858,6 +868,7 @@ impl WebWallet {
                     meta.ironwood_commitment_tree_size,
                     "ironwood",
                 )?;
+                staged = staged.saturating_add(output_count);
             } else if tx_has_outputs(tx) {
                 let keys = self.scan_keys()?;
                 let synthetic = CompactBlock {
