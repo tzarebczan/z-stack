@@ -1,9 +1,13 @@
 # Optional Base wallet
 
-`@z-stack/base` is separate from `@z-stack/sdk`. It installs viem, not the Zcash
-engine, passkeys, Cloudflare services or banking providers. Import it only when
-your app enables its Base wallet. There is no registration, background polling,
-cloud backup, telemetry or automatic delegation.
+`@z-stack/base` is separate from `@z-stack/sdk`. It has a single peer dependency
+on viem 2.58.10 and does not ship its own copy. The application supplies that
+release, so `deriveBaseAccount()` stays assignable to the application's
+`createWalletClient()`. An application on an older viem, including 2.44.4, has
+to upgrade to 2.58.10. It does not install the Zcash engine, passkeys,
+Cloudflare services or banking providers. Import it only when your app enables
+its Base wallet. There is no registration, background polling, cloud backup,
+telemetry or automatic delegation.
 
 ## 1. Build or install the optional archive
 
@@ -14,7 +18,13 @@ pnpm pack:base
 node scripts/create-example.mjs base-wallet /path/to/base-demo --install
 ```
 
-Or install `artifacts/z-stack-base-0.1.0-alpha.11.tgz` in an existing application.
+Or install the archive `pnpm pack:base` just wrote, together with the viem peer, in an existing application. The packed filename follows the current package version:
+
+```sh
+pnpm pack:base
+npm install "./artifacts/z-stack-base-0.1.0-alpha.14.tgz" viem@2.58.10
+```
+
 No npm publication is required. The [Base-only demo](../examples/base-wallet/README.md)
 uses Base Sepolia. Zcash examples continue installing only SDK/core/passkey.
 
@@ -38,7 +48,24 @@ make no network requests. A wallet holds its address and configuration, never
 a phrase, key, passkey or signer. Do not put privileged provider credentials in
 browser configuration. Supply a server endpoint where credentials are needed.
 
-The account path is `m/44'/60'/0'/0/0`. Your existing Zcash recovery phrase can
+The account path is `m/44'/60'/0'/0/0`. `deriveBaseAccount(...).getHdKey()` returns
+`publicKey`, `privateKey`, `derive`, and `deriveChild`. That is the shape viem
+2.58.10 shares. It is not viem's `HDKey` class, so it cannot be passed to a
+helper typed as `HDAccount`. Authorization signing
+accepts either `address` or `contractAddress`, not both. Preset chains expose
+the explorer, multicall address, testnet flag, source chain id, portal, L1
+standard bridge, dispute game factory, and L2 output oracle. Those four
+contracts are keyed by that source chain id. The named presets keep chain ids
+`8453` and `84532`, and Sepolia stays `testnet: true`. Account signing rejects
+a numeric message and a decimal transaction value. Typed data keeps viem's
+relationship between `types`, `primaryType`, and `message`. A custom
+transaction serializer may take the signature as its second argument and may
+describe its own transaction fields. A wrapped owner rejects a missing hash, a
+decimal transaction value, and an empty typed-data object. A domain-only
+EIP-712 request uses the signer's typed-data method. Digest signing of that
+request is an explicit option for a signer that cannot accept a missing
+message. OP Stack receipt fields such as `l1Fee` stay on viem's own `base` and
+`baseSepolia` chain objects. Your existing Zcash recovery phrase can
 produce this Base account, so users need no separate recovery secret. Reusing
 one phrase also means compromise affects both wallets. EVM addresses, balances
 and transfers are public; swaps can connect a shielded-wallet interaction with

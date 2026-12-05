@@ -60,15 +60,17 @@ test("transport rejection fails closed", async () => {
   });
   await expect(estimateBaseOperatorFee(rpc, GAS)).rejects.toThrow("network is unavailable");
 });
-test("pinned legacy estimator reproduces the rate-limit omission, strict oracle rejects it", async () => {
+test("legacy estimator no longer turns HTTP 429 into a zero fee, strict oracle still rejects", async () => {
   const { rpc } = client(() => new Response("Unavailable", { status: 429 }));
-  expect(
-    await rpc.estimateOperatorFee({
+  // viem 2.58 pins ws 8.23.1 and its OP-stack estimator now fails the gas
+  // request instead of resolving a missing operator fee to 0.
+  await expect(
+    rpc.estimateOperatorFee({
       account: "0x1111111111111111111111111111111111111111",
       to: "0x2222222222222222222222222222222222222222",
       value: 1n,
     }),
-  ).toBe(0n);
+  ).rejects.toThrow(/HTTP request failed/);
   await expect(estimateBaseOperatorFee(rpc, GAS)).rejects.toThrow("network is unavailable");
 });
 test.each([0n, -1n, 1n << 64n])("invalid gas %s makes no oracle request", async (gas) => {

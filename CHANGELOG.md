@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-alpha.14
+
+- `@z-stack/base` now requires the application to install `viem@2.58.10`. An archive named `0.1.0-alpha.13` still accepts the older viem peer. Install the alpha.14 base archive together with that viem version; do not mix it with an alpha.13 archive.
+
 ## Unreleased
 
 - Add optional encryption at rest for the browser wallet store. `createWallet({ storageKey })` seals every persisted record with AES-256-GCM under an application-owned key, bound to its store, name and commit sequence. A missing or wrong key, or a tampered, swapped or replayed record, rejects with `store_locked`, `store_key_rejected` or `store_corrupt` instead of reading as an empty wallet. `encryptWalletStore`, `decryptWalletStore`, `inspectWalletStore` and `eraseWalletStore` convert, inspect and erase a store. Stores opened without a key keep their unencrypted format unchanged. `WalletStorageTransaction` gains an optional `keys` method, which migration requires.

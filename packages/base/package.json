@@ -1,6 +1,6 @@
 {
   "name": "@z-stack/base",
-  "version": "0.1.0-alpha.13",
+  "version": "0.1.0-alpha.14",
   "private": true,
   "description": "Optional Base wallet and explicit Simple7702 paymaster primitives for z-stack integrations",
   "type": "module",
@@ -45,8 +45,11 @@
     "typecheck": "tsc --noEmit",
     "prepack": "node ../../scripts/check-package.mjs base"
   },
-  "dependencies": {
-    "viem": "2.44.4"
+  "peerDependencies": {
+    "viem": "2.58.10"
+  },
+  "devDependencies": {
+    "viem": "2.58.10"
   },
   "engines": {
     "node": ">=22.18.0"

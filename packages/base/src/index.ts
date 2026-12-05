@@ -1,7 +1,23 @@
 export { BASE_MAINNET, BASE_SEPOLIA, freezeBaseNetwork } from "./network";
-export type { BaseNetwork, BaseChain } from "./network";
+export type {
+  BaseNetwork,
+  BaseChain,
+  BaseChainDefinition,
+  BaseChainPreset,
+  BasePresetChain,
+  BaseMainnetChain,
+  BaseSepoliaChain,
+  BaseFrozenNetwork,
+} from "./network";
 export { deriveBaseAccount, deriveBaseAddress, formatBaseBalance } from "./account";
-export type { BaseBalance } from "./account";
+export type {
+  BaseBalance,
+  BaseLocalAccount,
+  BaseDerivedAccount,
+  BaseHdKey,
+  BaseAuthorizationRequest,
+  BaseSignedAuthorization,
+} from "./account";
 export { createBaseWallet, BaseSubmissionUnknownError, BaseSubmissionNotSentError } from "./wallet";
 export type {
   BaseWallet,

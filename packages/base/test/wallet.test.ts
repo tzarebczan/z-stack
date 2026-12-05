@@ -20,15 +20,17 @@ vi.mock("viem", async (original) => ({
 }));
 import { keccak256, type Address } from "viem";
 import {
+  BASE_MAINNET,
   BASE_SEPOLIA,
   createBaseWallet,
+  freezeBaseNetwork,
   deriveBaseAccount,
   deriveBaseAddress,
   BaseSubmissionUnknownError,
   formatBaseBalance,
   type BaseSendOptions,
 } from "../src/index";
-import type { HDAccount } from "viem/accounts";
+import type { BaseLocalAccount } from "../src/account";
 const phrase = "test test test test test test test test test test test junk"; // public test vector
 const owner = deriveBaseAccount(phrase);
 const recipient = "0x2222222222222222222222222222222222222222" as Address;
@@ -173,7 +175,7 @@ test("signer cannot replace the recipient in serialized bytes", async () => {
     run({
       ...owner,
       signTransaction: async (tx) => owner.signTransaction({ ...tx, to: owner.address }),
-    } as HDAccount);
+    } as BaseLocalAccount);
   await expect(w.sendPayment(r, options)).rejects.toThrow("signer changed");
   expect(options.reserveSubmission).not.toHaveBeenCalled();
 });
@@ -239,6 +241,49 @@ test.each(["http://example.com", "https://user:secret@example.com", "ftp://examp
     expect(fixture.create).not.toHaveBeenCalled();
   },
 );
+
+test("preset chains keep the explorer and multicall metadata", () => {
+  expect(BASE_SEPOLIA.chain.blockExplorers.default.url).toBe("https://sepolia.basescan.org");
+  expect(BASE_SEPOLIA.chain.contracts.multicall3.address).toBe(
+    "0xca11bde05977b3631167028862be2a173976ca11",
+  );
+  expect(BASE_SEPOLIA.chain.testnet).toBe(true);
+  expect(BASE_MAINNET.chain.blockExplorers.default.url).toBe("https://basescan.org");
+  expect(BASE_MAINNET.chain.contracts.multicall3.address).toBe(
+    "0xca11bde05977b3631167028862be2a173976ca11",
+  );
+  expect(BASE_MAINNET.chain.contracts.l1StandardBridge[BASE_MAINNET.chain.sourceId].address).toBe(
+    "0x3154Cf16ccdb4C6d922629664174b904d80F2C35",
+  );
+  expect(BASE_SEPOLIA.chain.contracts.l1StandardBridge[BASE_SEPOLIA.chain.sourceId].address).toBe(
+    "0xfd0Bf71F60660E2f608ed56e1659C450eB113120",
+  );
+  expect(BASE_MAINNET.chain.contracts.disputeGameFactory[BASE_MAINNET.chain.sourceId].address).toBe(
+    "0x43edB88C4B80fDD2AdFF2412A7BebF9dF42cB40e",
+  );
+  expect(BASE_MAINNET.chain.contracts.l2OutputOracle[BASE_MAINNET.chain.sourceId].address).toBe(
+    "0x56315b90c40730925ec5485cf004d835058518A0",
+  );
+  expect(BASE_SEPOLIA.chain.contracts.disputeGameFactory[BASE_SEPOLIA.chain.sourceId].address).toBe(
+    "0xd6E6dBf4F7EA0ac412fD8b65ED297e64BB7a06E1",
+  );
+  expect(BASE_SEPOLIA.chain.contracts.l2OutputOracle[BASE_SEPOLIA.chain.sourceId].address).toBe(
+    "0x84457ca9D0163FbC4bbfe4Dfbb20ba46e48DF254",
+  );
+  expect(BASE_MAINNET.chain.testnet).not.toBe(true);
+  const frozen = freezeBaseNetwork({ ...BASE_SEPOLIA, rpcUrl: "http://127.0.0.1:8545" });
+  expect(frozen.chain.blockExplorers.default.url).toBe("https://sepolia.basescan.org");
+  expect(frozen.chain.contracts.multicall3.address).toBe(
+    "0xca11bde05977b3631167028862be2a173976ca11",
+  );
+  expect(frozen.chain.contracts.disputeGameFactory[frozen.chain.sourceId]?.address).toBe(
+    "0xd6E6dBf4F7EA0ac412fD8b65ED297e64BB7a06E1",
+  );
+  expect(frozen.chain.contracts.l2OutputOracle[frozen.chain.sourceId]?.address).toBe(
+    "0x84457ca9D0163FbC4bbfe4Dfbb20ba46e48DF254",
+  );
+  expect(frozen.chain.testnet).toBe(true);
+});
 
 test("caller mutations cannot change a constructed wallet's signing chain", async () => {
   const input = { ...BASE_SEPOLIA, chain: { ...BASE_SEPOLIA.chain } };
@@ -324,7 +369,7 @@ test("malformed signer bytes are a transaction mismatch, not an unlock failure",
     r = await review(w),
     options = send();
   options.withSigner = async (run) =>
-    run({ ...owner, signTransaction: async () => "0x02aabb" } as HDAccount);
+    run({ ...owner, signTransaction: async () => "0x02aabb" } as BaseLocalAccount);
   await expect(w.sendPayment(r, options)).rejects.toMatchObject({ code: "transaction_mismatch" });
   expect(options.reserveSubmission).not.toHaveBeenCalled();
   expect(fixture.rpc.sendRawTransaction).not.toHaveBeenCalled();

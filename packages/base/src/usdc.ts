@@ -7,8 +7,8 @@ import {
   parseTransaction,
   type Hash,
   type Address,
-  type HDAccount,
 } from "viem";
+import type { BaseLocalAccount } from "./account";
 
 import { BaseError } from "./errors";
 import {
@@ -164,7 +164,7 @@ export function createUsdcTransfers(network: Readonly<BaseNetwork>) {
 
   /** One locally signed transaction. Transport retries are disabled; an unknown acknowledgement stays unknown. */
   async function submitUsdcTransfer(
-    account: HDAccount,
+    account: BaseLocalAccount,
     transfer: PreparedUsdcTransfer,
     stillCurrent: () => boolean,
     beforeBroadcast: (transaction: BaseTransactionRecord) => Promise<void>,

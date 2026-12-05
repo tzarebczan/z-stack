@@ -101,6 +101,7 @@
     "package.json",
     "src/main.ts",
     "src/style.css",
+    "src/withdrawal-target.ts",
     "tsconfig.json"
   ]
 }

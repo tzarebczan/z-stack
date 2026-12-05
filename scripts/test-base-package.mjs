@@ -35,7 +35,12 @@ try {
   for (const pkg of ["sdk", "core", "passkey"])
     assert.ok(!existsSync(join(app, "node_modules/@z-stack", pkg)), `${pkg} must remain optional`);
   const manifest = JSON.parse(readFileSync(join(app, "node_modules/@z-stack/base/package.json")));
-  assert.deepEqual(Object.keys(manifest.dependencies), ["viem"]);
+  assert.deepEqual(Object.keys(manifest.dependencies ?? {}), [], "Base must not ship its own viem");
+  assert.equal(manifest.peerDependencies?.viem, "2.58.10");
+  assert.ok(
+    !existsSync(join(app, "node_modules/@z-stack/base/node_modules/viem")),
+    "Base must not nest a second viem",
+  );
   assert.ok(!existsSync(join(app, "node_modules/@z-stack/base/src")));
   const check = join(app, "consumer.mjs");
   writeFileSync(

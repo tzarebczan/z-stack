@@ -59,6 +59,8 @@ export function createReadiness(manifest: Readonly<SmartAccountDeployment>) {
       throw new Error("Base account implementation code is unverified.");
     if (!entryPoint || keccak256(entryPoint) !== manifest.entryPointCodeHash)
       throw new Error("Base EntryPoint code is unverified.");
+    if (typeof configuredEntryPoint !== "string")
+      throw new Error("Base account EntryPoint mismatch.");
     if (getAddress(configuredEntryPoint) !== getAddress(manifest.entryPoint))
       throw new Error("Base account EntryPoint mismatch.");
     const delegation =
@@ -77,7 +79,7 @@ export function createReadiness(manifest: Readonly<SmartAccountDeployment>) {
       throw new Error(
         "A Base authorization nonce is pending. Wait for confirmation before signing.",
       );
-    if (operationNonce < 0n || operationNonce >= 1n << 64n)
+    if (typeof operationNonce !== "bigint" || operationNonce < 0n || operationNonce >= 1n << 64n)
       throw new Error("Base account nonce must use the fixed zero lane.");
     const [confirmed, chainId] = await Promise.all([
       client.getBlock({ blockNumber }),

@@ -13,7 +13,7 @@ import {
   type SignedAuthorization,
 } from "viem";
 
-import type { HDAccount } from "viem/accounts";
+import type { BaseLocalAccount } from "../account";
 
 import { recoverAuthorizationAddress } from "viem/utils";
 
@@ -178,7 +178,7 @@ export function createSigning(manifest: Readonly<SmartAccountDeployment>) {
 
   /** Signing this tuple enables persistent wallet code even if the later transfer fails. Never call during preparation. */
   async function signJournaledAuthorization(parameters: {
-    owner: HDAccount;
+    owner: BaseLocalAccount;
     intent: SponsoredTransferIntent;
     state: SmartAccountReadiness;
     consent: CodeConsent;
@@ -324,7 +324,7 @@ export function createSigning(manifest: Readonly<SmartAccountDeployment>) {
   /** Consume one exact, final sponsor response. Preparation is outside this primitive; it cannot reprepare after signing. */
   async function signJournaledOperation(parameters: {
     client: BasePublicClient;
-    owner: HDAccount;
+    owner: BaseLocalAccount;
     authorization: JournaledAuthorization;
     prepared: UserOperation<"0.8">;
     consent: TransferConsent;
@@ -363,7 +363,12 @@ export function createSigning(manifest: Readonly<SmartAccountDeployment>) {
     await check(guard, record.intent, record.state);
     await assertAuthorization(record.authorization, record.state);
     const account = await toSimple7702SmartAccount({
-      client: parameters.client,
+      // viem types this helper as its whole Client, including members this flow
+      // never calls. The public argument stays the smaller BasePublicClient so an
+      // older public client remains assignable.
+      client: parameters.client as unknown as Parameters<
+        typeof toSimple7702SmartAccount
+      >[0]["client"],
       owner: simple7702Owner(owner),
       entryPoint: "0.8",
       implementation: manifest.delegate,
