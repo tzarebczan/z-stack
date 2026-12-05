@@ -21,6 +21,9 @@ test("confirmation balances expose exact numeric and formatted public fields", (
   assert.equal(balance.totalZec, "0.01010000");
   assert.equal(balance.orchardPendingZec, "0.00000012");
   assert.equal(balance.totalPending, 12);
+  assert.equal(balance.verificationPending, false);
+  assert.equal(confirmationBalance(JSON.stringify({ ...numericBalance, verificationPending: true })).verificationPending, true);
+  assert.throws(() => confirmationBalance(JSON.stringify({ ...numericBalance, verificationPending: "yes" })), /invalid engine balance/);
   for (const changed of [{ orchardAvailable: -1 }, { totalAvailable: 99 }, { totalPending: 13 },
     { orchardAvailable: 2_100_000_000_000_001 }, { orchardAvailable: "1010000" }])
     assert.throws(() => confirmationBalance(JSON.stringify({ ...numericBalance, ...changed })), /invalid engine balance/);

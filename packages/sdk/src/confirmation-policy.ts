@@ -24,12 +24,15 @@ export function confirmationBalance(json: string): WalletSnapshot["balance"] {
     totalAvailable = number("totalAvailable"), saplingPending = number("saplingPending", true),
     orchardPending = number("orchardPending", true), ironwoodPending = number("ironwoodPending", true),
     transparentPending = number("transparentPending", true), totalPending = number("totalPending", true);
+  const pendingFlag: unknown = Reflect.get(value, "verificationPending");
+  if (pendingFlag !== undefined && typeof pendingFlag !== "boolean") throw new Error("invalid engine balance");
   if (totalAvailable !== saplingAvailable + orchardAvailable + ironwoodAvailable + transparentAvailable ||
       totalPending !== saplingPending + orchardPending + ironwoodPending + transparentPending)
     throw new Error("invalid engine balance totals");
   const zec = (amount: number) => formatZatoshis(BigInt(amount));
   return { saplingAvailable, orchardAvailable, ironwoodAvailable, transparentAvailable, totalAvailable,
     saplingPending, orchardPending, ironwoodPending, transparentPending, totalPending,
+    verificationPending: pendingFlag === true,
     saplingZec: zec(saplingAvailable), orchardZec: zec(orchardAvailable), ironwoodZec: zec(ironwoodAvailable),
     transparentZec: zec(transparentAvailable), totalZec: zec(totalAvailable), pendingZec: zec(totalPending),
     orchardPendingZec: zec(orchardPending), transparentPendingZec: zec(transparentPending) };

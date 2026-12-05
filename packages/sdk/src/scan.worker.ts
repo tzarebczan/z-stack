@@ -51,9 +51,14 @@ type Wallet = HardwareWalletHandle & {
   memoEnhancementTxids?: (limit: number) => string;
   rewindTo?: (height: number) => number;
   rewindToChecked?: (height: number) => number;
+  setDeferLargeOutputs?: (enabled: boolean) => void;
+  decryptDeferred?: (limit: number) => number;
+  deferredOutputCount?: () => number;
   resetScan?: () => void;
   rescanFrom?: (birthday: number) => void;
   recomputePools?: () => void;
+  refreshHistory?: () => void;
+  historyTotalsStale?: () => boolean;
   recomputePoolsWithTick?: (
     cb: (hashed: number, total: number, message: string) => void,
   ) => void;
@@ -115,6 +120,7 @@ type Req = {
   server?: string;
   summaryOnly?: boolean;
   limit?: number;
+  enabled?: boolean;
   status?: string;
   to?: string;
   amountZec?: string;
@@ -392,6 +398,21 @@ async function handle(msg: Req): Promise<void> {
         post({ id: msg.id, height: h });
         return;
       }
+      case "setDeferLargeOutputs": {
+        needWallet().setDeferLargeOutputs?.(msg.enabled === true);
+        post({ id: msg.id });
+        return;
+      }
+      case "decryptDeferred": {
+        const found = needWallet().decryptDeferred?.(msg.limit ?? 0);
+        if (found === undefined) throw new Error("this wasm build cannot verify deferred notes");
+        post({ id: msg.id, found });
+        return;
+      }
+      case "deferredOutputCount": {
+        post({ id: msg.id, count: needWallet().deferredOutputCount?.() ?? 0 });
+        return;
+      }
       case "rewindToChecked": {
         if (!Number.isInteger(msg.height) || msg.height! < 0 || msg.height! > 0xffffffff) throw new Error("invalid rewind height");
         const w = needWallet();
@@ -424,6 +445,21 @@ async function handle(msg: Req): Promise<void> {
           w.recomputePools?.();
         }
         post({ id: msg.id, ok: true });
+        return;
+      }
+      case "refreshHistory": {
+        const w = needWallet();
+        if (typeof w.refreshHistory === "function") w.refreshHistory();
+        else w.recomputePools?.();
+        post({ id: msg.id, ok: true });
+        return;
+      }
+      case "historyTotalsStale": {
+        const w = needWallet();
+        post({
+          id: msg.id,
+          stale: typeof w.historyTotalsStale === "function" && w.historyTotalsStale() === true,
+        });
         return;
       }
       case "nextUnifiedAddress": {

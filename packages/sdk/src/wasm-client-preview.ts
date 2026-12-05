@@ -27,9 +27,17 @@ export type PeekFields = {
   transparentAvailable?: number;
   totalAvailable?: number;
   totalPending?: number;
+  /** Set while compact outputs are still queued. Peek must not recount those notes. */
+  verificationPending?: boolean;
+  deferredOutputs?: unknown[];
   notes?: Array<{ pool?: string; valueZat?: number; spent?: boolean }>;
   utxos?: Array<{ valueZat?: number; spent?: boolean }>;
 };
+
+function verificationQueued(snap: PeekFields): boolean {
+  return snap.verificationPending === true
+    || (Array.isArray(snap.deferredOutputs) && snap.deferredOutputs.length > 0);
+}
 
 export function jsonStringField(text: string, key: string): string | undefined {
   const m = new RegExp(`"${key}"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"`).exec(text);
@@ -98,25 +106,35 @@ export function jsonNamedArray(text: string, key: string): unknown[] | undefined
 
 export function walletFromPeek(snap: PeekFields, binary = false): WalletSnapshot | null {
   if (snap.magic !== "zstk1" || !snap.unifiedAddress) return null;
-  let sapling = binary ? snap.saplingAvailable ?? 0 : 0;
+  const queued = verificationQueued(snap);
+  let sapling = binary || queued ? snap.saplingAvailable ?? 0 : 0;
   let orchard = 0;
-  let ironwood = binary ? snap.ironwoodAvailable ?? 0 : 0;
-  for (const n of snap.notes ?? []) {
-    if (n.spent) continue;
-    const v = Number(n.valueZat) || 0;
-    if (n.pool === "sapling") sapling += v;
-    else if (n.pool === "ironwood") ironwood += v;
-    else orchard += v;
+  let ironwood = binary || queued ? snap.ironwoodAvailable ?? 0 : 0;
+  // A queued receipt is already in the engine totals. Adding its note row
+  // again paints the same zatoshis as both spendable and pending.
+  if (!queued) {
+    for (const n of snap.notes ?? []) {
+      if (n.spent) continue;
+      const v = Number(n.valueZat) || 0;
+      if (n.pool === "sapling") sapling += v;
+      else if (n.pool === "ironwood") ironwood += v;
+      else orchard += v;
+    }
   }
-  let transparent = binary ? snap.transparentAvailable ?? 0 : 0;
-  for (const u of snap.utxos ?? []) {
-    if (!u.spent) transparent += Number(u.valueZat) || 0;
+  let transparent = binary || queued ? snap.transparentAvailable ?? 0 : 0;
+  if (!queued) {
+    for (const u of snap.utxos ?? []) {
+      if (!u.spent) transparent += Number(u.valueZat) || 0;
+    }
   }
-  if (!(snap.notes && snap.notes.length) && snap.orchardAvailable) {
-    orchard = Number(snap.orchardAvailable) || 0;
+  if (queued || !(snap.notes && snap.notes.length)) {
+    orchard = Number(snap.orchardAvailable) || orchard;
   }
   const headerAvailable = Number(snap.totalAvailable) || 0;
-  const total = sapling + orchard + ironwood + transparent || headerAvailable;
+  const summed = sapling + orchard + ironwood + transparent;
+  const total = queued
+    ? (typeof snap.totalAvailable === "number" ? snap.totalAvailable : summed)
+    : summed || headerAvailable;
   const pending = Number(snap.totalPending) || 0;
   const ua = snap.unifiedAddress;
   return {
@@ -140,6 +158,7 @@ export function walletFromPeek(snap: PeekFields, binary = false): WalletSnapshot
       transparentAvailable: transparent,
       totalAvailable: total,
       totalPending: pending,
+      ...(queued ? { verificationPending: true } : {}),
       saplingZec: formatZatoshis(BigInt(sapling)),
       orchardZec: formatZatoshis(BigInt(orchard)),
       ironwoodZec: formatZatoshis(BigInt(ironwood)),
@@ -169,9 +188,13 @@ export function peekSnapshotHeader(bytes: Uint8Array): WalletSnapshot | null {
     viewOnly: jsonBoolField(text, "viewOnly"),
     hardware: jsonHardwareField(text),
     ufvk: jsonStringField(text, "ufvk"),
+    saplingAvailable: jsonNumField(text, "saplingAvailable"),
     orchardAvailable: jsonNumField(text, "orchardAvailable"),
+    ironwoodAvailable: jsonNumField(text, "ironwoodAvailable"),
+    transparentAvailable: jsonNumField(text, "transparentAvailable"),
     totalAvailable: jsonNumField(text, "totalAvailable"),
     totalPending: jsonNumField(text, "totalPending"),
+    verificationPending: jsonBoolField(text, "verificationPending"),
     notes,
     utxos,
   });

@@ -2973,6 +2973,7 @@ impl NativeWallet {
                 .saturating_add(orchard_p)
                 .saturating_add(ironwood_p)
                 .saturating_add(transparent_p),
+            verification_pending: false,
         })
     }
 

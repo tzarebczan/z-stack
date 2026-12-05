@@ -234,11 +234,16 @@ export type WasmWalletHandle = {
   memoEnhancementTxids?: (limit: number) => string;
   rewindTo?: (height: number) => number;
   rewindToChecked?: (height: number) => number;
+  setDeferLargeOutputs?: (enabled: boolean) => void;
+  decryptDeferred?: (limit: number) => number;
+  deferredOutputCount?: () => number;
   abandon?: (txid: string) => boolean;
   abandonExpired?: (txid: string) => boolean;
   applyMinedTx?: (hex: string, time: number) => string;
   attachSeed?: (mnemonic: string) => void;
   recomputePools?: () => void;
+  refreshHistory?: () => void;
+  historyTotalsStale?: () => boolean;
   resetScan?: () => void;
   rescanFrom?: (birthday: number) => void;
 };

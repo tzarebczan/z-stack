@@ -202,6 +202,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     await ctx.preferWorker();
     if (cancelled()) throw new Error("sync cancelled");
     const source = ctx.session!;
+    await source.setDeferLargeOutputs?.(true);
     let recoveryScanned = await source.scannedHeight();
     let recoveryStart = recoveryScanned;
     let recoveryTip = 0;
@@ -234,6 +235,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     if (ctx.opts.requireBirthdayTreeState && birthday > 1 && !await source.treesReady()) {
       await seedBirthdayTrees(undefined, recovery, signal, true);
     }
+    let overlappedTip = false;
     if (ctx.opts.verifyChainTip && start > birthday && start > tip) {
       // When new blocks arrived (start <= tip), applying block `start` already
       // verifies `block.prev_hash == hash_at(start - 1)` and rewinds on reorg.
@@ -265,7 +267,10 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
         if (await source.nextHeight() > overlap) throw error;
       }
       if (cancelled()) throw new Error("sync cancelled");
-      await source.recomputePools();
+      // Tree finalization waits until the deferred drain below. Temporary
+      // witness marks on queued misses would otherwise make an unused pool
+      // look occupied.
+      overlappedTip = true;
       start = await source.nextHeight();
     }
     recoveryScanned = start - 1;
@@ -304,20 +309,145 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       percent: 99,
       message: ctx.memoFetch === "on-demand" ? "updating pending transactions" : "decrypting mined transaction memos",
     });
-    if (start > tip) {
-      await seedBirthdayTrees(undefined, recovery, signal);
-      publishPostScan(await source.scannedHeight());
+    const drainDeferred = async () => {
+      if (!source.deferredOutputCount) return { found: 0, processed: false };
+      const remaining = await source.deferredOutputCount();
+      if (remaining === 0) {
+        await source.setDeferLargeOutputs?.(false);
+        return { found: 0, processed: false };
+      }
+      if (!source.decryptDeferred) throw new Error("sync cannot finish verifying received notes");
+      publish({
+        stage: "scanning",
+        heading: "Verifying received notes",
+        scanned: await source.scannedHeight(),
+        downloaded: tip,
+        tip,
+        notesFound,
+        spendsFound,
+        percent: 96,
+        message: "The balance stays pending until this check finishes",
+      });
+      return {
+        found: await drainDeferredQueue(source, cancelled, "sync cancelled"),
+        processed: true,
+      };
+    };
+    // Memo refresh and rebroadcast adopt another tab's checkpoint without
+    // failing the sync. A queue in that checkpoint has to be decrypted again
+    // before this tab saves or reports synced.
+    const recordDeferred = async () => {
+      const queuedBefore = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
+      const drained = await drainDeferred();
+      notesFound += drained.found;
+      // Cancellation during the last clear returns from the drain. Do not
+      // refresh history or report the queue after that.
+      if (cancelled()) throw new Error("sync cancelled");
+      // A cancelled chunk can record a note and then throw away this count.
+      // The next pass may only reject the remaining outputs, so `found` is 0
+      // while the receipt totals are still the ones from before that note.
+      const stale = (await source.historyTotalsStale?.()) === true;
+      if (drained.found > 0 || stale) {
+        await refreshHistoryTotals(source);
+        if (cancelled()) throw new Error("sync cancelled");
+      }
+      // A checkpoint adopted during the drain is not in `queuedBefore`.
+      // If that drain consumes the queue, `queuedAfter` is empty too.
+      // `processed` is the drain's own count, so a queue of misses still
+      // repeats memo lookup for a note the checkpoint already held.
+      const queuedAfter = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
+      if (cancelled()) throw new Error("sync cancelled");
+      return queuedBefore > 0 || queuedAfter > 0 || drained.processed;
+    };
+    // A checkpoint adopted after the memo phase has to be read with the mode
+    // this sync was configured for. Shared coverage and Enhance PIR must not
+    // drop through to a raw transaction-id lookup.
+    const discoverConfiguredMemos = async () => {
+      const mode = ctx.memoFetch;
+      if (mode === "on-demand") return;
       await refreshPrivateEnhance(signal);
-      await refreshPublicData(signal);
-      await refreshPostScanState(recovery, signal);
       if (cancelled()) throw new Error("sync cancelled");
-      // Failed/unavailable full transactions also need a retry when no new
-      // compact block has arrived. Completed blank memos are excluded by Rust.
-      if (ctx.memoFetch === "auto") await enhanceMemos(true);
+      if (mode === "shared" || mode === "shared-sequential") {
+        await refreshPublicData(signal);
+        return;
+      }
+      if (mode === "pir-only" || mode === "pir-plus-shared-tip") {
+        if (!ctx.transport.enhance) {
+          ctx.selectiveMemoStatus = "unsupported";
+          throw new WalletError(
+            "transport",
+            "Enhance PIR is required for pir-only memo retrieval; refusing raw txid fallback.",
+          );
+        }
+        return;
+      }
+      if (mode === "auto" && !ctx.transport.enhance) await enhanceMemos(true);
+    };
+    // The drain's own count can miss a checkpoint adopted while it ran.
+    // Verify once more, then refuse to report synced with notes still queued.
+    const finishDeferred = async () => {
+      let needsLookup = await recordDeferred();
       if (cancelled()) throw new Error("sync cancelled");
-      await rebroadcastPending(source, signal);
+      // A lookup can adopt another checkpoint and return before reading it.
+      // Drain that queue and look again. Two passes cover that adoption and
+      // one more during the following drain. A peer that keeps adopting does
+      // not hold the sync open.
+      for (let pass = 0; needsLookup && pass < 2; pass += 1) {
+        await discoverConfiguredMemos();
+        if (cancelled()) throw new Error("sync cancelled");
+        needsLookup = await recordDeferred();
+        if (cancelled()) throw new Error("sync cancelled");
+      }
+      if (needsLookup) {
+        await discoverConfiguredMemos();
+        if (cancelled()) throw new Error("sync cancelled");
+      }
+      const stillQueued = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
+      if (stillQueued > 0) {
+        const drained = await recordDeferred();
+        if (cancelled()) throw new Error("sync cancelled");
+        const again = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
+        if (again > 0) throw new Error("sync cannot finish verifying received notes");
+        // The bound stopped before this drain. The receipts it verified still
+        // need the configured lookup. A queue adopted by that lookup stays
+        // unverified instead of being saved without memos.
+        if (drained) {
+          await discoverConfiguredMemos();
+          if (cancelled()) throw new Error("sync cancelled");
+          const trailing = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
+          if (trailing > 0) throw new Error("sync cannot finish verifying received notes");
+        }
+      }
+      if (cancelled()) throw new Error("sync cancelled");
+    };
+    // Another tab can adopt a checkpoint into this session after the drain
+    // above. The final save then succeeds with that queue still present.
+    // Decrypt it before reporting synced, or fail closed when it remains.
+    const commitSynced = async () => {
+      await finishDeferred();
       await ctx.persist();
-      const after = await ctx.snap();
+      if (cancelled()) throw new Error("sync cancelled");
+      let after = await ctx.snap();
+      if (after.balance.verificationPending === true) {
+        await finishDeferred();
+        if (cancelled()) throw new Error("sync cancelled");
+        const stillQueued = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
+        if (stillQueued > 0) throw new Error("sync cannot finish verifying received notes");
+        await ctx.persist();
+        if (cancelled()) throw new Error("sync cancelled");
+        after = await ctx.snap();
+        if (after.balance.verificationPending === true) {
+          throw new Error("sync cannot finish verifying received notes");
+        }
+      }
+      return after;
+    };
+    // Publish once the pre-shield snapshot is verified, so a listener can cancel
+    // before shielding or key preparation. A shield can still adopt a queue;
+    // decrypt that before this function returns.
+    const completeSync = async () => {
+      let after = await commitSynced();
+      if (cancelled()) throw new Error("sync cancelled");
       const scanned = after.scannedHeight ?? await source.scannedHeight();
       if (cancelled()) throw new Error("sync cancelled");
       publish({
@@ -336,7 +466,38 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       warmProvingKeyAfterSync(after);
       const shielded = await autoShieldSnapshot(after, signal, current);
       if (cancelled()) throw new Error("sync cancelled");
-      return shielded;
+      if (shielded.balance.verificationPending === true) {
+        after = await commitSynced();
+        if (cancelled()) throw new Error("sync cancelled");
+      } else {
+        after = shielded;
+      }
+      return after;
+    };
+    if (overlappedTip) {
+      await recordDeferred();
+      if (cancelled()) throw new Error("sync cancelled");
+      await source.recomputePools();
+      start = await source.nextHeight();
+    }
+    if (start > tip) {
+      await seedBirthdayTrees(undefined, recovery, signal);
+      // Receipts discovered from a saved queue have to exist before memo
+      // discovery, or an automatic txid lookup marks enhancement complete
+      // without them. Pool totals come from the notes. A cold resume has no
+      // live trees yet, and this path does not enter the catch-up hasher.
+      await recordDeferred();
+      publishPostScan(await source.scannedHeight());
+      await refreshPrivateEnhance(signal);
+      await refreshPublicData(signal);
+      await refreshPostScanState(recovery, signal);
+      if (cancelled()) throw new Error("sync cancelled");
+      // Failed/unavailable full transactions also need a retry when no new
+      // compact block has arrived. Completed blank memos are excluded by Rust.
+      if (ctx.memoFetch === "auto") await enhanceMemos(true);
+      if (cancelled()) throw new Error("sync cancelled");
+      await rebroadcastPending(source, signal);
+      return await completeSync();
     }
     const gap = tip - start + 1;
     if (gap > runtime.MAX_GAP && !ctx.opts.allowDeepSync) {
@@ -650,6 +811,8 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     }
     await drainCheckpoints();
     if (cancelled()) throw new Error("sync cancelled");
+    const deferredDrain = await drainDeferred();
+    notesFound += deferredDrain.found;
     if (!followOn) {
       publish({
         stage: "scanning",
@@ -663,6 +826,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
         message: "writing IndexedDB",
       });
     }
+    if (cancelled()) throw new Error("sync cancelled");
     await ctx.persist();
     if (cancelled()) throw new Error("sync cancelled");
     const scannedTrees = await source.scannedHeight();
@@ -677,6 +841,10 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       await source.recomputePools();
       if (cancelled()) throw new Error("sync cancelled");
     }
+    // A cold follow-on sync skips the catch-up hasher. Receipts recorded while
+    // applying blocks, including a nullifier that emptied the saved queue, still
+    // have to land in the history totals. The drain's own count is not enough:
+    // that queue is already empty.
     if (!followOn && !treesLive) {
       await paint({
         stage: "scanning",
@@ -733,6 +901,14 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
           throw new Error(shown);
         }
       }
+    } else if (
+      !treesLive &&
+      (notesFound > 0 || spendsFound > 0 || (await source.historyTotalsStale?.()) === true)
+    ) {
+      // History totals only. `recomputePools` finalizes trees and hashes them
+      // whenever they are not already live.
+      await refreshHistoryTotals(source);
+      if (cancelled()) throw new Error("sync cancelled");
     }
     if (cancelled()) throw new Error("sync cancelled");
     const scannedFinal = await source.scannedHeight();
@@ -744,27 +920,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     if (ctx.memoFetch === "auto" && !ctx.transport.enhance) await enhanceMemos(true);
     if (cancelled()) throw new Error("sync cancelled");
     await rebroadcastPending(source, signal);
-    await ctx.persist();
-    const after = await ctx.snap();
-    const scanned = after.scannedHeight ?? await source.scannedHeight();
-    if (cancelled()) throw new Error("sync cancelled");
-    publish({
-      stage: "synced",
-      scanned,
-      downloaded: tip,
-      tip,
-      notesFound,
-      spendsFound,
-      percent: 100,
-      remainingSeconds: 0,
-      remainingHuman: "done",
-      message: "synced",
-    });
-    if (cancelled()) throw new Error("sync cancelled");
-    warmProvingKeyAfterSync(after);
-    const shielded = await autoShieldSnapshot(after, signal, current);
-    if (cancelled()) throw new Error("sync cancelled");
-    return shielded;
+    return await completeSync();
   }
 
   function warmProvingKeyAfterSync(after: WalletSnapshot): void {
@@ -1059,6 +1215,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
   }
 
   let lastSharedTipBucketEnd = 0;
+  let sharedTipEpoch = ctx.stateEpoch;
   let privateTxLock: Promise<unknown> | null = null;
 
   async function refreshPrivateEnhance(signal: AbortSignal, manual = false): Promise<void> {
@@ -1106,6 +1263,12 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
         const width = Math.min(10, Math.max(2, ctx.maxSharedMemoBlocksPerRequest));
         if (scanned >= width) {
           const end = Math.floor(scanned / width) * width;
+          // A checkpoint adopted after the previous read can hold receipts in
+          // the same bucket. The end height alone is not enough to skip it.
+          if (ctx.stateEpoch !== sharedTipEpoch) {
+            lastSharedTipBucketEnd = 0;
+            sharedTipEpoch = ctx.stateEpoch;
+          }
           if (end >= width && end > lastSharedTipBucketEnd) {
             const start = end - width + 1;
             const json = await abortable(wait, () => ctx.transport.sharedMemos!(start, end, wait));
@@ -1115,7 +1278,13 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
             }
             await source.applyPrivateTxBucket(json);
             await ctx.persist();
-            lastSharedTipBucketEnd = end;
+            // A checkpoint adopted around this read can still hold receipts the
+            // bucket did not see. Leave it uncached until that queue is empty.
+            const queuedAfterBucket = source.deferredOutputCount
+              ? await source.deferredOutputCount()
+              : 0;
+            if (ctx.stateEpoch !== sharedTipEpoch || queuedAfterBucket > 0) lastSharedTipBucketEnd = 0;
+            else lastSharedTipBucketEnd = end;
           }
         }
       }
@@ -1466,6 +1635,47 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     return run;
   }
 
+  async function refreshHistoryTotals(source: NonNullable<typeof ctx.session>): Promise<void> {
+    if (source.refreshHistory) await source.refreshHistory();
+    else await source.recomputePools();
+  }
+
+  async function drainDeferredQueue(
+    source: NonNullable<typeof ctx.session>,
+    isCancelled: () => boolean,
+    cancelMessage: string,
+  ): Promise<number> {
+    if (!source.deferredOutputCount) return 0;
+    let remaining = await source.deferredOutputCount();
+    if (remaining === 0) {
+      await source.setDeferLargeOutputs?.(false);
+      return 0;
+    }
+    if (!source.decryptDeferred) throw new Error("sync cannot finish verifying received notes");
+    let found = 0;
+    // Callers save when the drain finishes. A crash before that checkpoint
+    // retries the same queue. The full snapshot is not written every 32 outputs.
+    let sincePersist = 0;
+    while (remaining > 0) {
+      if (isCancelled()) throw new Error(cancelMessage);
+      found += await source.decryptDeferred(Math.min(32, remaining));
+      // Cancellation during the worker call must not start a new save.
+      if (isCancelled()) throw new Error(cancelMessage);
+      const next = await source.deferredOutputCount();
+      if (next >= remaining) throw new Error("sync cannot finish verifying received notes");
+      sincePersist += remaining - next;
+      remaining = next;
+      if (sincePersist >= 256) {
+        if (isCancelled()) throw new Error(cancelMessage);
+        await ctx.persist();
+        sincePersist = 0;
+      }
+    }
+    if (isCancelled()) throw new Error(cancelMessage);
+    await source.setDeferLargeOutputs?.(false);
+    return found;
+  }
+
   function fetchMemos(): Promise<WalletSnapshot> {
     if (ctx.rescanning) return Promise.reject(new WalletError("busy", "rescan is in progress"));
     ctx.currentSession();
@@ -1486,19 +1696,82 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       await ctx.refreshIfStale(source, operation);
       ctx.assertSource(operation, source);
       if (epoch !== runtime.runtimeState.wasmSyncEpoch) throw new Error("memo fetch cancelled");
-      await refreshPrivateEnhance(operation.signal, true);
-      if (ctx.memoFetch === "shared" || ctx.memoFetch === "shared-sequential") {
-        await refreshPublicData(operation.signal, true);
-      } else if (ctx.memoFetch === "pir-only" || ctx.memoFetch === "pir-plus-shared-tip") {
-        if (!ctx.transport.enhance) {
-          ctx.selectiveMemoStatus = "unsupported";
-          throw new WalletError("transport", "Enhance PIR is required for pir-only memo retrieval; refusing raw txid fallback.");
+      // An interrupted sync can leave receipts queued. Shared memo coverage
+      // must not move past them, and this call has to decrypt them first so
+      // their memos are still found.
+      const refreshDeferredHistory = async (found: number) => {
+        if (found > 0 || (await source.historyTotalsStale?.()) === true) {
+          await refreshHistoryTotals(source);
         }
-      } else if (!ctx.transport.enhance) {
-        await enhanceMemos();
+      };
+      const persistMemo = async () => {
+        if (epoch !== runtime.runtimeState.wasmSyncEpoch || operation.signal.aborted) {
+          throw new Error("memo fetch cancelled");
+        }
+        await ctx.persist();
+      };
+      const queued = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
+      if (queued === 0 && (await source.historyTotalsStale?.()) === true) {
+        await refreshHistoryTotals(source);
+        await persistMemo();
+        ctx.assertSource(operation, source);
       }
-      ctx.assertSource(operation, source);
-      if (epoch !== runtime.runtimeState.wasmSyncEpoch) throw new Error("memo fetch cancelled");
+      if (queued > 0) {
+        const deferredFound = await drainDeferredQueue(source, () => {
+          return epoch !== runtime.runtimeState.wasmSyncEpoch || operation.signal.aborted;
+        }, "memo fetch cancelled");
+        await refreshDeferredHistory(deferredFound);
+        await persistMemo();
+        ctx.assertSource(operation, source);
+        if (epoch !== runtime.runtimeState.wasmSyncEpoch) throw new Error("memo fetch cancelled");
+      }
+      const discoverMemos = async () => {
+        await refreshPrivateEnhance(operation.signal, true);
+        if (ctx.memoFetch === "shared" || ctx.memoFetch === "shared-sequential") {
+          await refreshPublicData(operation.signal, true);
+        } else if (ctx.memoFetch === "pir-only" || ctx.memoFetch === "pir-plus-shared-tip") {
+          if (!ctx.transport.enhance) {
+            ctx.selectiveMemoStatus = "unsupported";
+            throw new WalletError("transport", "Enhance PIR is required for pir-only memo retrieval; refusing raw txid fallback.");
+          }
+        } else if (!ctx.transport.enhance) {
+          await enhanceMemos();
+        }
+        ctx.assertSource(operation, source);
+        if (epoch !== runtime.runtimeState.wasmSyncEpoch) throw new Error("memo fetch cancelled");
+      };
+      await discoverMemos();
+      // Enhance and shared-memo refresh can adopt a newer checkpoint after the
+      // drain above. Verify it, then look up memos for the receipts that drain
+      // just created. A second adoption is drained too, so this call does not
+      // return while verification is still pending.
+      const stillQueued = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
+      if (stillQueued > 0) {
+        const adoptedFound = await drainDeferredQueue(source, () => {
+          return epoch !== runtime.runtimeState.wasmSyncEpoch || operation.signal.aborted;
+        }, "memo fetch cancelled");
+        await refreshDeferredHistory(adoptedFound);
+        await persistMemo();
+        ctx.assertSource(operation, source);
+        if (epoch !== runtime.runtimeState.wasmSyncEpoch) throw new Error("memo fetch cancelled");
+        // The remaining outputs can all be misses while the checkpoint
+        // already holds an owned receipt. Look the memos up whenever this
+        // drain clears a queue, not only when it decrypted a new note.
+        await discoverMemos();
+        const again = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
+        if (again > 0) {
+          const more = await drainDeferredQueue(source, () => {
+            return epoch !== runtime.runtimeState.wasmSyncEpoch || operation.signal.aborted;
+          }, "memo fetch cancelled");
+          await refreshDeferredHistory(more);
+          await persistMemo();
+          ctx.assertSource(operation, source);
+          if (epoch !== runtime.runtimeState.wasmSyncEpoch) throw new Error("memo fetch cancelled");
+          await discoverMemos();
+          const trailing = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
+          if (trailing > 0) throw new Error("memo fetch cannot finish verifying received notes");
+        }
+      }
       if (walletStorageAvailable() && await readWalletGeneration(operation.signal) !== ctx.storageGeneration) {
         throw new WalletError("wallet_changed", "the saved wallet was replaced or forgotten in another tab; reload it");
       }
