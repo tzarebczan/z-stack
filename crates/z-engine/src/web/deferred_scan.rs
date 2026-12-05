@@ -226,25 +226,202 @@ enum TrialHit {
     Ironwood(WalletOrchardOutput<u32>),
 }
 
+fn same_replay_group(prev: &DeferredOutput, next: &DeferredOutput) -> bool {
+    next.pool == prev.pool
+        && next.txid == prev.txid
+        && next.height == prev.height
+        && next.block_time == prev.block_time
+        && next.position == prev.position.saturating_add(1)
+        && next.index == prev.index.saturating_add(1)
+}
+
 fn trial_outcomes(
     network: crate::Network,
     keys: &super::ScanKeys,
     items: &[DeferredOutput],
 ) -> Vec<Result<TrialHit>> {
-    let parallel = items.len() > 1
+    let mut groups = Vec::new();
+    let mut index = 0;
+    while index < items.len() {
+        let start = index;
+        index += 1;
+        while index < items.len() && same_replay_group(&items[index - 1], &items[index]) {
+            index += 1;
+        }
+        groups.push(start..index);
+    }
+    let parallel = groups.len() > 1
         && rayon::current_num_threads() > 1
         && rayon::current_thread_index().is_none();
-    if parallel {
-        items
-            .par_iter()
-            .map(|item| trial_one(network, keys, item))
-            .collect()
+    let scan = |range: &std::ops::Range<usize>| trial_group(network, keys, &items[range.clone()]);
+    let scanned: Vec<Vec<Result<TrialHit>>> = if parallel {
+        groups.par_iter().map(scan).collect()
     } else {
-        items
-            .iter()
-            .map(|item| trial_one(network, keys, item))
-            .collect()
+        groups.iter().map(scan).collect()
+    };
+    scanned.into_iter().flatten().collect()
+}
+
+/// One scan for a contiguous run from the same transaction and pool.
+/// A failure falls back to one output at a time so a bad ciphertext still
+/// leaves the earlier outputs of that run committed.
+fn trial_group(
+    network: crate::Network,
+    keys: &super::ScanKeys,
+    items: &[DeferredOutput],
+) -> Vec<Result<TrialHit>> {
+    if items.len() > 1 {
+        if let Ok(hits) = trial_group_scan(network, keys, items) {
+            return hits.into_iter().map(Ok).collect();
+        }
     }
+    items
+        .iter()
+        .map(|item| trial_one(network, keys, item))
+        .collect()
+}
+
+fn trial_group_scan(
+    network: crate::Network,
+    keys: &super::ScanKeys,
+    items: &[DeferredOutput],
+) -> Result<Vec<TrialHit>> {
+    let first = items
+        .first()
+        .ok_or_else(|| EngineError::Message("deferred output".into()))?;
+    let last = items
+        .last()
+        .ok_or_else(|| EngineError::Message("deferred output".into()))?;
+    let position =
+        u32::try_from(last.position).map_err(|_| EngineError::Message("note position".into()))?;
+    let final_size = position
+        .checked_add(1)
+        .ok_or_else(|| EngineError::Message("note position".into()))?;
+    let txid = super::super::from_hex(&first.txid)
+        .map_err(|_| EngineError::Message("compact output".into()))?;
+    let mut outputs = Vec::new();
+    let mut actions = Vec::new();
+    let mut ironwood = Vec::new();
+    for item in items {
+        let commitment = super::super::from_hex(&item.commitment)
+            .map_err(|_| EngineError::Message("compact output".into()))?;
+        let ephemeral_key = super::super::from_hex(&item.ephemeral_key)
+            .map_err(|_| EngineError::Message("compact output".into()))?;
+        let ciphertext = super::super::from_hex(&item.ciphertext)
+            .map_err(|_| EngineError::Message("compact output".into()))?;
+        let nullifier = super::super::from_hex(&item.nullifier)
+            .map_err(|_| EngineError::Message("compact output".into()))?;
+        match item.pool.as_str() {
+            "sapling" => outputs.push(CompactSaplingOutput {
+                cmu: commitment,
+                ephemeral_key,
+                ciphertext,
+            }),
+            "orchard" => actions.push(CompactOrchardAction {
+                nullifier,
+                cmx: commitment,
+                ephemeral_key,
+                ciphertext,
+            }),
+            "ironwood" => ironwood.push(CompactOrchardAction {
+                nullifier,
+                cmx: commitment,
+                ephemeral_key,
+                ciphertext,
+            }),
+            _ => return Err(EngineError::Message("compact output".into())),
+        }
+    }
+    let (sapling_size, orchard_size, ironwood_size) = match first.pool.as_str() {
+        "sapling" => (final_size, 0, 0),
+        "orchard" => (0, final_size, 0),
+        "ironwood" => (0, 0, final_size),
+        _ => return Err(EngineError::Message("compact output".into())),
+    };
+    let synthetic = CompactBlock {
+        height: u64::from(first.height),
+        hash: vec![0; 32],
+        prev_hash: vec![0; 32],
+        time: first.block_time,
+        header: Vec::new(),
+        vtx: vec![CompactTx {
+            index: 0,
+            txid,
+            outputs,
+            actions,
+            ironwood_actions: ironwood,
+            ..CompactTx::default()
+        }],
+        chain_metadata: Some(ChainMetadata {
+            sapling_commitment_tree_size: sapling_size,
+            orchard_commitment_tree_size: orchard_size,
+            ironwood_commitment_tree_size: ironwood_size,
+        }),
+        ..CompactBlock::default()
+    };
+    let scanned = scan_block(&network, synthetic, keys, &Nullifiers::empty(), None)
+        .map_err(|_| EngineError::Message("deferred output".into()))?;
+    let transactions = scanned.transactions();
+    if transactions.len() > 1 {
+        return Err(EngineError::Message("deferred note position".into()));
+    }
+    let Some(wtx) = transactions.first() else {
+        let mut misses = Vec::new();
+        misses.resize_with(items.len(), || TrialHit::Miss);
+        return Ok(misses);
+    };
+    if to_hex(wtx.txid().as_ref()) != first.txid {
+        return Err(EngineError::Message("deferred note position".into()));
+    }
+    let mut hits = Vec::new();
+    hits.resize_with(items.len(), || TrialHit::Miss);
+    let mut claimed = vec![false; items.len()];
+    let claim =
+        |hits: &mut [TrialHit], claimed: &mut [bool], pos: u64, hit: TrialHit| -> Result<()> {
+            let Some(index) = items.iter().position(|item| item.position == pos) else {
+                return Err(EngineError::Message("deferred note position".into()));
+            };
+            if claimed[index] {
+                return Err(EngineError::Message("deferred note position".into()));
+            }
+            claimed[index] = true;
+            hits[index] = hit;
+            Ok(())
+        };
+    match first.pool.as_str() {
+        "sapling" => {
+            for output in wtx.sapling_outputs() {
+                claim(
+                    &mut hits,
+                    &mut claimed,
+                    u64::from(output.note_commitment_tree_position()),
+                    TrialHit::Sapling(output.clone()),
+                )?;
+            }
+        }
+        "orchard" => {
+            for output in wtx.orchard_outputs() {
+                claim(
+                    &mut hits,
+                    &mut claimed,
+                    u64::from(output.note_commitment_tree_position()),
+                    TrialHit::Orchard(output.clone()),
+                )?;
+            }
+        }
+        "ironwood" => {
+            for output in wtx.ironwood_outputs() {
+                claim(
+                    &mut hits,
+                    &mut claimed,
+                    u64::from(output.note_commitment_tree_position()),
+                    TrialHit::Ironwood(output.clone()),
+                )?;
+            }
+        }
+        _ => return Err(EngineError::Message("compact output".into())),
+    }
+    Ok(hits)
 }
 
 fn trial_one(
@@ -416,7 +593,7 @@ impl WebWallet {
         if self.deferred.len() + count != before
             || self
                 .deferred
-                .first()
+                .front()
                 .is_some_and(|item| item.height < height)
         {
             return Err(EngineError::Message("deferred output".into()));
@@ -452,14 +629,14 @@ impl WebWallet {
                 Ok(n) => found = found.saturating_add(n),
                 Err(err) => {
                     self.deferred.drain(..applied);
-                    self.drop_unowned_enhance_candidates();
+                    self.drop_finished_enhance_candidates(&items[..applied]);
                     return Err(err);
                 }
             }
             applied += 1;
         }
         self.deferred.drain(..applied);
-        self.drop_unowned_enhance_candidates();
+        self.drop_finished_enhance_candidates(&items[..applied]);
         Ok(found)
     }
 
@@ -537,6 +714,16 @@ impl WebWallet {
             {
                 return Err(EngineError::Message("compact block tree size".into()));
             }
+        }
+        // Birthday seeding sets the cursors before `prior` exists. Queue
+        // positions come from the reported sizes, and the commitments are
+        // appended at these cursors, so a disagreement records the wrong witness.
+        let (sap_cursor, orch_cursor, iron_cursor) = self.append_cursors();
+        if sap_cursor != u64::from(sap_start)
+            || orch_cursor != u64::from(orch_start)
+            || iron_cursor != u64::from(iron_start)
+        {
+            return Err(EngineError::Message("compact block tree size".into()));
         }
         let height = u32::try_from(block.height)
             .map_err(|_| EngineError::Message("block height overflow".into()))?;

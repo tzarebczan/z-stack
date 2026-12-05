@@ -1,7 +1,11 @@
 //! Action-bound Ironwood suffix validation. Transport and query entropy stay outside storage.
 use std::collections::HashSet;
 
-use super::{from_hex, store::WebWallet, to_hex};
+use super::{
+    from_hex,
+    store::{DeferredOutput, WebWallet},
+    to_hex,
+};
 use crate::error::{EngineError, Result};
 use incrementalmerkletree::Position;
 use serde::{Deserialize, Serialize};
@@ -146,6 +150,33 @@ impl WebWallet {
         let queued: HashSet<String> = self.deferred.iter().map(|item| item.txid.clone()).collect();
         self.private_enhance
             .retain(|action| owned.contains(&action.txid) || queued.contains(&action.txid));
+    }
+
+    /// Drop memo work for transactions this decrypt finished. Items from one
+    /// transaction stay contiguous, so only the queue head can still be queued.
+    pub(crate) fn drop_finished_enhance_candidates(&mut self, drained: &[DeferredOutput]) {
+        if self.private_enhance.is_empty() || drained.is_empty() {
+            return;
+        }
+        let still_queued = self.deferred.front().map(|item| item.txid.as_str());
+        let mut finished = HashSet::new();
+        for item in drained {
+            if Some(item.txid.as_str()) != still_queued {
+                finished.insert(item.txid.as_str());
+            }
+        }
+        if finished.is_empty() {
+            return;
+        }
+        let owned_finished: HashSet<&str> = finished
+            .iter()
+            .copied()
+            .filter(|txid| self.txs().contains_key(*txid))
+            .collect();
+        self.private_enhance.retain(|action| {
+            !finished.contains(action.txid.as_str())
+                || owned_finished.contains(action.txid.as_str())
+        });
     }
     pub fn private_enhance_work(&self) -> Result<Vec<PrivateEnhanceRequest>> {
         self.ensure_scan_healthy()?;
@@ -619,7 +650,7 @@ mod tests {
         use crate::web::store::DeferredOutput;
         let txid = "ab".repeat(32);
         let mut w = wallet();
-        w.deferred.push(DeferredOutput {
+        w.deferred.push_back(DeferredOutput {
             pool: "ironwood".into(),
             height: HEIGHT,
             txid: txid.clone(),
@@ -665,6 +696,43 @@ mod tests {
         w.drop_unowned_enhance_candidates();
         assert_eq!(w.private_enhance.len(), 1);
     }
+
+    #[test]
+    fn finished_decrypt_drops_only_that_transaction() {
+        let done = "11".repeat(32);
+        let waiting = "22".repeat(32);
+        let mut w = wallet();
+        for txid in [&done, &waiting] {
+            w.deferred.push_back(DeferredOutput {
+                pool: "orchard".into(),
+                height: HEIGHT,
+                txid: txid.clone(),
+                index: 0,
+                position: 1,
+                commitment: String::new(),
+                ephemeral_key: String::new(),
+                ciphertext: String::new(),
+                nullifier: String::new(),
+                block_time: 0,
+            });
+            w.retain_enhance_candidates(vec![candidate(txid, HEIGHT)]);
+        }
+        assert_eq!(w.private_enhance.len(), 2);
+        let drained = vec![w.deferred.pop_front().unwrap()];
+        assert_eq!(drained[0].txid, done);
+        w.drop_finished_enhance_candidates(&drained);
+        assert_eq!(w.private_enhance.len(), 1);
+        assert_eq!(w.private_enhance[0].txid, waiting);
+        w.track_tx(&done).mined_height = Some(HEIGHT);
+        w.retain_enhance_candidates(vec![candidate(&done, HEIGHT)]);
+        w.drop_finished_enhance_candidates(&drained);
+        assert!(w.private_enhance.iter().any(|action| action.txid == done));
+        assert!(w
+            .private_enhance
+            .iter()
+            .any(|action| action.txid == waiting));
+    }
+
     fn fixture(w: &WebWallet) -> (CompactBlock, EnhanceRecord) {
         let ufvk = w.decode_ufvk().unwrap();
         let fvk = ufvk.orchard().unwrap();

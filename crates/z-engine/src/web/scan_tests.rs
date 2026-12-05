@@ -1236,3 +1236,64 @@ fn deferred_block_keeps_an_ordinary_receipt_time() {
         Some(1_700_000_321)
     );
 }
+
+#[test]
+fn deferred_block_requires_the_note_cursors() {
+    use zcash_client_backend::proto::compact_formats::{ChainMetadata, CompactBlock, CompactTx};
+    let owner = wallet(REGTEST_FAUCET_MNEMONIC);
+    let mut actions = Vec::new();
+    for i in 0..=super::deferred_scan::DEFERRED_OUTPUT_LIMIT {
+        actions.push(action(&owner, 2_000, rho_bytes(90 + i as u8), false).0);
+    }
+    let count = u32::try_from(actions.len()).unwrap();
+    let mut hash = [0u8; 32];
+    hash[..4].copy_from_slice(&BIRTHDAY.to_le_bytes());
+    let mismatched_block = CompactBlock {
+        height: u64::from(BIRTHDAY),
+        hash: hash.to_vec(),
+        prev_hash: vec![0; 32],
+        time: BIRTHDAY,
+        chain_metadata: Some(ChainMetadata {
+            sapling_commitment_tree_size: 0,
+            orchard_commitment_tree_size: count,
+            ironwood_commitment_tree_size: 0,
+        }),
+        vtx: vec![CompactTx {
+            index: 1,
+            txid: vec![0x99; 32],
+            actions: actions.clone(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut mismatched = wallet(REGTEST_FAUCET_MNEMONIC);
+    assert!(mismatched.prior.is_none());
+    mismatched.set_append_cursors(0, 4, 0);
+    mismatched.set_defer_large_outputs(true);
+    let err = mismatched
+        .apply_compact_block(&mismatched_block.encode_to_vec())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("compact block tree size"), "{err}");
+    assert_eq!(mismatched.scanned_height(), BIRTHDAY - 1);
+    assert!(mismatched.deferred.is_empty());
+    assert_eq!(mismatched.append_cursors().1, 4);
+    assert!(mismatched.orchard_leaves.is_empty());
+
+    let mut matched_block = mismatched_block;
+    matched_block.chain_metadata = Some(ChainMetadata {
+        sapling_commitment_tree_size: 0,
+        orchard_commitment_tree_size: 4 + count,
+        ironwood_commitment_tree_size: 0,
+    });
+    let mut matched = wallet(REGTEST_FAUCET_MNEMONIC);
+    assert!(matched.prior.is_none());
+    matched.set_append_cursors(0, 4, 0);
+    matched.set_defer_large_outputs(true);
+    matched
+        .apply_compact_block(&matched_block.encode_to_vec())
+        .unwrap();
+    assert_eq!(matched.deferred.len(), actions.len());
+    assert_eq!(matched.deferred.front().unwrap().position, 4);
+    assert_eq!(matched.append_cursors().1, u64::from(4 + count));
+}

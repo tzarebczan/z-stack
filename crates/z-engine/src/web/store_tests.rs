@@ -3534,6 +3534,27 @@ fn snapshot_v3_legacy_leaves_migrate_to_v4_b1_and_reject_future_versions() {
     assert_eq!(reloaded.sapling_leaves.len(), 2);
     assert_eq!(reloaded.sapling_leaves[0].hash.as_bytes(), Some([0x11; 32]));
     assert!(reloaded.sapling_leaves[1].hash.is_empty());
+    // Version 5 with no queue would resume as if those outputs were verified.
+    let mut empty_v5 = snap.clone();
+    empty_v5["version"] = serde_json::json!(5);
+    empty_v5.as_object_mut().unwrap().remove("deferredOutputs");
+    let err = WebWallet::from_snapshot(&serde_json::to_vec(&empty_v5).unwrap())
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        err.contains("snapshot version 5 requires deferred outputs"),
+        "got: {err}"
+    );
+    empty_v5["deferredOutputs"] = serde_json::json!([]);
+    let err = WebWallet::from_snapshot(&serde_json::to_vec(&empty_v5).unwrap())
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        err.contains("snapshot version 5 requires deferred outputs"),
+        "got: {err}"
+    );
     // Future snapshot version fails closed with explicit unsupported version message.
     snap["version"] = serde_json::json!(6);
     let err = WebWallet::from_snapshot(&serde_json::to_vec(&snap).unwrap())

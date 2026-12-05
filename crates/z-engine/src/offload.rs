@@ -233,6 +233,8 @@ pub(crate) struct PoolAcc<H> {
     start: u64,
     buf: Vec<(H, Retention<BlockHeight>, u32)>,
     marked: bool,
+    /// Marked leaves currently in `buf`. Avoids scanning the open shard on every miss.
+    marks: u32,
     kept: Vec<KeptLeaf>,
     kept_runs: Vec<KeptRun<H>>,
     dropped: u64,
@@ -255,6 +257,7 @@ impl<H: NoteLeaf> PoolAcc<H> {
             start: 0,
             buf: Vec::new(),
             marked: false,
+            marks: 0,
             kept: Vec::new(),
             kept_runs: Vec::new(),
             dropped: 0,
@@ -348,8 +351,12 @@ impl<H: NoteLeaf> PoolAcc<H> {
                 self.cur = Some(shard);
                 self.start = p;
                 self.marked = false;
+                self.marks = 0;
             }
-            self.marked |= is_marked(ret);
+            if is_marked(ret) {
+                self.marks = self.marks.saturating_add(1);
+                self.marked = true;
+            }
             self.buf.push((hash.clone(), ret.clone(), height));
         }
     }
@@ -414,6 +421,7 @@ impl<H: NoteLeaf> PoolAcc<H> {
             self.dropped = self.dropped.saturating_add(1);
             self.buf.clear();
             self.marked = false;
+            self.marks = 0;
             return;
         }
         let historic = interior && !keeps_recent_boundary;
@@ -435,6 +443,7 @@ impl<H: NoteLeaf> PoolAcc<H> {
             self.buf.clear();
         }
         self.marked = false;
+        self.marks = 0;
     }
 
     /// Drop a witness mark that has not been copied into the retained leaf vec yet.
@@ -444,15 +453,11 @@ impl<H: NoteLeaf> PoolAcc<H> {
             if let Some((_, retention, _)) = self.buf.get_mut(offset as usize) {
                 if is_marked(retention) {
                     *retention = unmark_retention(retention);
+                    self.marks = self.marks.saturating_sub(1);
+                    self.marked = self.marks > 0;
                     cleared = true;
                 }
             }
-        }
-        if cleared {
-            self.marked = self
-                .buf
-                .iter()
-                .any(|(_, retention, _)| is_marked(retention));
         }
         for leaf in &mut self.kept {
             if leaf.position == position && leaf.kind & 1 != 0 {
@@ -717,6 +722,7 @@ mod tests {
             2,
         );
         assert!(open.release_mark(SHARD_SIZE));
+        assert!(open.marked);
         assert!(open.release_mark(SHARD_SIZE + 1));
         assert!(!open.release_mark(SHARD_SIZE));
         let buffered = open.buffer_kept();

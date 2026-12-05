@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use shardtree::store::memory::MemoryShardStore;
 use shardtree::store::ShardStore;
 use shardtree::ShardTree;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use zcash_client_backend::data_api::chain::ChainState;
 use zcash_client_backend::data_api::{BlockMetadata, ORCHARD_SHARD_HEIGHT, SAPLING_SHARD_HEIGHT};
 use zcash_client_backend::proto::service::TreeState;
@@ -725,13 +725,13 @@ struct SnapshotRef<'a> {
     version: u32,
     tree_sizes: &'a [TreeSizeMark],
     pending_txs: BTreeMap<String, String>,
-    #[serde(skip_serializing_if = "slice_is_empty")]
-    deferred_outputs: &'a [DeferredOutput],
+    #[serde(skip_serializing_if = "deque_is_empty")]
+    deferred_outputs: &'a VecDeque<DeferredOutput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     live_trees: Option<StoredLiveTrees>,
 }
 
-fn slice_is_empty(items: &&[DeferredOutput]) -> bool {
+fn deque_is_empty(items: &&VecDeque<DeferredOutput>) -> bool {
     items.is_empty()
 }
 
@@ -1094,7 +1094,7 @@ pub struct WebWallet {
     /// [`super::scan::deferred_scan::DEFERRED_OUTPUT_LIMIT`] outputs in one
     /// shielded pool keeps its ciphertext for a later decrypt. Not persisted.
     pub(crate) defer_large_outputs: bool,
-    pub(crate) deferred: Vec<DeferredOutput>,
+    pub(crate) deferred: VecDeque<DeferredOutput>,
 }
 
 impl WebWallet {
@@ -1173,7 +1173,7 @@ impl WebWallet {
             cached_scan_keys: None,
             transparent_scripts: None,
             defer_large_outputs: false,
-            deferred: Vec::new(),
+            deferred: VecDeque::new(),
         })
     }
 
@@ -1250,6 +1250,18 @@ impl WebWallet {
     /// hash those pools live; unused pools keep deferring until their first note.
     pub fn sinsemilla_live(&self) -> bool {
         self.sinsemilla_live
+    }
+
+    /// Positions the next compact outputs are appended at.
+    pub(crate) fn append_cursors(&self) -> (u64, u64, u64) {
+        (self.sapling_next, self.orchard_next, self.ironwood_next)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_append_cursors(&mut self, sapling: u64, orchard: u64, ironwood: u64) {
+        self.sapling_next = sapling;
+        self.orchard_next = orchard;
+        self.ironwood_next = ironwood;
     }
 
     /// Compact-block tree sizes at the current scan frontier (birthday GetTreeState or last apply).
@@ -1824,6 +1836,13 @@ impl WebWallet {
                 snap.version
             )));
         }
+        // Version 5 exists only to keep a nonempty queue. An empty or omitted
+        // queue would resume as fully verified and skip those outputs.
+        if snap.version == SNAPSHOT_VERSION && snap.deferred_outputs.is_empty() {
+            return Err(EngineError::Message(
+                "snapshot version 5 requires deferred outputs".into(),
+            ));
+        }
         for leaves in [
             &snap.sapling_leaves,
             &snap.orchard_leaves,
@@ -1946,7 +1965,7 @@ impl WebWallet {
             cached_scan_keys: None,
             transparent_scripts: None,
             defer_large_outputs: false,
-            deferred: snap.deferred_outputs,
+            deferred: VecDeque::from(snap.deferred_outputs),
         };
         w.restore_birthday_hash()?;
         for coverage in [&w.transparent_scan, &w.memo_scan].into_iter().flatten() {

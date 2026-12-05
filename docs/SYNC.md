@@ -229,8 +229,9 @@ invalidates live trees and rebuilds the retained siblings before proving. Used
 pools continue hashing incrementally. Successful rebuild publishes the mask;
 reset, rewind, hydration and failed updates cannot reuse an invalid tree. The
 selective shard scanning still compacts root-covered unmarked shards. A snapshot
-with queued deferred outputs is version 5 so an older reader rejects it; an empty
-queue stays version 4.
+with queued deferred outputs is version 5 so an older reader rejects it. Version 5
+without that queue is rejected. An empty queue stays version 4. A deferred block
+has to start at the wallet's note cursors, including the birthday frontier.
 
 Snapshot capture stays on the owning scan worker. IndexedDB commits a unique
 payload and its small preview manifest atomically. Reload can paint the manifest
