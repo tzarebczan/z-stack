@@ -1,6 +1,6 @@
 import type { BasePublicClient } from "./client";
 import type { Hash } from "viem";
-import type { HDAccount } from "viem/accounts";
+import type { BaseLocalAccount } from "../account";
 import type { UserOperation } from "viem/account-abstraction";
 import type { createBaseSmartAccount } from "./index";
 import type { SponsoredTransferIntent } from "./intent";
@@ -46,7 +46,7 @@ export interface SponsoredTransferJournal {
 export async function runBaseSponsoredTransfer(parameters: {
   account: ReturnType<typeof createBaseSmartAccount>;
   client: BasePublicClient;
-  owner: HDAccount;
+  owner: BaseLocalAccount;
   intent: SponsoredTransferIntent;
   state: SmartAccountReadiness;
   guard: SigningGuard;

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { HDAccount } from "viem";
+import type { BaseLocalAccount } from "../src/account";
 
 const fixture = vi.hoisted(() => ({
   rpc: {
@@ -53,7 +53,8 @@ const SIGNED = await signer.signTransaction({
   maxPriorityFeePerGas: 2n,
 });
 const persist = vi.fn(async () => {});
-const account = () => ({ address: FROM, signTransaction: fixture.sign }) as unknown as HDAccount;
+const account = () =>
+  ({ address: FROM, signTransaction: fixture.sign }) as unknown as BaseLocalAccount;
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -180,7 +181,7 @@ test("does not accept a substituted contract transaction or wallet", async () =>
     "changed",
   );
   await expect(
-    submitBaseSwap({ ...account(), address: TO } as HDAccount, prepared, () => true, persist),
+    submitBaseSwap({ ...account(), address: TO } as BaseLocalAccount, prepared, () => true, persist),
   ).rejects.toThrow("changed");
   expect(fixture.sign).not.toHaveBeenCalled();
   expect(fixture.rpc.sendRawTransaction).not.toHaveBeenCalled();

@@ -28,7 +28,7 @@ import {
   formatBaseBalance,
   type BaseSendOptions,
 } from "../src/index";
-import type { HDAccount } from "viem/accounts";
+import type { BaseLocalAccount } from "../src/account";
 const phrase = "test test test test test test test test test test test junk"; // public test vector
 const owner = deriveBaseAccount(phrase);
 const recipient = "0x2222222222222222222222222222222222222222" as Address;
@@ -173,7 +173,7 @@ test("signer cannot replace the recipient in serialized bytes", async () => {
     run({
       ...owner,
       signTransaction: async (tx) => owner.signTransaction({ ...tx, to: owner.address }),
-    } as HDAccount);
+    } as BaseLocalAccount);
   await expect(w.sendPayment(r, options)).rejects.toThrow("signer changed");
   expect(options.reserveSubmission).not.toHaveBeenCalled();
 });
@@ -324,7 +324,7 @@ test("malformed signer bytes are a transaction mismatch, not an unlock failure",
     r = await review(w),
     options = send();
   options.withSigner = async (run) =>
-    run({ ...owner, signTransaction: async () => "0x02aabb" } as HDAccount);
+    run({ ...owner, signTransaction: async () => "0x02aabb" } as BaseLocalAccount);
   await expect(w.sendPayment(r, options)).rejects.toMatchObject({ code: "transaction_mismatch" });
   expect(options.reserveSubmission).not.toHaveBeenCalled();
   expect(fixture.rpc.sendRawTransaction).not.toHaveBeenCalled();

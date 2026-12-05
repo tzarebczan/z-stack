@@ -1,6 +1,20 @@
 import { BaseError } from "./errors";
-import { getAddress, isAddress, zeroAddress, type Address, type Chain } from "viem";
+import { getAddress, isAddress, zeroAddress, type Address } from "viem";
 import { base, baseSepolia } from "viem/chains";
+
+/** Chain fields that stay assignable to the Chain type of viem 2.44 and 2.58. */
+export interface BaseChainDefinition {
+  readonly id: number;
+  readonly name: string;
+  readonly nativeCurrency: {
+    readonly name: string;
+    readonly symbol: string;
+    readonly decimals: number;
+  };
+  readonly rpcUrls: {
+    readonly default: { readonly http: readonly string[] };
+  };
+}
 
 // Clone only library-owned chain definitions; never freeze viem's shared globals.
 function snapshot<T>(value: T): T {
@@ -13,7 +27,7 @@ function snapshot<T>(value: T): T {
 }
 
 export interface BaseNetwork {
-  readonly chain: Chain;
+  readonly chain: BaseChainDefinition;
   readonly usdc: Address;
   /** Explicit provider choice. Never put a privileged API key here. */
   readonly rpcUrl: string;
@@ -22,14 +36,14 @@ export interface BaseNetwork {
 export type BaseChain = Omit<BaseNetwork, "rpcUrl">;
 
 export const BASE_MAINNET: {
-  readonly chain: typeof base;
+  readonly chain: BaseChainDefinition;
   readonly usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 } = Object.freeze({
   chain: snapshot(base),
   usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
 });
 export const BASE_SEPOLIA: {
-  readonly chain: typeof baseSepolia;
+  readonly chain: BaseChainDefinition;
   readonly usdc: "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
 } = Object.freeze({
   chain: snapshot(baseSepolia),

@@ -40,4 +40,4 @@ export type {
   SponsoredTransferJournal,
 } from "./session";
 export { createBaseBundlerTransport } from "./bundler";
-export type { BasePublicClient } from "./client";
+export type { BasePublicClient, BaseBlock, BaseReceipt, BaseLog } from "./client";
