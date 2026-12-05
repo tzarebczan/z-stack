@@ -235,7 +235,9 @@ has to start at the wallet's note cursors, including the birthday frontier. A
 history-only wallet without that frontier decrypts a large transaction immediately, including a later block in that same batch.
 The queue stays bounded; once it is full, later large transactions are decrypted
 with the batch. Shared memo coverage does not advance through a block whose
-receipts are still queued.
+receipts are still queued. A checkpoint adopted while memos are being read is
+verified before that lookup runs again. A raw preview keeps `verificationPending`
+and the saved totals, so a partially decrypted receipt is not shown as spendable.
 
 Snapshot capture stays on the owning scan worker. IndexedDB commits a unique
 payload and its small preview manifest atomically. Reload can paint the manifest

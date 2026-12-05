@@ -19,6 +19,8 @@ function harness(opts: {
   adoptOnMemo?: number;
   initialQueue?: number;
   blocks?: boolean;
+  applyNotes?: number;
+  applySpends?: number;
 }) {
   const ops: string[] = [];
   let queued = opts.initialQueue ?? 0;
@@ -40,9 +42,13 @@ function harness(opts: {
     recomputePools: async () => {
       ops.push("recompute");
     },
-    applyBlob: async () => ({ notesFound: 0, spendsFound: 0, scanned: opts.tip }),
+    applyBlob: async () => {
+      ops.push("apply");
+      return { notesFound: opts.applyNotes ?? 0, spendsFound: opts.applySpends ?? 0, scanned: opts.tip };
+    },
     memoEnhancementTxids: async () => {
-      if (opts.adoptOnMemo && queued === 0) queued = opts.adoptOnMemo;
+      ops.push("memo");
+      if (opts.adoptOnMemo && queued === 0 && !ops.includes("decrypt")) queued = opts.adoptOnMemo;
       return [];
     },
     pendingSubmissions: async () => [],
@@ -124,6 +130,22 @@ test("memo fetch drains a queue adopted after the first verification", async () 
   });
   await controller.fetchMemos();
   assert.equal(queued(), 0);
-  assert.ok(ops.includes("decrypt"));
+  const firstMemo = ops.indexOf("memo");
+  const decrypt = ops.indexOf("decrypt");
+  const memoAfterDecrypt = ops.indexOf("memo", decrypt + 1);
+  assert.ok(firstMemo >= 0 && decrypt > firstMemo && memoAfterDecrypt > decrypt);
   assert.ok(ops.includes("recompute"));
+});
+
+test("a cold near-tip apply refreshes history when the saved queue is already empty", async () => {
+  const { ops, controller } = harness({
+    tip: 10,
+    nextHeight: 10,
+    sinsemillaLive: false,
+    applyNotes: 2,
+    blocks: true,
+  });
+  await controller.runSync();
+  assert.equal(ops.includes("decrypt"), false);
+  assert.equal(ops.filter((op) => op === "recompute").length, 1);
 });

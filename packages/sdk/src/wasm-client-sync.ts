@@ -355,7 +355,12 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       if (ctx.memoFetch === "auto") await enhanceMemos(true);
       if (cancelled()) throw new Error("sync cancelled");
       await rebroadcastPending(source, signal);
-      await recordDeferred();
+      const adoptedDuringSync = await recordDeferred();
+      if (adoptedDuringSync > 0 && ctx.memoFetch === "auto" && !ctx.transport.enhance) {
+        await enhanceMemos(true);
+        if (cancelled()) throw new Error("sync cancelled");
+        await recordDeferred();
+      }
       if (cancelled()) throw new Error("sync cancelled");
       await ctx.persist();
       const after = await ctx.snap();
@@ -720,8 +725,10 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       await source.recomputePools();
       if (cancelled()) throw new Error("sync cancelled");
     }
-    // A cold follow-on sync skips the catch-up hasher. Receipts the drain just
-    // recorded still have to land in the history totals.
+    // A cold follow-on sync skips the catch-up hasher. Receipts recorded while
+    // applying blocks, including a nullifier that emptied the saved queue, still
+    // have to land in the history totals. The drain's own count is not enough:
+    // that queue is already empty.
     if (!followOn && !treesLive) {
       await paint({
         stage: "scanning",
@@ -778,7 +785,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
           throw new Error(shown);
         }
       }
-    } else if (!treesLive && deferredFound > 0) {
+    } else if (!treesLive && (notesFound > 0 || spendsFound > 0)) {
       await source.recomputePools();
       if (cancelled()) throw new Error("sync cancelled");
     }
@@ -792,7 +799,13 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     if (ctx.memoFetch === "auto" && !ctx.transport.enhance) await enhanceMemos(true);
     if (cancelled()) throw new Error("sync cancelled");
     await rebroadcastPending(source, signal);
-    await recordDeferred();
+    const adoptedDuringSync = await recordDeferred();
+    if (cancelled()) throw new Error("sync cancelled");
+    if (adoptedDuringSync > 0 && ctx.memoFetch === "auto" && !ctx.transport.enhance) {
+      await enhanceMemos(true);
+      if (cancelled()) throw new Error("sync cancelled");
+      await recordDeferred();
+    }
     if (cancelled()) throw new Error("sync cancelled");
     await ctx.persist();
     const after = await ctx.snap();
@@ -1581,21 +1594,26 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
         ctx.assertSource(operation, source);
         if (epoch !== runtime.runtimeState.wasmSyncEpoch) throw new Error("memo fetch cancelled");
       }
-      await refreshPrivateEnhance(operation.signal, true);
-      if (ctx.memoFetch === "shared" || ctx.memoFetch === "shared-sequential") {
-        await refreshPublicData(operation.signal, true);
-      } else if (ctx.memoFetch === "pir-only" || ctx.memoFetch === "pir-plus-shared-tip") {
-        if (!ctx.transport.enhance) {
-          ctx.selectiveMemoStatus = "unsupported";
-          throw new WalletError("transport", "Enhance PIR is required for pir-only memo retrieval; refusing raw txid fallback.");
+      const discoverMemos = async () => {
+        await refreshPrivateEnhance(operation.signal, true);
+        if (ctx.memoFetch === "shared" || ctx.memoFetch === "shared-sequential") {
+          await refreshPublicData(operation.signal, true);
+        } else if (ctx.memoFetch === "pir-only" || ctx.memoFetch === "pir-plus-shared-tip") {
+          if (!ctx.transport.enhance) {
+            ctx.selectiveMemoStatus = "unsupported";
+            throw new WalletError("transport", "Enhance PIR is required for pir-only memo retrieval; refusing raw txid fallback.");
+          }
+        } else if (!ctx.transport.enhance) {
+          await enhanceMemos();
         }
-      } else if (!ctx.transport.enhance) {
-        await enhanceMemos();
-      }
-      ctx.assertSource(operation, source);
-      if (epoch !== runtime.runtimeState.wasmSyncEpoch) throw new Error("memo fetch cancelled");
+        ctx.assertSource(operation, source);
+        if (epoch !== runtime.runtimeState.wasmSyncEpoch) throw new Error("memo fetch cancelled");
+      };
+      await discoverMemos();
       // Enhance and shared-memo refresh can adopt a newer checkpoint after the
-      // drain above. Finish that queue before the snapshot is returned.
+      // drain above. Verify it, then look up memos for the receipts that drain
+      // just created. A second adoption is drained too, so this call does not
+      // return while verification is still pending.
       const stillQueued = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
       if (stillQueued > 0) {
         const adoptedFound = await drainDeferredQueue(source, () => {
@@ -1605,6 +1623,19 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
         await ctx.persist();
         ctx.assertSource(operation, source);
         if (epoch !== runtime.runtimeState.wasmSyncEpoch) throw new Error("memo fetch cancelled");
+        if (adoptedFound > 0) {
+          await discoverMemos();
+          const again = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
+          if (again > 0) {
+            const more = await drainDeferredQueue(source, () => {
+              return epoch !== runtime.runtimeState.wasmSyncEpoch || operation.signal.aborted;
+            }, "memo fetch cancelled");
+            if (more > 0) await source.recomputePools();
+            await ctx.persist();
+            ctx.assertSource(operation, source);
+            if (epoch !== runtime.runtimeState.wasmSyncEpoch) throw new Error("memo fetch cancelled");
+          }
+        }
       }
       if (walletStorageAvailable() && await readWalletGeneration(operation.signal) !== ctx.storageGeneration) {
         throw new WalletError("wallet_changed", "the saved wallet was replaced or forgotten in another tab; reload it");

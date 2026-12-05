@@ -876,6 +876,22 @@ fn deferred_trial_decrypt_matches_immediate_and_fail_closes() {
         assert_eq!(partial.orchard_pending, 15_000);
         assert!(partial.verification_pending);
         assert_eq!(orchard_tree_size(&deferred), 11);
+        let raw = deferred.to_snapshot().unwrap();
+        let text = String::from_utf8(raw.clone()).unwrap();
+        let partial_snap: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(partial_snap["verificationPending"], true);
+        assert_eq!(partial_snap["orchardAvailable"], 30_000);
+        assert_eq!(partial_snap["totalPending"], partial.total_pending);
+        assert!(text.find("\"verificationPending\"").unwrap() < text.find("\"notes\"").unwrap());
+        let bytes = deferred.to_binary_snapshot().unwrap();
+        assert!(bytes.starts_with(b"ZSTKCBR1"));
+        let preview_len = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+        let preview: serde_json::Value =
+            serde_json::from_slice(&bytes[12..12 + preview_len]).unwrap();
+        assert_eq!(preview["verificationPending"], true);
+        assert_eq!(preview["orchardAvailable"], 30_000);
+        assert_eq!(preview["totalPending"], partial.total_pending);
+        assert!(preview.get("notes").is_none());
 
         let mut restored = WebWallet::from_snapshot(&deferred.to_snapshot().unwrap()).unwrap();
         let mut binary = WebWallet::from_snapshot(&deferred.to_binary_snapshot().unwrap()).unwrap();

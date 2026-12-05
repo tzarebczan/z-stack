@@ -583,6 +583,16 @@ struct Snapshot {
     total_available: u64,
     #[serde(default)]
     total_pending: u64,
+    /// Display fields for a header peek. Hydration ignores them and rebuilds
+    /// `verification_pending` from the deferred queue, and the pool totals from notes.
+    #[serde(default)]
+    verification_pending: bool,
+    #[serde(default)]
+    sapling_available: u64,
+    #[serde(default)]
+    ironwood_available: u64,
+    #[serde(default)]
+    transparent_available: u64,
     next_diversifier: u32,
     #[serde(default)]
     next_transparent_diversifier: u32,
@@ -690,6 +700,10 @@ struct SnapshotRef<'a> {
     orchard_pending: u64,
     total_available: u64,
     total_pending: u64,
+    verification_pending: bool,
+    sapling_available: u64,
+    ironwood_available: u64,
+    transparent_available: u64,
     next_diversifier: u32,
     next_transparent_diversifier: u32,
     next_internal_taddr_index: u32,
@@ -1670,6 +1684,12 @@ impl WebWallet {
             orchard_pending: b.orchard_pending,
             total_available: b.total_available,
             total_pending: b.total_pending,
+            // Ahead of `notes` so a header peek uses these totals while a queue
+            // remains. Hydration recomputes the flag from the queue itself.
+            verification_pending: b.verification_pending,
+            sapling_available: b.sapling_available,
+            ironwood_available: b.ironwood_available,
+            transparent_available: b.transparent_available,
             next_diversifier: self.next_diversifier,
             next_transparent_diversifier: self.next_transparent_diversifier,
             next_internal_taddr_index: self.next_internal_taddr_index,
@@ -1765,6 +1785,7 @@ impl WebWallet {
             "transparentAvailable": balance.transparent_available,
             "totalAvailable": balance.total_available,
             "totalPending": balance.total_pending,
+            "verificationPending": balance.verification_pending,
         }))
         .map_err(|e| EngineError::Message(format!("snapshot preview: {e}")))?;
         if preview.len() > MAX_SNAPSHOT_PREVIEW {
