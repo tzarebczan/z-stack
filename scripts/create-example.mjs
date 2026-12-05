@@ -76,6 +76,10 @@ export function inspectArchives(directory, version = JSON.parse(readFileSync(joi
         assert.ok(bundled?.equals(bytes), 'Swaps bundled Solana differs from matching archive');
       }
     }
+    if (manifest.name === '@z-stack/base') {
+      assert.deepEqual(Object.keys(manifest.dependencies ?? {}), [], 'Base archive must not ship viem; run pnpm pack:base');
+      assert.equal(manifest.peerDependencies?.viem, '2.58.10', 'Base archive must peer on viem 2.58.10; run pnpm pack:base');
+    }
     packages.set(manifest.name, { filename, file, version: manifest.version, sha256: checksum(readFileSync(file)) });
   }
   assert.equal(packages.size, names.length, "Expected one archive per selected package");

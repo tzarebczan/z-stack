@@ -18,7 +18,13 @@ pnpm pack:base
 node scripts/create-example.mjs base-wallet /path/to/base-demo --install
 ```
 
-Or install `artifacts/z-stack-base-0.1.0-alpha.11.tgz` in an existing application.
+Or install the archive `pnpm pack:base` just wrote, together with the viem peer, in an existing application. The packed filename follows the current package version:
+
+```sh
+pnpm pack:base
+npm install ./artifacts/z-stack-base-<version>.tgz viem@2.58.10
+```
+
 No npm publication is required. The [Base-only demo](../examples/base-wallet/README.md)
 uses Base Sepolia. Zcash examples continue installing only SDK/core/passkey.
 
