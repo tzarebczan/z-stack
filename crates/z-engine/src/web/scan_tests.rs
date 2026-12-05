@@ -1584,6 +1584,49 @@ fn known_mempool_remainder_stays_pending_after_the_first_note() {
     assert!(partial.verification_pending);
 }
 
+#[test]
+fn spend_ready_excludes_a_note_whose_transaction_is_still_queued() {
+    use super::super::store::{DeferredOutput, StoredNote};
+    let mut w = wallet(REGTEST_FAUCET_MNEMONIC);
+    w.set_trees_ready(true);
+    let queued_txid = "ab".repeat(32);
+    let clear_txid = "cd".repeat(32);
+    let note = |txid: String, id: u32| StoredNote {
+        id,
+        pool: "orchard".into(),
+        txid,
+        output_index: 0,
+        position: u64::from(id),
+        mined_height: BIRTHDAY,
+        scope: 0,
+        recipient: String::new(),
+        value_zat: 50_000,
+        rho: String::new(),
+        rseed: String::new(),
+        version: 2,
+        nf: format!("{id:02x}"),
+        is_change: false,
+        spent: false,
+        spent_in: None,
+    };
+    w.spend_notes.push(note(queued_txid.clone(), 1));
+    w.deferred.push_back(DeferredOutput {
+        pool: "orchard".into(),
+        height: BIRTHDAY,
+        txid: queued_txid,
+        index: 1,
+        position: 2,
+        commitment: String::new(),
+        ephemeral_key: String::new(),
+        ciphertext: String::new(),
+        nullifier: String::new(),
+        block_time: 1,
+    });
+    assert_eq!(w.wallet_summary("wasm")["spendReady"], false);
+    w.spend_notes.push(note(clear_txid, 2));
+    assert_eq!(w.wallet_summary("wasm")["spendReady"], true);
+}
+
 fn tracked(pool: &str, txid: &str, value: u64) -> super::super::store::TrackedNote {
     super::super::store::TrackedNote {
         pool: pool.into(),

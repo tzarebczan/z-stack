@@ -1379,6 +1379,28 @@ for (const status of ["scanning", "unavailable"] as const) {
   });
 }
 
+test("auto-sync resumes deferred verification at an unchanged tip", async t => {
+  const clock = autoSyncClock(t), f = fixture(t);
+  const wallet = await f.open({ autoSync: true, server: {
+    kind: "fixture", label: "offline", tip: async () => 10, blocks: async () => new Uint8Array(),
+  } });
+  await wallet.create({ birthday: 1 });
+  const loaded = await wallet.getWallet();
+  const snapshot = {
+    ...loaded,
+    transparentScanStatus: "off" as const,
+    balance: { ...loaded.balance, verificationPending: true },
+  };
+  t.mock.method(wallet, "getWallet", async () => snapshot);
+  let syncs = 0;
+  t.mock.method(wallet, "sync", async () => { syncs += 1; return snapshot; });
+  await clock.tick();
+  assert.equal(syncs, 1, "an unverified balance is work at an unchanged tip");
+  snapshot.balance = { ...snapshot.balance, verificationPending: false };
+  await clock.tick();
+  assert.equal(syncs, 1, "a verified balance does not resync until the tip moves");
+});
+
 
 test("automatic restore birthdays reject before fetching or modifying saved state", async t => {
   const f = fixture(t);

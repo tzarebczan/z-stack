@@ -3052,8 +3052,12 @@ impl WebWallet {
             "treesReady": self.trees_ready,
             // Witnesses exist AND there is an unspent orchard/ironwood note. Empty
             // catch-up (no owned notes) stays false even when treesReady is true.
+            // A note whose transaction is still queued cannot be spent, even
+            // when an earlier output from that transaction is already recorded.
             "spendReady": self.scan_error.is_none() && self.trees_ready
-                && self.spend_notes.iter().any(|n| !n.spent && n.pool != "sapling"),
+                && self.spend_notes.iter().any(|n| {
+                    !n.spent && n.pool != "sapling" && !self.has_deferred_txid(&n.txid)
+                }),
             // A hardware wallet spends through its device, so it is not view-only.
             "viewOnly": self.view_only && self.hardware.is_none(),
             "hardware": self.hardware,

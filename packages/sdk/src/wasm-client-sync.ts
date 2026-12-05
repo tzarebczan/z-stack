@@ -442,6 +442,37 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       }
       return after;
     };
+    // Shielding can adopt another tab's checkpoint after verification. Recheck
+    // that queue before reporting synced, and do not emit the event first.
+    const completeSync = async () => {
+      let after = await commitSynced();
+      if (cancelled()) throw new Error("sync cancelled");
+      warmProvingKeyAfterSync(after);
+      const shielded = await autoShieldSnapshot(after, signal, current);
+      if (cancelled()) throw new Error("sync cancelled");
+      if (shielded.balance.verificationPending === true) {
+        after = await commitSynced();
+        if (cancelled()) throw new Error("sync cancelled");
+      } else {
+        after = shielded;
+      }
+      const scanned = after.scannedHeight ?? await source.scannedHeight();
+      if (cancelled()) throw new Error("sync cancelled");
+      publish({
+        stage: "synced",
+        scanned,
+        downloaded: tip,
+        tip,
+        notesFound,
+        spendsFound,
+        percent: 100,
+        remainingSeconds: 0,
+        remainingHuman: "done",
+        message: "synced",
+      });
+      if (cancelled()) throw new Error("sync cancelled");
+      return after;
+    };
     if (overlappedTip) {
       await recordDeferred();
       if (cancelled()) throw new Error("sync cancelled");
@@ -465,26 +496,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       if (ctx.memoFetch === "auto") await enhanceMemos(true);
       if (cancelled()) throw new Error("sync cancelled");
       await rebroadcastPending(source, signal);
-      const after = await commitSynced();
-      const scanned = after.scannedHeight ?? await source.scannedHeight();
-      if (cancelled()) throw new Error("sync cancelled");
-      publish({
-        stage: "synced",
-        scanned,
-        downloaded: tip,
-        tip,
-        notesFound,
-        spendsFound,
-        percent: 100,
-        remainingSeconds: 0,
-        remainingHuman: "done",
-        message: "synced",
-      });
-      if (cancelled()) throw new Error("sync cancelled");
-      warmProvingKeyAfterSync(after);
-      const shielded = await autoShieldSnapshot(after, signal, current);
-      if (cancelled()) throw new Error("sync cancelled");
-      return shielded;
+      return await completeSync();
     }
     const gap = tip - start + 1;
     if (gap > runtime.MAX_GAP && !ctx.opts.allowDeepSync) {
@@ -907,26 +919,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     if (ctx.memoFetch === "auto" && !ctx.transport.enhance) await enhanceMemos(true);
     if (cancelled()) throw new Error("sync cancelled");
     await rebroadcastPending(source, signal);
-    const after = await commitSynced();
-    const scanned = after.scannedHeight ?? await source.scannedHeight();
-    if (cancelled()) throw new Error("sync cancelled");
-    publish({
-      stage: "synced",
-      scanned,
-      downloaded: tip,
-      tip,
-      notesFound,
-      spendsFound,
-      percent: 100,
-      remainingSeconds: 0,
-      remainingHuman: "done",
-      message: "synced",
-    });
-    if (cancelled()) throw new Error("sync cancelled");
-    warmProvingKeyAfterSync(after);
-    const shielded = await autoShieldSnapshot(after, signal, current);
-    if (cancelled()) throw new Error("sync cancelled");
-    return shielded;
+    return await completeSync();
   }
 
   function warmProvingKeyAfterSync(after: WalletSnapshot): void {

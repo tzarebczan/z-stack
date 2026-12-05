@@ -87,6 +87,9 @@ function harness(opts: {
   /** Adopt this many times from an empty memo lookup, then stop. */
   memoAdopts?: number;
   memoAdoptQueue?: number;
+  /** Run automatic shielding and adopt this many outputs from that call. */
+  autoShield?: boolean;
+  shieldAdopts?: number;
 }) {
   const ops: string[] = [];
   let queued = opts.initialQueue ?? 0;
@@ -198,7 +201,25 @@ function harness(opts: {
     currentSession: () => session,
     rootsChecked: { source: session, at: Date.now() },
     network: "regtest" as const,
-    opts: { requireBirthdayTreeState: false, verifyChainTip: opts.verifyChainTip === true, autoShield: false },
+    opts: { requireBirthdayTreeState: false, verifyChainTip: opts.verifyChainTip === true, autoShield: opts.autoShield === true },
+    ...(opts.autoShield ? {
+      spendingSeed: "fixture",
+      client: {
+        shield: async () => {
+          ops.push("shield");
+          if (opts.shieldAdopts) queued = opts.shieldAdopts;
+          return {
+            viewOnly: true,
+            scannedHeight: opts.tip,
+            balance: {
+              ...balance,
+              transparentAvailable: 100_000,
+              ...(queued > 0 ? { verificationPending: true } : {}),
+            },
+          };
+        },
+      },
+    } : {}),
     memoFetch: opts.memoFetch ?? "off",
     transparentScan: "off",
     submissionPolicy: opts.adoptOnRefresh ? "saved-bytes-auto" : "explicit",
@@ -237,7 +258,11 @@ function harness(opts: {
     snap: async () => ({
       viewOnly: true,
       scannedHeight: opts.tip,
-      balance: queued > 0 ? { ...balance, verificationPending: true } : balance,
+      balance: {
+        ...balance,
+        ...(opts.autoShield ? { transparentAvailable: 100_000 } : {}),
+        ...(queued > 0 ? { verificationPending: true } : {}),
+      },
     }),
     transport: {
       tip: async () => opts.tip,
@@ -604,6 +629,21 @@ serial("an adopted checkpoint rereads the shared near-tip memo bucket", async ()
   await controller.runSync();
   assert.equal(queued(), 0);
   assert.equal(ops.filter((op) => op === "bucket").length, 2);
+});
+
+serial("automatic shielding rechecks a checkpoint adopted during the shield", async () => {
+  const { ops, controller, queued } = harness({
+    tip: 5,
+    nextHeight: 100,
+    autoShield: true,
+    shieldAdopts: 4,
+  });
+  await controller.runSync();
+  assert.equal(queued(), 0);
+  const shield = ops.indexOf("shield");
+  const decrypt = ops.lastIndexOf("decrypt");
+  assert.ok(shield >= 0 && decrypt > shield);
+  assert.equal(ops.includes("synced-queued"), false);
 });
 
 serial("the last drain of a bounded memo retry still looks up memos", async () => {

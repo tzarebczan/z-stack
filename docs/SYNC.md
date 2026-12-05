@@ -251,8 +251,9 @@ adopted during the check still repeats the configured memo lookup, including whe
 every new output is a miss. A lookup that adopts another checkpoint is repeated
 after that queue is drained, including the last drain of a bounded retry. A shared
 near-tip bucket is read again when a checkpoint is adopted after that read. The
-save at the end of sync is checked again, and
-sync does not report completion while that balance is still unverified. A raw preview keeps `verificationPending`
+save at the end of sync is checked again, including after automatic shielding,
+and auto-sync retries at the same tip while received notes are still unverified.
+Sync does not report completion while that balance is still unverified. A raw preview keeps `verificationPending`
 and the saved totals, so a partially decrypted receipt is not shown as spendable.
 
 Snapshot capture stays on the owning scan worker. IndexedDB commits a unique

@@ -366,7 +366,10 @@ export async function createWallet(opts: WalletOptions): Promise<Wallet> {
         const pending = [snapshot.transparentScanFailure === "history-metadata-limit" ? undefined : snapshot.transparentScanStatus, memoFetchMode === "on-demand"
           ? undefined : snapshot.memoFetchStatus ?? snapshot.sharedMemoStatus]
           .some((status) => status === "scanning" || status === "unavailable");
-        if (behind > 0 || pending) await wallet.sync();
+        // A drain can checkpoint the current tip and still leave notes queued.
+        // That balance is work even when no new block has arrived.
+        const unverified = snapshot.balance.verificationPending === true;
+        if (behind > 0 || pending || unverified) await wallet.sync();
       } catch {
         console.warn("auto-sync");
       } finally {
