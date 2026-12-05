@@ -2,6 +2,15 @@ import { mnemonicToAccount } from "viem/accounts";
 import { formatUnits, type Address, type Hash, type Hex } from "viem";
 
 /**
+ * Public key material both supported viem releases expose. viem's `HDKey`
+ * class is not the same type across those releases.
+ */
+export interface BaseHdKey {
+  readonly publicKey: Uint8Array | null;
+  readonly privateKey: Uint8Array | null;
+}
+
+/**
  * Signer fields both supported viem releases share. viem's own account type
  * is not interchangeable across those releases.
  */
@@ -26,19 +35,21 @@ export interface BaseLocalAccount {
    * accepts the transaction value both signers already sign.
    */
   signTransaction(transaction: any, options?: any): Promise<Hex>;
-  signAuthorization?(parameters: {
-    chainId: number;
-    address: Address;
-    nonce: number;
-  }): Promise<{
-    address: Address;
-    chainId: number;
-    nonce: number;
-    r: Hex;
-    s: Hex;
-    yParity?: number;
-    v?: bigint;
-  }>;
+  signAuthorization?:
+    | ((parameters: {
+        chainId: number;
+        address: Address;
+        nonce: number;
+      }) => Promise<{
+        address: Address;
+        chainId: number;
+        nonce: number;
+        r: Hex;
+        s: Hex;
+        yParity?: number | undefined;
+        v?: bigint | undefined;
+      }>)
+    | undefined;
 }
 
 /**
@@ -54,8 +65,8 @@ export interface BaseDerivedAccount extends BaseLocalAccount {
   signMessage(parameters: any): Promise<Hex>;
   signTypedData(parameters: any): Promise<Hex>;
   signTransaction(transaction: any, options?: any): Promise<Hex>;
-  signAuthorization?(parameters: any): Promise<any>;
-  getHdKey(): unknown;
+  signAuthorization?: ((parameters: any) => Promise<any>) | undefined;
+  getHdKey(): BaseHdKey;
 }
 
 /** Standard Ethereum BIP-44 account zero. The caller owns unlock and secret lifetime. */

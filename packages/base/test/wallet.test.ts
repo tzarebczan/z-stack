@@ -23,6 +23,7 @@ import {
   BASE_MAINNET,
   BASE_SEPOLIA,
   createBaseWallet,
+  freezeBaseNetwork,
   deriveBaseAccount,
   deriveBaseAddress,
   BaseSubmissionUnknownError,
@@ -243,13 +244,21 @@ test.each(["http://example.com", "https://user:secret@example.com", "ftp://examp
 
 test("preset chains keep the explorer and multicall metadata", () => {
   expect(BASE_SEPOLIA.chain.blockExplorers.default.url).toBe("https://sepolia.basescan.org");
-  expect(BASE_SEPOLIA.chain.contracts.multicall3?.address).toBe(
+  expect(BASE_SEPOLIA.chain.contracts.multicall3.address).toBe(
     "0xca11bde05977b3631167028862be2a173976ca11",
   );
+  expect(BASE_SEPOLIA.chain.testnet).toBe(true);
   expect(BASE_MAINNET.chain.blockExplorers.default.url).toBe("https://basescan.org");
-  expect(BASE_MAINNET.chain.contracts.multicall3?.address).toBe(
+  expect(BASE_MAINNET.chain.contracts.multicall3.address).toBe(
     "0xca11bde05977b3631167028862be2a173976ca11",
   );
+  expect(BASE_MAINNET.chain.testnet).not.toBe(true);
+  const frozen = freezeBaseNetwork({ ...BASE_SEPOLIA, rpcUrl: "http://127.0.0.1:8545" });
+  expect(frozen.chain.blockExplorers.default.url).toBe("https://sepolia.basescan.org");
+  expect(frozen.chain.contracts.multicall3.address).toBe(
+    "0xca11bde05977b3631167028862be2a173976ca11",
+  );
+  expect(frozen.chain.testnet).toBe(true);
 });
 
 test("caller mutations cannot change a constructed wallet's signing chain", async () => {

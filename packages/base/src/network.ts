@@ -29,17 +29,36 @@ function snapshot<T>(value: T): T {
 /** Preset metadata both viem releases still carry at runtime. Inputs stay `BaseChainDefinition`. */
 export interface BaseChainPreset extends BaseChainDefinition {
   readonly blockExplorers: {
-    readonly default: { readonly name: string; readonly url: string; readonly apiUrl?: string };
-    readonly [key: string]: { readonly name: string; readonly url: string; readonly apiUrl?: string };
+    readonly default: {
+      readonly name: string;
+      readonly url: string;
+      readonly apiUrl?: string | undefined;
+    };
+    readonly [key: string]: {
+      readonly name: string;
+      readonly url: string;
+      readonly apiUrl?: string | undefined;
+    };
   };
   /**
    * `multicall3` is the shared address. Other entries are source-id maps and are
    * not part of this portable type, so the preset still assigns to `Chain`.
    */
   readonly contracts: {
-    readonly multicall3?: { readonly address: Address; readonly blockCreated?: number };
+    readonly multicall3: {
+      readonly address: Address;
+      readonly blockCreated?: number | undefined;
+    };
   };
+  readonly testnet?: boolean | undefined;
 }
+
+/** Library-owned chain output. Inputs stay `BaseChainDefinition`. */
+export interface BaseFrozenNetwork extends BaseNetwork {
+  readonly chain: BaseChainPreset;
+}
+
+export type BaseFrozenChain = Omit<BaseFrozenNetwork, "rpcUrl">;
 
 export interface BaseNetwork {
   readonly chain: BaseChainDefinition;
@@ -55,29 +74,29 @@ export const BASE_MAINNET: {
   readonly usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 } = Object.freeze({
   // viem's Chain type is not shared across releases. The built-in objects have this metadata.
-  chain: snapshot(base),
+  chain: snapshot(base) as BaseChainPreset,
   usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
 });
 export const BASE_SEPOLIA: {
   readonly chain: BaseChainPreset;
   readonly usdc: "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
 } = Object.freeze({
-  chain: snapshot(baseSepolia),
+  chain: snapshot(baseSepolia) as BaseChainPreset,
   usdc: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
 });
 
-export function freezeBaseChain(input: BaseChain): Readonly<BaseChain> {
+export function freezeBaseChain(input: BaseChain): Readonly<BaseFrozenChain> {
   const chain = input.chain.id === 8453 ? base : input.chain.id === 84532 ? baseSepolia : undefined;
   if (!chain || !isAddress(input.usdc) || getAddress(input.usdc) === zeroAddress)
     throw new Error("Choose Base or Base Sepolia and an explicit USDC contract.");
   // Use the built-in chain definition; caller mutations cannot change the signing chain.
   return Object.freeze({
-    chain: snapshot({ ...chain, id: input.chain.id }),
+    chain: snapshot({ ...chain, id: input.chain.id }) as BaseChainPreset,
     usdc: getAddress(input.usdc),
   });
 }
 
-export function freezeBaseNetwork(input: BaseNetwork): Readonly<BaseNetwork> {
+export function freezeBaseNetwork(input: BaseNetwork): Readonly<BaseFrozenNetwork> {
   if (typeof input.rpcUrl !== "string" || !input.rpcUrl)
     throw new BaseError("invalid_configuration");
   let url: URL;
