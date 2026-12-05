@@ -30,14 +30,18 @@ export interface BaseReceipt {
  * Actions the sponsored transfer flow calls. Each method is an overload of the
  * arguments this flow actually passes, so a viem client from another release
  * stays assignable. Indexed `PublicClient` methods follow one viem version.
- * `readContract` is a property: method parameters are bivariant, so an adapter
- * that accepts only `entryPoint` would otherwise type-check and then fail when
- * readiness also reads `getNonce`.
+ * `readContract` and `getBlock` are properties: method parameters are bivariant,
+ * so an adapter that accepts only `entryPoint`, or only `latest`, would otherwise
+ * type-check and then fail when readiness reads `getNonce` or settlement reads
+ * `finalized`.
  */
 export interface BasePublicClient {
   getChainId(): Promise<number>;
-  getBlock(args: { blockTag: "latest" | "finalized" | "pending" }): Promise<BaseBlock>;
-  getBlock(args: { blockNumber: bigint }): Promise<BaseBlock>;
+  readonly getBlock: (
+    args:
+      | { blockTag: "latest" | "finalized" | "pending" }
+      | { blockNumber: bigint },
+  ) => Promise<BaseBlock>;
   getCode(args: { address: Address; blockNumber?: bigint }): Promise<Hex | undefined>;
   readonly readContract: (args: {
     address: Address;
@@ -78,5 +82,27 @@ type _AcceptsReadContract = Expect<
     BasePublicClient["readContract"]
   >
 >;
+type _RejectsMissingFinalizedBlock = Expect<
+  Assignable<
+    (
+      args: { blockTag: "latest" | "pending" } | { blockNumber: bigint },
+    ) => Promise<BaseBlock>,
+    BasePublicClient["getBlock"]
+  > extends false
+    ? true
+    : false
+>;
+type _AcceptsFinalizedBlock = Expect<
+  Assignable<
+    (
+      args:
+        | { blockTag: "latest" | "finalized" | "pending" }
+        | { blockNumber: bigint },
+    ) => Promise<BaseBlock>,
+    BasePublicClient["getBlock"]
+  >
+>;
 void 0 as unknown as _RejectsEntryPointOnlyRead;
 void 0 as unknown as _AcceptsReadContract;
+void 0 as unknown as _RejectsMissingFinalizedBlock;
+void 0 as unknown as _AcceptsFinalizedBlock;

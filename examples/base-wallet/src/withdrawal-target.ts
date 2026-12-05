@@ -40,6 +40,12 @@ type _MainnetSerializer = Expect<
 >;
 type _MainnetBlockFormatter = typeof BASE_MAINNET.chain.formatters.block.format;
 type _SepoliaBlockFormatter = typeof BASE_SEPOLIA.chain.formatters.block.format;
+type _Normalized = Expect<
+  Assignable<
+    ReturnType<typeof freezeBaseNetwork>["chain"],
+    WithdrawalTarget<FinalizeWithdrawalParameters<Chain>>
+  >
+>;
 type _WithdrawalTargets = [
   _Mainnet,
   _Sepolia,
@@ -50,6 +56,7 @@ type _WithdrawalTargets = [
   _MainnetSerializer,
   _MainnetBlockFormatter,
   _SepoliaBlockFormatter,
+  _Normalized,
 ];
 
 const chainLiteral = {

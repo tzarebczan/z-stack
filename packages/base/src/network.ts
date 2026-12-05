@@ -101,17 +101,6 @@ type OpStackPredeploys = {
   readonly l2ToL1MessagePasser: PredeployContract;
 };
 
-/** Preset whose L1 contract entries for `Id` are present. */
-export type BasePresetChain<Id extends number> = BaseChainPreset & {
-  readonly sourceId: Id;
-  readonly contracts: BaseChainPreset["contracts"] & {
-    readonly portal: RequiredSourceContracts<Id>;
-    readonly l1StandardBridge: RequiredSourceContracts<Id>;
-    readonly disputeGameFactory: RequiredSourceContracts<Id>;
-    readonly l2OutputOracle: RequiredSourceContracts<Id>;
-  };
-};
-
 /**
  * Contract map for one L1 source id. No numeric index: an index that includes
  * `undefined` is not a viem withdrawal target when the L1 client is `Chain`.
@@ -124,9 +113,18 @@ type NamedContracts<Id extends number> = {
   readonly l2OutputOracle: RequiredSourceContracts<Id>;
 } & OpStackPredeploys;
 
+/**
+ * Preset whose L1 contract entries for `Id` are present. The map is the exact
+ * keyed `NamedContracts` shape, so a known source id stays a withdrawal target.
+ */
+export type BasePresetChain<Id extends number> = Omit<BaseChainPreset, "contracts" | "sourceId"> & {
+  readonly sourceId: Id;
+  readonly contracts: NamedContracts<Id>;
+};
+
 /** Library-owned chain output. Callers may pass a full viem chain; it is replaced. */
 export interface BaseFrozenNetwork extends Omit<BaseNetwork, "chain"> {
-  readonly chain: BaseChainPreset;
+  readonly chain: BaseMainnetChain | BaseSepoliaChain;
 }
 
 export type BaseFrozenChain = Omit<BaseFrozenNetwork, "rpcUrl">;
@@ -177,7 +175,7 @@ export function freezeBaseChain(input: BaseChain): Readonly<BaseFrozenChain> {
     throw new Error("Choose Base or Base Sepolia and an explicit USDC contract.");
   // Use the built-in chain definition; caller mutations cannot change the signing chain.
   return Object.freeze({
-    chain: snapshot({ ...chain, id: input.chain.id }) as BaseChainPreset,
+    chain: snapshot({ ...chain, id: input.chain.id }) as BaseMainnetChain | BaseSepoliaChain,
     usdc: getAddress(input.usdc),
   });
 }
@@ -254,6 +252,15 @@ type _SepoliaBlockFormatter = Expect<
     (typeof baseSepolia)["formatters"]["block"]
   >
 >;
+type _FrozenWithdrawal = Expect<
+  Assignable<BaseFrozenNetwork["chain"], WithdrawalTarget<FinalizeWithdrawalParameters<Chain>>>
+>;
+type _PresetMainnetWithdrawal = Expect<
+  Assignable<BasePresetChain<1>, WithdrawalTarget<FinalizeWithdrawalParameters<Chain>>>
+>;
+type _PresetSepoliaWithdrawal = Expect<
+  Assignable<BasePresetChain<11155111>, WithdrawalTarget<FinalizeWithdrawalParameters<Chain>>>
+>;
 type _SepoliaDeposit = Expect<
   Assignable<
     Extract<
@@ -279,6 +286,9 @@ type _WithdrawalTargets = [
   _MainnetSerializer,
   _MainnetBlockFormatter,
   _SepoliaBlockFormatter,
+  _FrozenWithdrawal,
+  _PresetMainnetWithdrawal,
+  _PresetSepoliaWithdrawal,
 ];
 void 0 as unknown as _WithdrawalTargets;
 
