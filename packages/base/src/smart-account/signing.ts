@@ -363,7 +363,12 @@ export function createSigning(manifest: Readonly<SmartAccountDeployment>) {
     await check(guard, record.intent, record.state);
     await assertAuthorization(record.authorization, record.state);
     const account = await toSimple7702SmartAccount({
-      client: parameters.client,
+      // viem types this helper as its whole Client, including members this flow
+      // never calls. The public argument stays the smaller BasePublicClient so an
+      // older public client remains assignable.
+      client: parameters.client as unknown as Parameters<
+        typeof toSimple7702SmartAccount
+      >[0]["client"],
       owner: simple7702Owner(owner),
       entryPoint: "0.8",
       implementation: manifest.delegate,

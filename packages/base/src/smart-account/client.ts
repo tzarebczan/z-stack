@@ -1,9 +1,16 @@
 import type { PublicClient } from "viem";
 
-/** Application-owned viem public client. No transport, credentials or polling is selected here. */
-export interface BasePublicClient extends PublicClient {
-  /** Read contract code at the specified canonical block. */
+/**
+ * Actions the sponsored transfer flow calls. This is not viem's whole PublicClient:
+ * a newer viem adds required members an older client does not have, and this flow
+ * does not use them.
+ */
+export interface BasePublicClient {
+  getChainId: PublicClient["getChainId"];
+  getBlock: PublicClient["getBlock"];
   getCode: PublicClient["getCode"];
-  /** Standard viem action; the Base wallet does not call block simulation. */
-  simulateBlocks: PublicClient["simulateBlocks"];
+  readContract: PublicClient["readContract"];
+  getTransactionCount: PublicClient["getTransactionCount"];
+  getTransactionReceipt: PublicClient["getTransactionReceipt"];
+  estimateFeesPerGas: PublicClient["estimateFeesPerGas"];
 }

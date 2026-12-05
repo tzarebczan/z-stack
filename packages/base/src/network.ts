@@ -21,11 +21,17 @@ export interface BaseNetwork {
 
 export type BaseChain = Omit<BaseNetwork, "rpcUrl">;
 
-export const BASE_MAINNET: BaseChain = Object.freeze({
+export const BASE_MAINNET: {
+  readonly chain: typeof base;
+  readonly usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+} = Object.freeze({
   chain: snapshot(base),
   usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
 });
-export const BASE_SEPOLIA: BaseChain = Object.freeze({
+export const BASE_SEPOLIA: {
+  readonly chain: typeof baseSepolia;
+  readonly usdc: "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
+} = Object.freeze({
   chain: snapshot(baseSepolia),
   usdc: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
 });
