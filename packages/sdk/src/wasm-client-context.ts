@@ -1,4 +1,5 @@
 import type { TransparentScanMode } from "./private-transparent";
+import type { RootsPoll } from "./subtree-roots";
 import {
   type UnlockPolicy,
   type WalletSnapshot
@@ -57,7 +58,10 @@ export interface WasmClientContext {
   lwdPipe: boolean;
   prewarmProvingKey: boolean;
   client: runtime.WasmClient;
-  rootsChecked: { source: ScanSession; at: number; } | null;
+  rootsChecked: ({ source: ScanSession } & RootsPoll) | null;
+  /** Installed by the sync controller. Rewind and rescan drop a stale PIR completion. */
+  setDropTransparentPirCompletion: (drop: () => void) => void;
+  dropTransparentPirCompletion: () => void;
   refreshIfStale: (source: ScanSession, operation: WalletOperation) => Promise<void>;
   transparentScanStatus: PublicDataStatus;
   transparentScanFailure: WalletSnapshot["transparentScanFailure"];

@@ -241,6 +241,31 @@ test("alignGrid snaps intermediate batch end heights to grid boundaries", async 
     [2001, 3000],
     [3001, 3456],
   ]);
+  p.dispose();
+});
+
+test("alignGrid does not emit a one-block batch when start is on a grid boundary", async () => {
+  const ranges: Array<[number, number]> = [];
+  const p = createBlockPrefetch({
+    start: 2000,
+    tip: 2600,
+    batch: 500,
+    prefetch: 2,
+    alignGrid: 500,
+    fetch: async (start, end) => {
+      ranges.push([start, end]);
+      return new Uint8Array([1]);
+    },
+  });
+  for (;;) {
+    const next = await p.next();
+    if (!next) break;
+  }
+  assert.deepEqual(ranges, [
+    [2000, 2499],
+    [2500, 2600],
+  ]);
+  p.dispose();
 });
 
 test("block transports propagate cancellation without retrying", async (t) => {

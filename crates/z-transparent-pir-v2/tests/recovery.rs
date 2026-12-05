@@ -201,7 +201,16 @@ fn drive_observing(
 fn cold_refresh_reuses_sealed_coverage_and_requeries_only_the_changed_revision() {
     let directory = tempfile::tempdir().unwrap();
     let sealed = || ShardSpec::first(100, 104, true, events());
-    let initial_tail = ShardSpec::first(105, 110, false, vec![]);
+    let kept = TransparentEvent::Receive(ReceiveEvent {
+        metadata: None,
+        height: 106,
+        txid: Txid([4; 32]),
+        transaction_index: 0,
+        output_index: 0,
+        value: 11_000,
+        coinbase: false,
+    });
+    let initial_tail = ShardSpec::first(105, 110, false, vec![(script(1), kept.clone())]);
     let original_map = publish(
         directory.path(),
         &[sealed(), initial_tail],
@@ -215,9 +224,12 @@ fn cold_refresh_reuses_sealed_coverage_and_requeries_only_the_changed_revision()
         &server,
     );
     let mut refresh = Pass::new(scope(), Some(original.clone()), Limits::default()).unwrap();
+    let mut saw_map = false;
     let cached = drive_observing(&mut refresh, &server, |operation| {
         assert!(matches!(operation, Operation::Init | Operation::Map));
+        saw_map |= matches!(operation, Operation::Map);
     });
+    assert!(saw_map, "an unchanged refresh still reads the map");
     assert_eq!(cached.records, original.records);
     assert_eq!(cached.coverage, original.coverage);
     drop(server);
@@ -231,7 +243,12 @@ fn cold_refresh_reuses_sealed_coverage_and_requeries_only_the_changed_revision()
         value: 23_000,
         coinbase: false,
     });
-    let mut replaced = ShardSpec::first(105, 110, false, vec![(script(2), receive.clone())]);
+    let mut replaced = ShardSpec::first(
+        105,
+        110,
+        false,
+        vec![(script(1), kept.clone()), (script(2), receive.clone())],
+    );
     replaced.revision = 1;
     replaced.supersedes = original_map.shards[1].manifest_digest.clone();
     let updated_map = publish(
@@ -258,10 +275,20 @@ fn cold_refresh_reuses_sealed_coverage_and_requeries_only_the_changed_revision()
     });
     assert!(issued_queries > 0);
     assert_eq!(updated.records.len(), original.records.len() + 1);
-    assert!(original
-        .records
-        .iter()
-        .all(|record| updated.records.contains(record)));
+    assert!(
+        original
+            .records
+            .iter()
+            .filter(|record| record.shard_id == 0)
+            .all(|record| updated.records.contains(record)),
+        "sealed history stays under its original revision"
+    );
+    assert!(
+        updated.records.iter().any(|record| {
+            TransparentEvent::from_bytes(&hex::decode(&record.event).unwrap()).unwrap() == kept
+        }),
+        "republished tail keeps the receive that did not change"
+    );
     assert!(updated.records.iter().any(|record| {
         TransparentEvent::from_bytes(&hex::decode(&record.event).unwrap()).unwrap() == receive
     }));
@@ -1283,7 +1310,10 @@ fn historical_headers_survive_bounded_cold_passes_and_advancing_anchor() {
                     .unwrap(),
                 Step::Checkpoint { checkpoint: mut cp } => {
                     if !acquisition_started && cp.rewind_to.is_none() {
-                        assert!(cp.records == original.records, "header-only fork detection preserves prior facts until verified rollback");
+                        assert!(
+                            cp.records == original.records,
+                            "header-only fork detection preserves prior facts until verified rollback"
+                        );
                     }
                     if let Some(point) = &cp.rewind_to {
                         assert_eq!(point.hash, forked(point.height).to_display_hex());

@@ -1126,6 +1126,17 @@ pub async fn sync_into<S: WalletStore>(
     matched_shards.sort_unstable();
     let mut failed = failures.entries;
     failed.sort_by(|a, b| (a.shard_id, &a.script).cmp(&(b.shard_id, &b.script)));
+    // After the walk, not before the chain check. An earlier drop is itself a
+    // durable edit, so the next pass would checkpoint rewritten facts before
+    // it had verified a rollback.
+    let live_revisions: std::collections::BTreeSet<String> = active
+        .shards
+        .iter()
+        .map(|entry| entry.manifest_digest.clone())
+        .collect();
+    store
+        .retain_live_revisions(&live_revisions)
+        .map_err(SyncError::Store)?;
     Ok(SyncReport {
         ledger: store.ledger()?,
         charges,
@@ -2469,6 +2480,7 @@ async fn finish_pages<S: WalletStore, T: ShardTransport>(
         transport,
         charges,
         limits,
+        budget_halted: false,
     };
     walk_chains(
         store,
@@ -2526,10 +2538,40 @@ struct PirRows<'a, T: ShardTransport> {
     transport: &'a mut T,
     charges: &'a mut ByteCharges,
     limits: &'a WorkLimits,
+    /// The pass exchange cap refused another query. Replies already accepted
+    /// stay. Unsent real queries remain on the pending cursor, and the next
+    /// round pads those rather than retrying the committed prefix.
+    budget_halted: bool,
+}
+
+/// The pass counts Init and Map toward `max_exchanges`. That refusal is not a
+/// content failure: a round keeps the replies it already accepted.
+fn is_exchange_budget(error: &ClientError) -> bool {
+    matches!(
+        error,
+        ClientError::Transport(message) if message == "transparent recovery: budget"
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn pass_exchange_cap_keeps_a_short_round() {
+    assert!(is_exchange_budget(&ClientError::Transport(
+        "transparent recovery: budget".into()
+    )));
+    assert!(!is_exchange_budget(&ClientError::Transport(
+        "transparent recovery: chain_budget".into()
+    )));
+    assert!(!is_exchange_budget(&ClientError::Transport(
+        "unavailable".into()
+    )));
 }
 
 impl<T: ShardTransport> RowSource for PirRows<'_, T> {
     fn stopped(&self) -> Option<IncompleteReason> {
+        if self.budget_halted {
+            return Some(IncompleteReason::QueryBudget);
+        }
         budget_stopped(self.charges, self.limits)
     }
 
@@ -2673,7 +2715,7 @@ impl<T: ShardTransport> RowSource for PirRows<'_, T> {
                 .ok_or_else(|| SyncError::Invalid("a walk left the page shards".into()))?;
             let table = Table::Pages(request.child);
             let segments = child.page_segments.len() as u32;
-            if !open_table(
+            match open_table(
                 store,
                 &set_digest,
                 shard_id,
@@ -2685,28 +2727,41 @@ impl<T: ShardTransport> RowSource for PirRows<'_, T> {
                 self.charges,
                 Some(self.limits),
             )
-            .await?
+            .await
             {
-                break;
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(SyncError::Client(error)) if is_exchange_budget(&error) => {
+                    self.budget_halted = true;
+                    break;
+                }
+                Err(error) => return Err(error),
             }
             if self.stopped().is_some() {
                 break;
             }
             let (_, within) = transparent_shard::layout::split_row(request.row, geometry.page_rows);
-            answers.push(
-                self.client
-                    .fetch_row(
-                        self.transport,
-                        shard_id,
-                        revision,
-                        table,
-                        segments,
-                        child.query_rows() as usize,
-                        within as usize,
-                        self.charges,
-                    )
-                    .await?,
-            );
+            match self
+                .client
+                .fetch_row(
+                    self.transport,
+                    shard_id,
+                    revision,
+                    table,
+                    segments,
+                    child.query_rows() as usize,
+                    within as usize,
+                    self.charges,
+                )
+                .await
+            {
+                Ok(reply) => answers.push(reply),
+                Err(error) if is_exchange_budget(&error) => {
+                    self.budget_halted = true;
+                    break;
+                }
+                Err(error) => return Err(SyncError::Client(error)),
+            }
         }
         Ok(answers)
     }
@@ -2715,6 +2770,12 @@ impl<T: ShardTransport> RowSource for PirRows<'_, T> {
 /// The history cached below a run, and the page shard of the cached run it
 /// starts from.
 type CachedBelow = (u8, Vec<TransparentEvent>);
+
+/// Query count an unsealed round is padded up to. It depends only on how many
+/// page shards the directory shard publishes.
+fn stable_query_width(pages: usize) -> usize {
+    pages.max(1).next_power_of_two().clamp(4, 32)
+}
 
 /// One script's chain walk in progress.
 struct Walk {
@@ -2915,6 +2976,17 @@ async fn walk_chains<S: WalletStore, R: RowSource>(
             }
             spans.push((start, requests.len(), older));
         }
+        // Pad an unsealed round so its query count is a function of the shard's
+        // page geometry. The extra answers sit past every recorded span. The
+        // dummy uses a page shard this round already asks for: page shard 0 can
+        // be empty, and a query against a page shard with no segments fails
+        // the whole round.
+        if !entry.sealed && !requests.is_empty() && manifest.page_children.first().is_some() {
+            let child = requests[0].child;
+            let width = stable_query_width(manifest.page_children.len());
+            let padded = requests.len().div_ceil(width) * width;
+            requests.extend((requests.len()..padded).map(|_| rows.dummy(child)));
+        }
         let answers = rows.fetch(store, &requests).await?;
         if answers.len() > requests.len()
             || answers.is_empty() && !requests.is_empty() && rows.stopped().is_none()
@@ -2927,8 +2999,9 @@ async fn walk_chains<S: WalletStore, R: RowSource>(
             }
             // Only the successfully returned prefix pays debt. A budget can
             // split this round, and a checkpoint/cold resume must retain the rest.
-            // If fetch refuses the round, no prefix is committed, exactly as for
-            // an honest fragment round whose local replies are discarded.
+            // An exchange-cap refusal keeps that prefix, including when the
+            // unsent tail is only padding. A content or transport refusal still
+            // discards the round, so an honest fragment round retries it.
             if let Some((child, count)) = walk.dummies {
                 let paid = answers.len().saturating_sub(start).min(end - start) as u32;
                 if paid > 0 {

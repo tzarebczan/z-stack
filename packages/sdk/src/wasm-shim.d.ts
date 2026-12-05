@@ -89,6 +89,7 @@ declare module "./generated/z_wasm.js" {
     nextHeight(): number;
     unifiedAddress(): string;
     transparentAddress(): string | undefined;
+    transparentScanScope(): string;
     nextUnifiedAddress(): string;
     attachSeed(mnemonic: string): void;
     recomputePools(): void;
@@ -170,6 +171,7 @@ declare module "./generated-mt/z_wasm.js" {
     nextHeight(): number;
     unifiedAddress(): string;
     transparentAddress(): string | undefined;
+    transparentScanScope(): string;
     nextUnifiedAddress(): string;
     attachSeed(mnemonic: string): void;
     recomputePools(): void;

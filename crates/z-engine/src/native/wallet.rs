@@ -3462,16 +3462,35 @@ impl NativeWallet {
             pending.push(r.map_err(|e| EngineError::WalletDb(format!("history row: {e}")))?);
         }
         drop(stmt);
-        let mut memo_work_status = None;
-        let mut out = Vec::with_capacity(pending.len());
-        for (txid, mut e) in pending {
+        let mut labeled = Vec::with_capacity(pending.len());
+        let mut blank = Vec::new();
+        for (txid, mut entry) in pending {
             let (memos, authenticated_empty) = memos_for_txid(&conn, &txid);
-            e.memos = memos;
-            e.memo_status = if !e.memos.is_empty() {
+            entry.memos = memos;
+            if entry.memos.is_empty() {
+                blank.push(txid);
+            }
+            labeled.push((txid, entry, authenticated_empty));
+        }
+        let work_status = if blank.is_empty() {
+            Some(std::collections::BTreeMap::new())
+        } else {
+            memo_status::work_for(
+                &conn,
+                &blank,
+                // Enrollment is durable, so a loopback URL on a source-bound
+                // handle still cannot fetch the row. `require_network_access`
+                // is the same gate `enhance_memos` uses.
+                self.network_access
+                    && crate::is_loopback_light_url(&self.server.as_url())
+                    && self.require_network_access().is_ok(),
+            )
+        };
+        let mut out = Vec::with_capacity(labeled.len());
+        for (txid, mut entry, authenticated_empty) in labeled {
+            entry.memo_status = if !entry.memos.is_empty() {
                 crate::MemoStatus::Available
             } else {
-                let work_status =
-                    memo_work_status.get_or_insert_with(|| memo_status::work(&conn, self.network));
                 work_status
                     .as_ref()
                     .and_then(|statuses| statuses.get(&TxId::from_bytes(txid)).copied())
@@ -3481,7 +3500,7 @@ impl NativeWallet {
                         crate::MemoStatus::Unknown
                     })
             };
-            out.push(e);
+            out.push(entry);
         }
         Ok(out)
     }

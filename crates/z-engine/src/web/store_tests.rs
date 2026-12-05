@@ -179,9 +179,89 @@ fn binary_snapshot_round_trips_legacy_state_and_rejects_bad_frames() {
     incorrect_identity[offset] = b't';
     assert!(WebWallet::from_snapshot(&incorrect_identity).is_err());
     assert!(WebWallet::from_snapshot(&binary[..binary.len() - 1]).is_err());
-    let mut trailing_bytes = binary;
+    let mut trailing_bytes = binary.clone();
     trailing_bytes.push(0);
     assert!(WebWallet::from_snapshot(&trailing_bytes).is_err());
+
+    let mut json: serde_json::Value = serde_json::from_slice(&legacy).unwrap();
+    let obj = json.as_object_mut().unwrap();
+    obj.remove("spendNotes");
+    obj.remove("pendingTxs");
+    obj.remove("transparentPir");
+    assert!(WebWallet::from_snapshot(&serde_json::to_vec(&json).unwrap()).is_ok());
+    // JSON still defaults these. Binary requires the keys the build persists.
+    // A native-only build does not write `transparentPir`, so it cannot be
+    // required there.
+    for key in ["spendNotes", "pendingTxs"] {
+        let err = snapshot_error(&binary_without_key(&binary, key));
+        assert!(err.contains("omits required state"), "{key}: {err}");
+    }
+    #[cfg(feature = "transparent-pir")]
+    {
+        let err = snapshot_error(&binary_without_key(&binary, "transparentPir"));
+        assert!(err.contains("omits required state"), "{err}");
+    }
+}
+
+fn binary_without_key(frame: &[u8], key: &str) -> Vec<u8> {
+    let rest = frame.strip_prefix(BINARY_SNAPSHOT_PREFIX).unwrap();
+    let (len_bytes, tail) = rest.split_first_chunk::<4>().unwrap();
+    let size = u32::from_le_bytes(*len_bytes) as usize;
+    let preview = &tail[..size];
+    let mut body = &tail[size..];
+    let mut value: ciborium::Value =
+        ciborium::de::from_reader_with_recursion_limit(&mut body, 64).unwrap();
+    assert!(body.is_empty());
+    value
+        .as_map_mut()
+        .unwrap()
+        .retain(|(name, _)| name.as_text() != Some(key));
+    let mut out = BINARY_SNAPSHOT_PREFIX.to_vec();
+    out.extend_from_slice(&(preview.len() as u32).to_le_bytes());
+    out.extend_from_slice(preview);
+    ciborium::into_writer(&value, &mut out).unwrap();
+    out
+}
+
+#[test]
+fn unknown_commitment_leaf_kind_is_rejected() {
+    let mut raw = vec![4u8];
+    raw.extend_from_slice(&1u32.to_le_bytes());
+    raw.extend_from_slice(&0u64.to_le_bytes());
+    assert!(decode_leaf_bytes(&raw)
+        .unwrap_err()
+        .contains("unknown commitment leaf kind"));
+
+    let w = wallet();
+    let mut json: serde_json::Value = serde_json::from_slice(&w.to_snapshot().unwrap()).unwrap();
+    json["saplingLeaves"] = serde_json::json!([{ "hash": "", "kind": 4 }]);
+    let err = snapshot_error(&serde_json::to_vec(&json).unwrap());
+    assert!(err.contains("unknown commitment leaf kind"), "{err}");
+
+    let mut encoded = String::new();
+    b64_encode(&raw, &mut encoded);
+    json["saplingLeaves"] = serde_json::Value::String(format!("{COMPACT_LEAVES_PREFIX}{encoded}"));
+    let err = snapshot_error(&serde_json::to_vec(&json).unwrap());
+    assert!(err.contains("unknown commitment leaf kind"), "{err}");
+}
+
+fn snapshot_error(bytes: &[u8]) -> String {
+    match WebWallet::from_snapshot(bytes) {
+        Ok(_) => panic!("expected snapshot to fail"),
+        Err(error) => error.to_string(),
+    }
+}
+
+#[test]
+fn recompute_pool_fields_keeps_the_tx_scan_index() {
+    let mut w = wallet();
+    let txid = [9u8; 32];
+    w.track_tx(&to_hex(&txid));
+    w.prepare_tx_scan_index();
+    assert!(w.is_tracked_tx(&txid));
+    w.recompute_pool_fields();
+    assert!(w.tx_scan_index.as_ref().unwrap().contains(&txid));
+    assert!(w.is_tracked_tx(&txid));
 }
 
 fn assert_pool_witness(
@@ -2728,23 +2808,24 @@ fn saved_trees_reload_live_and_scan_on_identically() {
     assert_pool_witness(&mut restored, &mut reference, "orchard", 4, 2);
 }
 
-/// Saved trees that do not match the scan position, or do not decode, are
-/// ignored: the wallet re-hashes at its next finalize as before.
+/// A saved tree for a different scan position is ignored and re-hashed. A
+/// shard that does not decode refuses the snapshot, so a later save cannot
+/// replace the unreadable bytes.
 #[test]
-fn mismatched_or_corrupt_saved_trees_are_ignored() {
+fn mismatched_saved_trees_are_rehashed_and_corrupt_ones_are_refused() {
     let (w, mut reference) = live_twins();
     let saved: serde_json::Value = serde_json::from_slice(&w.to_snapshot().unwrap()).unwrap();
     let mut stale = saved.clone();
     stale["liveTrees"]["orchardNext"] = serde_json::json!(4);
-    let mut corrupt = saved.clone();
+    let mut restored = WebWallet::from_snapshot(&serde_json::to_vec(&stale).unwrap()).unwrap();
+    assert!(!restored.sinsemilla_live);
+    restored.finalize_scan_trees().unwrap();
+    assert!(restored.sinsemilla_live);
+    assert_pool_witness(&mut restored, &mut reference, "orchard", 4, 1);
+
+    let mut corrupt = saved;
     corrupt["liveTrees"]["orchard"]["cap"] = serde_json::json!("ff");
-    for bad in [stale, corrupt] {
-        let mut restored = WebWallet::from_snapshot(&serde_json::to_vec(&bad).unwrap()).unwrap();
-        assert!(!restored.sinsemilla_live);
-        restored.finalize_scan_trees().unwrap();
-        assert!(restored.sinsemilla_live);
-        assert_pool_witness(&mut restored, &mut reference, "orchard", 4, 1);
-    }
+    assert!(WebWallet::from_snapshot(&serde_json::to_vec(&corrupt).unwrap()).is_err());
 }
 
 // ── Hardware signers through PCZTs ───────────────────────────────────────────

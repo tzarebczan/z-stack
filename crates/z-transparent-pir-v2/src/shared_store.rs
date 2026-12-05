@@ -181,4 +181,13 @@ impl WalletStore for SharedStore {
     fn entry_failures(&self, shard_id: u64, script: &[u8]) -> Result<u32, StoreError> {
         self.inner.borrow().entry_failures(shard_id, script)
     }
+    fn retain_live_revisions(
+        &mut self,
+        live: &std::collections::BTreeSet<String>,
+    ) -> Result<(), StoreError> {
+        self.update(|state| {
+            state.evict_stale_revisions(live);
+            Ok(())
+        })
+    }
 }

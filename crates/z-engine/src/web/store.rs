@@ -741,6 +741,9 @@ fn decode_leaf_bytes(bytes: &[u8]) -> std::result::Result<Vec<TreeLeaf>, String>
         }
         let flags = bytes[cursor];
         let kind = flags & 0x7f;
+        if kind > 3 {
+            return Err("unknown commitment leaf kind".into());
+        }
         let has_hash = (flags & 0x80) != 0;
         let height = u32::from_le_bytes(bytes[cursor + 1..cursor + 5].try_into().unwrap());
         let position = u64::from_le_bytes(bytes[cursor + 5..cursor + 13].try_into().unwrap());
@@ -1208,7 +1211,6 @@ impl WebWallet {
     /// Rebuild per-pool spent/received from notes + UTXOs. Source of truth for the classifier;
     /// do not persist a derived `type`.
     pub fn recompute_pool_fields(&mut self) {
-        self.tx_scan_index = None;
         let skip_pending: std::collections::HashSet<String> = self
             .txs
             .iter()
@@ -1391,6 +1393,17 @@ impl WebWallet {
 
     pub fn transparent_address(&self) -> Option<&str> {
         self.transparent_address.as_deref()
+    }
+
+    /// External, internal, and ephemeral transparent cursors. A compact-plus-PIR
+    /// completion is only valid for the scope that produced it.
+    pub fn transparent_scan_scope(&self) -> String {
+        format!(
+            "ext:{},int:{},eph:{}",
+            self.next_transparent_diversifier,
+            self.next_internal_taddr_index,
+            self.next_ephemeral_index
+        )
     }
 
     pub fn birthday(&self) -> u32 {
@@ -1657,10 +1670,31 @@ impl WebWallet {
             let identity: BinarySnapshotIdentity<'_> =
                 serde_json::from_slice(&tail[..size]).map_err(|_| invalid())?;
             let mut body = &tail[size..];
-            let snap: Snapshot = ciborium::de::from_reader_with_recursion_limit(&mut body, 64)
+            let value: ciborium::Value =
+                ciborium::de::from_reader_with_recursion_limit(&mut body, 64)
+                    .map_err(|e| EngineError::Message(format!("binary snapshot parse: {e}")))?;
+            if !body.is_empty() {
+                return Err(invalid());
+            }
+            let Some(map) = value.as_map() else {
+                return Err(invalid());
+            };
+            let has_key = |name: &str| map.iter().any(|(key, _)| key.as_text() == Some(name));
+            if !has_key("spendNotes") || !has_key("pendingTxs") {
+                return Err(EngineError::Message(
+                    "binary snapshot omits required state".into(),
+                ));
+            }
+            #[cfg(feature = "transparent-pir")]
+            if !has_key("transparentPir") {
+                return Err(EngineError::Message(
+                    "binary snapshot omits required state".into(),
+                ));
+            }
+            let snap: Snapshot = value
+                .deserialized()
                 .map_err(|e| EngineError::Message(format!("binary snapshot parse: {e}")))?;
-            if !body.is_empty()
-                || identity.magic != snap.magic
+            if identity.magic != snap.magic
                 || identity.network != snap.network
                 || identity.ufvk != snap.ufvk
                 || identity.unified_address != snap.unified_address
@@ -1685,6 +1719,15 @@ impl WebWallet {
                 "unsupported snapshot version {}",
                 snap.version
             )));
+        }
+        for leaves in [
+            &snap.sapling_leaves,
+            &snap.orchard_leaves,
+            &snap.ironwood_leaves,
+        ] {
+            if leaves.iter().any(|leaf| leaf.kind > 3) {
+                return Err(EngineError::Message("unknown commitment leaf kind".into()));
+            }
         }
         let legacy_positions = snap.version < 2;
         let live_trees = snap.live_trees.take();
@@ -1881,7 +1924,7 @@ impl WebWallet {
         // hashed trees load instead; without them catch-up hashes live
         // (selective shard scanning) and finalize_scan_trees / prove rebuilds.
         if let Some(live) = live_trees {
-            w.restore_live_trees(&live);
+            w.restore_live_trees(&live)?;
         }
         #[cfg(feature = "transparent-pir")]
         {
@@ -1908,26 +1951,21 @@ impl WebWallet {
         }))
     }
 
-    /// Use saved hashed trees when they belong to this scan position. Anything
-    /// else leaves the wallet to re-hash at its next finalize, as before.
-    fn restore_live_trees(&mut self, live: &StoredLiveTrees) -> bool {
+    /// Use saved hashed trees when they belong to this scan position. A position
+    /// mismatch leaves the wallet to re-hash at its next finalize. A shard that
+    /// cannot be decoded is an error: dropping it would let the next save erase
+    /// the unreadable trees.
+    fn restore_live_trees(&mut self, live: &StoredLiveTrees) -> Result<bool> {
         if live.scanned_height != self.scanned_height
             || live.sapling_next != self.sapling_next
             || live.orchard_next != self.orchard_next
             || live.ironwood_next != self.ironwood_next
         {
-            return false;
+            return Ok(false);
         }
-        let loaded = (|| -> Result<(SaplingTree, OrchardTree, OrchardTree)> {
-            Ok((
-                live_trees::load_tree(&live.sapling, TREE_CHECKPOINTS)?,
-                live_trees::load_tree(&live.orchard, TREE_CHECKPOINTS)?,
-                live_trees::load_tree(&live.ironwood, TREE_CHECKPOINTS)?,
-            ))
-        })();
-        let Ok((sapling, orchard, ironwood)) = loaded else {
-            return false;
-        };
+        let sapling = live_trees::load_tree(&live.sapling, TREE_CHECKPOINTS, self.sapling_next)?;
+        let orchard = live_trees::load_tree(&live.orchard, TREE_CHECKPOINTS, self.orchard_next)?;
+        let ironwood = live_trees::load_tree(&live.ironwood, TREE_CHECKPOINTS, self.ironwood_next)?;
         // Every live pool must answer a root at the scanned height.
         let at = BlockHeight::from_u32(self.scanned_height);
         let answers = |bit: u8, root: bool| live.pools & bit == 0 || root;
@@ -1941,14 +1979,14 @@ impl WebWallet {
             IRONWOOD_LIVE,
             matches!(ironwood.root_at_checkpoint_id(&at), Ok(Some(_))),
         )) {
-            return false;
+            return Ok(false);
         }
         self.sapling_tree = sapling;
         self.orchard_tree = orchard;
         self.ironwood_tree = ironwood;
         self.live_pools = live.pools;
         self.sinsemilla_live = true;
-        true
+        Ok(true)
     }
 
     pub fn history(&self, limit: usize) -> Vec<HistoryEntry> {
@@ -5838,8 +5876,9 @@ fn leaf_from_ret(
     }
 }
 
-fn ret_from_leaf(leaf: &TreeLeaf) -> Retention<BlockHeight> {
-    match leaf.kind {
+fn ret_from_leaf(leaf: &TreeLeaf) -> Result<Retention<BlockHeight>> {
+    Ok(match leaf.kind {
+        0 => Retention::Ephemeral,
         1 => Retention::Marked,
         2 => Retention::Checkpoint {
             id: BlockHeight::from_u32(leaf.height),
@@ -5849,22 +5888,22 @@ fn ret_from_leaf(leaf: &TreeLeaf) -> Retention<BlockHeight> {
             id: BlockHeight::from_u32(leaf.height),
             marking: Marking::Marked,
         },
-        _ => Retention::Ephemeral,
-    }
+        _ => return Err(EngineError::Message("unknown commitment leaf kind".into())),
+    })
 }
 
 fn sapling_from_leaf(leaf: &TreeLeaf) -> Result<(sapling::Node, Retention<BlockHeight>)> {
     let b = bytes32(&leaf.hash)?;
     let node = Option::from(sapling::Node::from_bytes(b))
         .ok_or_else(|| EngineError::Message("sapling node".into()))?;
-    Ok((node, ret_from_leaf(leaf)))
+    Ok((node, ret_from_leaf(leaf)?))
 }
 
 fn orchard_from_leaf(leaf: &TreeLeaf) -> Result<(MerkleHashOrchard, Retention<BlockHeight>)> {
     let b = bytes32(&leaf.hash)?;
     let node = Option::from(MerkleHashOrchard::from_bytes(&b))
         .ok_or_else(|| EngineError::Message("orchard node".into()))?;
-    Ok((node, ret_from_leaf(leaf)))
+    Ok((node, ret_from_leaf(leaf)?))
 }
 
 fn bytes32(s: &str) -> Result<[u8; 32]> {

@@ -10,7 +10,7 @@ use crate::store::{
     StoredEvent, WalletStore,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use transparent_events::{TransparentEvent, Txid};
 
 /// Default bound on pending page retrievals a commit may leave.
@@ -73,6 +73,36 @@ impl MemoryStore {
                 existing.required_from = floor;
             }
         }
+    }
+
+    pub(crate) fn evict_stale_revisions(&mut self, live: &BTreeSet<String>) {
+        let mut revisions = live.clone();
+        for ranges in self.state.coverage.values() {
+            for range in ranges {
+                revisions.insert(range.revision_digest.clone());
+            }
+        }
+        for pending in self.state.pending.values() {
+            revisions.insert(pending.revision_digest.clone());
+        }
+        self.state
+            .filters
+            .retain(|digest, _| revisions.contains(digest));
+        self.state
+            .setups
+            .retain(|key, _| revisions.contains(&key.revision_digest));
+        let mut shards = BTreeSet::new();
+        for ranges in self.state.coverage.values() {
+            for range in ranges {
+                shards.insert(range.shard_id);
+            }
+        }
+        for pending in self.state.pending.values() {
+            shards.insert(pending.shard_id);
+        }
+        self.state
+            .runs
+            .retain(|_, run| shards.contains(&run.shard_id));
     }
 
     pub(crate) fn retain_scope(&mut self, scripts: &std::collections::BTreeSet<Vec<u8>>) {
@@ -524,6 +554,11 @@ impl WalletStore for MemoryStore {
         Ok(self.state.commits)
     }
 
+    fn retain_live_revisions(&mut self, live: &BTreeSet<String>) -> Result<(), StoreError> {
+        self.evict_stale_revisions(live);
+        Ok(())
+    }
+
     fn entry_failures(&self, shard_id: u64, script: &[u8]) -> Result<u32, StoreError> {
         Ok(self
             .state
@@ -531,5 +566,112 @@ impl WalletStore for MemoryStore {
             .get(&(shard_id, script.to_vec()))
             .copied()
             .unwrap_or(0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::Table;
+    use crate::store::RunCursor;
+
+    fn setup(revision: &str) -> (SetupKey, SetupBlob) {
+        (
+            SetupKey {
+                set_digest: "set".into(),
+                revision_digest: revision.into(),
+                table: Table::Directory,
+                segment: 0,
+            },
+            SetupBlob {
+                public_params_base64: "params".into(),
+                public_params_sha256: "digest".into(),
+            },
+        )
+    }
+
+    fn coverage(shard_id: u64, revision: &str) -> CoverageRange {
+        CoverageRange {
+            script: b"script".to_vec(),
+            start_height: 1,
+            end_height: 2,
+            kind: CoverageKind::Settled,
+            shard_id,
+            revision_digest: revision.into(),
+            terminal_block_hash: String::new(),
+            source_anchor: None,
+        }
+    }
+
+    fn pending(shard_id: u64, revision: &str) -> PendingPages {
+        PendingPages {
+            id: None,
+            shard_id,
+            revision_digest: revision.into(),
+            script: b"script".to_vec(),
+            cursor: RunCursor {
+                child: 0,
+                row: 0,
+                older_runs: None,
+            },
+            carried: Vec::new(),
+            fragments: Vec::new(),
+            dummy_debt: None,
+            attempts: 0,
+            target_anchor: None,
+        }
+    }
+
+    fn run(name: &str, shard_id: u64) -> ((String, Vec<u8>), CachedRun) {
+        let cached = CachedRun {
+            child_digest: name.into(),
+            script: b"script".to_vec(),
+            shard_id,
+            events: Vec::new(),
+            older: None,
+        };
+        ((name.into(), cached.script.clone()), cached)
+    }
+
+    #[test]
+    fn evict_stale_revisions_keeps_referenced_cache_only() {
+        let mut store = MemoryStore::new();
+        for revision in ["map", "covered", "owed", "stale"] {
+            store
+                .state
+                .filters
+                .insert(revision.into(), ("hash".into(), false, vec![1]));
+            let (key, blob) = setup(revision);
+            store.state.setups.insert(key, blob);
+        }
+        store
+            .state
+            .coverage
+            .insert(b"script".to_vec(), vec![coverage(3, "covered")]);
+        store.state.pending.insert(1, pending(7, "owed"));
+        for (shard, name) in [(3, "settled"), (7, "walking"), (9, "orphan")] {
+            let (key, cached) = run(name, shard);
+            store.state.runs.insert(key, cached);
+        }
+
+        let live = BTreeSet::from(["map".to_string()]);
+        store.evict_stale_revisions(&live);
+
+        let kept_filters: Vec<_> = store.state.filters.keys().cloned().collect();
+        assert_eq!(kept_filters, ["covered", "map", "owed"]);
+        let kept_setups: Vec<_> = store
+            .state
+            .setups
+            .keys()
+            .map(|key| key.revision_digest.clone())
+            .collect();
+        assert_eq!(kept_setups, ["covered", "map", "owed"]);
+        let kept_runs: Vec<_> = store
+            .state
+            .runs
+            .values()
+            .map(|cached| cached.shard_id)
+            .collect();
+        assert_eq!(kept_runs, [3, 7]);
     }
 }

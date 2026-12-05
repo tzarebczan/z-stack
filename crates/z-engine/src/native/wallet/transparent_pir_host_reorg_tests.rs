@@ -918,7 +918,10 @@ fn seed_debt(
             Step::Checkpoint { checkpoint } => {
                 apply(&checkpoint);
                 pass.acknowledge(&checkpoint.checkpoint_id).unwrap();
-                if pages == 1 {
+                // An unsealed round is padded, so the debt checkpoint can
+                // follow more than one page query. It still has to arrive
+                // before the pass stops, with the owed cover still open.
+                if pages >= 1 {
                     assert!(checkpoint.pending_pages > 0);
                     assert!(!checkpoint.complete);
                     pass.cancel();

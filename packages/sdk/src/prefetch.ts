@@ -111,7 +111,7 @@ export function createBlockPrefetch(opts: BlockPrefetchOpts): BlockPrefetch {
       let end = Math.min(opts.tip, start + opts.batch - 1);
       if (alignGrid > 0 && end < opts.tip) {
         const aligned = end - (end % alignGrid);
-        if (aligned >= start) end = aligned;
+        if (aligned > start) end = aligned;
       }
       nextFetch = end + 1;
       inFlight += 1;
