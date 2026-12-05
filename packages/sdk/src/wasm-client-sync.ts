@@ -307,7 +307,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     });
     const drainDeferred = async () => {
       if (!source.deferredOutputCount) return 0;
-      let remaining = await source.deferredOutputCount();
+      const remaining = await source.deferredOutputCount();
       if (remaining === 0) {
         await source.setDeferLargeOutputs?.(false);
         return 0;
@@ -324,24 +324,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
         percent: 96,
         message: "The balance stays pending until this check finishes",
       });
-      let found = 0;
-      // Callers save when the drain finishes. A crash before that checkpoint
-      // retries the same queue. The full snapshot is not written every 32 outputs.
-      let sincePersist = 0;
-      while (remaining > 0) {
-        if (cancelled()) throw new Error("sync cancelled");
-        found += await source.decryptDeferred(Math.min(32, remaining));
-        const next = await source.deferredOutputCount();
-        if (next >= remaining) throw new Error("sync cannot finish verifying received notes");
-        sincePersist += remaining - next;
-        remaining = next;
-        if (sincePersist >= 256) {
-          await ctx.persist();
-          sincePersist = 0;
-        }
-      }
-      await source.setDeferLargeOutputs?.(false);
-      return found;
+      return drainDeferredQueue(source, cancelled, "sync cancelled");
     };
     if (start > tip) {
       await seedBirthdayTrees(undefined, recovery, signal);
@@ -1517,6 +1500,38 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     return run;
   }
 
+  async function drainDeferredQueue(
+    source: NonNullable<typeof ctx.session>,
+    isCancelled: () => boolean,
+    cancelMessage: string,
+  ): Promise<number> {
+    if (!source.deferredOutputCount) return 0;
+    let remaining = await source.deferredOutputCount();
+    if (remaining === 0) {
+      await source.setDeferLargeOutputs?.(false);
+      return 0;
+    }
+    if (!source.decryptDeferred) throw new Error("sync cannot finish verifying received notes");
+    let found = 0;
+    // Callers save when the drain finishes. A crash before that checkpoint
+    // retries the same queue. The full snapshot is not written every 32 outputs.
+    let sincePersist = 0;
+    while (remaining > 0) {
+      if (isCancelled()) throw new Error(cancelMessage);
+      found += await source.decryptDeferred(Math.min(32, remaining));
+      const next = await source.deferredOutputCount();
+      if (next >= remaining) throw new Error("sync cannot finish verifying received notes");
+      sincePersist += remaining - next;
+      remaining = next;
+      if (sincePersist >= 256) {
+        await ctx.persist();
+        sincePersist = 0;
+      }
+    }
+    await source.setDeferLargeOutputs?.(false);
+    return found;
+  }
+
   function fetchMemos(): Promise<WalletSnapshot> {
     if (ctx.rescanning) return Promise.reject(new WalletError("busy", "rescan is in progress"));
     ctx.currentSession();
@@ -1537,6 +1552,19 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       await ctx.refreshIfStale(source, operation);
       ctx.assertSource(operation, source);
       if (epoch !== runtime.runtimeState.wasmSyncEpoch) throw new Error("memo fetch cancelled");
+      // An interrupted sync can leave receipts queued. Shared memo coverage
+      // must not move past them, and this call has to decrypt them first so
+      // their memos are still found.
+      const queued = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
+      if (queued > 0) {
+        const deferredFound = await drainDeferredQueue(source, () => {
+          return epoch !== runtime.runtimeState.wasmSyncEpoch || operation.signal.aborted;
+        }, "memo fetch cancelled");
+        if (deferredFound > 0) await source.recomputePools();
+        await ctx.persist();
+        ctx.assertSource(operation, source);
+        if (epoch !== runtime.runtimeState.wasmSyncEpoch) throw new Error("memo fetch cancelled");
+      }
       await refreshPrivateEnhance(operation.signal, true);
       if (ctx.memoFetch === "shared" || ctx.memoFetch === "shared-sequential") {
         await refreshPublicData(operation.signal, true);

@@ -11,7 +11,7 @@ use super::framed::SERIAL_SCAN_MAX_BLOCKS;
 use super::store::{TrackedNote, WebWallet};
 use super::{decode_delimited, to_hex};
 use crate::error::{EngineError, Result};
-use crate::scan::compact_has_shielded;
+use crate::scan::{compact_commitment_counts, compact_has_shielded};
 use prost::Message;
 use rayon::prelude::*;
 use zcash_client_backend::{
@@ -343,7 +343,7 @@ impl WebWallet {
             });
         }
 
-        if self.defer_large_outputs && deferred_scan::block_should_defer(&block) {
+        if self.should_defer_block(&block) {
             let ingested = self.ingest_deferred_block(block)?;
             self.note_included(height, block_time, &block_txids);
             self.set_scanned(
@@ -478,9 +478,32 @@ impl WebWallet {
 
         let mut heads = Vec::with_capacity(n);
         let mut deferred_blocks: Vec<Option<CompactBlock>> = (0..n).map(|_| None).collect();
+        // A later nullifier in this batch decrypts the queue before it is
+        // matched. Leaving the preceding block on the Rayon path avoids a
+        // serial replay of a transaction this batch is about to reveal.
+        let later_reveals: Vec<bool> = (0..n)
+            .map(|i| blocks[i + 1..].iter().any(deferred_scan::block_can_spend))
+            .collect();
+        let mut queued_outputs = self.deferred.len();
+        // Metadata for the whole batch is already filled from the cursors at
+        // the first block. Later blocks continue the size those earlier blocks
+        // will append, which `should_defer_block` cannot see yet.
+        let (mut expect_sap, mut expect_orch, mut expect_iron) = self.append_cursors();
         for (i, block) in blocks.into_iter().enumerate() {
             let height = block.height as u32;
             let shielded = compact_has_shielded(&block);
+            let (add_sap, add_orch, add_iron) = compact_commitment_counts(&block);
+            let continues =
+                deferred_scan::block_continues_at(&block, expect_sap, expect_orch, expect_iron);
+            if continues {
+                expect_sap = expect_sap.saturating_add(u64::from(add_sap));
+                expect_orch = expect_orch.saturating_add(u64::from(add_orch));
+                expect_iron = expect_iron.saturating_add(u64::from(add_iron));
+            } else if let Some(meta) = &block.chain_metadata {
+                expect_sap = u64::from(meta.sapling_commitment_tree_size);
+                expect_orch = u64::from(meta.orchard_commitment_tree_size);
+                expect_iron = u64::from(meta.ironwood_commitment_tree_size);
+            }
             let enhance = super::private_enhance::candidates(&block);
             let (sap, orch, iron) = match &block.chain_metadata {
                 Some(m) => (
@@ -518,7 +541,17 @@ impl WebWallet {
                         txids.push(to_hex(&tx.txid));
                     }
                 }
-                let defer = self.defer_large_outputs && deferred_scan::block_should_defer(&block);
+                let mut defer = self.defer_large_outputs
+                    && queued_outputs < deferred_scan::DEFERRED_QUEUE_LIMIT
+                    && deferred_scan::block_should_defer(&block)
+                    && (self.trees_ready() || continues);
+                if defer && later_reveals[i] {
+                    defer = false;
+                }
+                if defer {
+                    queued_outputs =
+                        queued_outputs.saturating_add(deferred_scan::deferred_output_count(&block));
+                }
                 heads.push(Head {
                     height,
                     time: block.time,

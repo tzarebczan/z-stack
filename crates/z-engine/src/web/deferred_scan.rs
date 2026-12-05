@@ -78,6 +78,45 @@ fn tx_defers(tx: &CompactTx) -> bool {
         || tx.ironwood_actions.len() > DEFERRED_OUTPUT_LIMIT
 }
 
+/// Queued compact outputs kept across catch-up. One large transaction may
+/// cross this. The next large transaction is decrypted immediately so an
+/// output-only range cannot grow the snapshot without a bound.
+pub(crate) const DEFERRED_QUEUE_LIMIT: usize = 1024;
+
+pub(super) fn deferred_output_count(block: &CompactBlock) -> usize {
+    block
+        .vtx
+        .iter()
+        .filter(|tx| tx_defers(tx))
+        .map(|tx| tx.outputs.len() + tx.actions.len() + tx.ironwood_actions.len())
+        .sum()
+}
+
+/// True when this block's commitments begin at `sap` / `orch` / `iron`.
+/// Missing metadata is filled from the wallet cursors during ingest, so it
+/// continues. A batch passes the size those cursors will have after the
+/// earlier blocks in that batch, which are not appended yet.
+pub(super) fn block_continues_at(block: &CompactBlock, sap: u64, orch: u64, iron: u64) -> bool {
+    let Some(meta) = block.chain_metadata.as_ref() else {
+        return true;
+    };
+    let (sap_count, orch_count, iron_count) = compact_commitment_counts(block);
+    let (Some(sap_start), Some(orch_start), Some(iron_start)) = (
+        meta.sapling_commitment_tree_size.checked_sub(sap_count),
+        meta.orchard_commitment_tree_size.checked_sub(orch_count),
+        meta.ironwood_commitment_tree_size.checked_sub(iron_count),
+    ) else {
+        return false;
+    };
+    sap == u64::from(sap_start) && orch == u64::from(orch_start) && iron == u64::from(iron_start)
+}
+
+/// True when this block's commitments continue the wallet's note cursors.
+pub(super) fn block_continues_cursors(wallet: &WebWallet, block: &CompactBlock) -> bool {
+    let (sap, orch, iron) = wallet.append_cursors();
+    block_continues_at(block, sap, orch, iron)
+}
+
 fn tx_has_outputs(tx: &CompactTx) -> bool {
     !tx.outputs.is_empty() || !tx.actions.is_empty() || !tx.ironwood_actions.is_empty()
 }
@@ -565,6 +604,20 @@ impl WebWallet {
     /// Opt in for this process only. The queue itself is what a snapshot keeps.
     pub fn set_defer_large_outputs(&mut self, enabled: bool) {
         self.defer_large_outputs = enabled;
+    }
+
+    /// Large outputs wait only when this wallet can record their positions.
+    /// A history-only restore has no birthday frontier: its cursors stay at
+    /// zero while the chain reports the real tree size, and the immediate
+    /// scan path already accepts that block. A full queue stays there too.
+    pub(crate) fn should_defer_block(&self, block: &CompactBlock) -> bool {
+        if !self.defer_large_outputs
+            || self.deferred.len() >= DEFERRED_QUEUE_LIMIT
+            || !block_should_defer(block)
+        {
+            return false;
+        }
+        self.trees_ready() || block_continues_cursors(self, block)
     }
 
     /// Queued compact outputs still waiting for trial decryption.

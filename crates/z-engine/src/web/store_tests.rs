@@ -3286,6 +3286,22 @@ fn shared_memo_ranges_verify_all_transactions_and_decrypt_only_local_matches() {
             assert!(recipient.apply_shared_memos(&invalid.to_string()).is_err());
             assert_eq!(recipient.to_snapshot().unwrap(), before);
         }
+        recipient.deferred.push_back(DeferredOutput {
+            pool: "orchard".into(),
+            height: birthday,
+            txid: "11".repeat(32),
+            index: 0,
+            position: 0,
+            commitment: String::new(),
+            ephemeral_key: String::new(),
+            ciphertext: String::new(),
+            nullifier: String::new(),
+            block_time: 0,
+        });
+        recipient.apply_shared_memos(&bundle.to_string()).unwrap();
+        assert_eq!(recipient.memo_next_height(), birthday);
+        assert_eq!(recipient.history(1)[0].memos, vec!["shared private memo"]);
+        recipient.deferred.clear();
         recipient.apply_shared_memos(&bundle.to_string()).unwrap();
         assert_eq!(
             recipient.history(10).len(),

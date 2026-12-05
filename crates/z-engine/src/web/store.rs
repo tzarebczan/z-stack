@@ -1264,6 +1264,11 @@ impl WebWallet {
         self.ironwood_next = ironwood;
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_trees_ready(&mut self, ready: bool) {
+        self.trees_ready = ready;
+    }
+
     /// Compact-block tree sizes at the current scan frontier (birthday GetTreeState or last apply).
     pub(crate) fn frontier_tree_sizes(&self) -> (u32, u32, u32) {
         if let Some(p) = &self.prior {
