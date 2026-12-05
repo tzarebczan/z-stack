@@ -222,11 +222,42 @@ test("signs a domain-only typed data request without reading message", async () 
       account.signAuthorization(parameters),
   };
   const domain = { name: "Test", version: "1", chainId: 84532 } as const;
-  const signature = await simple7702Owner(custom).signTypedData({
+  const signature = await simple7702Owner(custom, { domainOnly: "digest" }).signTypedData({
     domain,
     primaryType: "EIP712Domain",
   });
   expect(readMessage).toBe(false);
+  expect(
+    getAddress(await recoverTypedDataAddress({ domain, primaryType: "EIP712Domain", signature })),
+  ).toBe(account.address);
+});
+
+test("domain-only typed data stays on the signer typed-data path", async () => {
+  const account = mnemonicToAccount(generateMnemonic(english));
+  let blindSigned = false;
+  const custom = {
+    address: account.address,
+    publicKey: account.publicKey,
+    sign: () => {
+      blindSigned = true;
+      throw new Error("blind signing disabled");
+    },
+    signMessage: (parameters: { message: string | { raw: Hex } }) => account.signMessage(parameters),
+    signTypedData: (parameters: Parameters<typeof account.signTypedData>[0]) =>
+      account.signTypedData(parameters),
+    signTransaction: (
+      transaction: Parameters<typeof account.signTransaction>[0],
+      options?: Parameters<typeof account.signTransaction>[1],
+    ) => account.signTransaction(transaction, options),
+    signAuthorization: (parameters: Parameters<typeof account.signAuthorization>[0]) =>
+      account.signAuthorization(parameters),
+  };
+  const domain = { name: "Test", version: "1", chainId: 84532 } as const;
+  const signature = await simple7702Owner(custom).signTypedData({
+    domain,
+    primaryType: "EIP712Domain",
+  });
+  expect(blindSigned).toBe(false);
   expect(
     getAddress(await recoverTypedDataAddress({ domain, primaryType: "EIP712Domain", signature })),
   ).toBe(account.address);

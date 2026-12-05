@@ -53,16 +53,18 @@ The account path is `m/44'/60'/0'/0/0`. `deriveBaseAccount(...).getHdKey()` retu
 2.58.10 shares. It is not viem's `HDKey` class, so it cannot be passed to a
 helper typed as `HDAccount`. Authorization signing
 accepts either `address` or `contractAddress`, not both. Preset chains expose
-the explorer, multicall address, testnet flag, source chain id, portal address,
-and L1 standard bridge address. The bridge and the portal are keyed by that
-source chain id. The named presets keep chain ids `8453` and `84532`, and
-Sepolia stays `testnet: true`. Account signing rejects a numeric message and a
-decimal transaction value. Typed data keeps viem's relationship between
-`types`, `primaryType`, and `message`. A custom transaction serializer may take
-the signature as its second argument and may describe its own transaction
-fields. A wrapped owner rejects a missing hash, a decimal transaction value,
-and an empty typed-data object. A domain-only EIP-712 request is signed from
-the domain hash and is not passed to a signer as a message. OP Stack receipt fields such as `l1Fee` stay on viem's own `base` and
+the explorer, multicall address, testnet flag, source chain id, portal, L1
+standard bridge, dispute game factory, and L2 output oracle. Those four
+contracts are keyed by that source chain id. The named presets keep chain ids
+`8453` and `84532`, and Sepolia stays `testnet: true`. Account signing rejects
+a numeric message and a decimal transaction value. Typed data keeps viem's
+relationship between `types`, `primaryType`, and `message`. A custom
+transaction serializer may take the signature as its second argument and may
+describe its own transaction fields. A wrapped owner rejects a missing hash, a
+decimal transaction value, and an empty typed-data object. A domain-only
+EIP-712 request uses the signer's typed-data method. Digest signing of that
+request is an explicit option for a signer that cannot accept a missing
+message. OP Stack receipt fields such as `l1Fee` stay on viem's own `base` and
 `baseSepolia` chain objects. Your existing Zcash recovery phrase can
 produce this Base account, so users need no separate recovery secret. Reusing
 one phrase also means compromise affects both wallets. EVM addresses, balances

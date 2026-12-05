@@ -58,10 +58,18 @@ export interface Base7702Owner {
   signAuthorization(parameters: BaseAuthorizationRequest): Promise<BaseSignedAuthorization>;
 }
 
-/** Forward the existing signer. Never extract its key. */
-export function simple7702Owner(account: BaseLocalAccount): Base7702Owner {
+/**
+ * Forward the existing signer. Never extract its key.
+ * A domain separator stays on `signTypedData`. `domainOnly: "digest"` signs
+ * the domain hash instead, for a signer that rejects a request with no message.
+ */
+export function simple7702Owner(
+  account: BaseLocalAccount,
+  options?: { readonly domainOnly?: "typed-data" | "digest" | undefined },
+): Base7702Owner {
   if (!account.signAuthorization)
     throw new Error("The selected signer cannot sign EIP-7702 authorizations.");
+  const domainOnly = options?.domainOnly ?? "typed-data";
   return Object.freeze({
     address: account.address,
     publicKey: account.publicKey,
@@ -76,9 +84,11 @@ export function simple7702Owner(account: BaseLocalAccount): Base7702Owner {
       const typedData extends TypedData | Record<string, unknown>,
       primaryType extends keyof typedData | "EIP712Domain" = keyof typedData,
     >(parameters: BaseTypedDataRequest<typedData, primaryType>) {
-      // A domain separator has no message. Hash it and sign that hash so a
-      // custom signer is not handed a request it will read `message` from.
-      if (parameters.primaryType === "EIP712Domain" && parameters.message === undefined) {
+      if (
+        domainOnly === "digest" &&
+        parameters.primaryType === "EIP712Domain" &&
+        parameters.message === undefined
+      ) {
         return account.sign({ hash: hashTypedData(parameters) });
       }
       return account.signTypedData(parameters);

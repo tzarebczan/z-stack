@@ -1,6 +1,7 @@
 import { BaseError } from "./errors";
-import { getAddress, isAddress, zeroAddress, type Address } from "viem";
+import { getAddress, isAddress, zeroAddress, type Address, type Chain } from "viem";
 import { base, baseSepolia } from "viem/chains";
+import type { GetGamesParameters, GetTimeToFinalizeParameters } from "viem/op-stack";
 
 /** Chain fields that stay assignable to the Chain type of viem 2.58.10. */
 export interface BaseChainDefinition {
@@ -41,53 +42,43 @@ export interface BaseChainPreset extends BaseChainDefinition {
     };
   };
   /**
-   * `multicall3` is one address. `portal` and `l1StandardBridge` are keyed by
-   * the L1 source id: Ethereum mainnet for Base, Sepolia for Base Sepolia.
-   * OP Stack receipt formatters are not in this type. A client that needs
-   * `l1Fee` uses viem's `base` or `baseSepolia` object.
+   * `multicall3` is one address. Portal, standard bridge, dispute game factory,
+   * and output oracle are keyed by the L1 source id: Ethereum mainnet for Base,
+   * Sepolia for Base Sepolia. OP Stack receipt formatters are not in this type.
+   * A client that needs `l1Fee` uses viem's `base` or `baseSepolia` object.
    */
   readonly contracts: {
-    readonly multicall3: {
-      readonly address: Address;
-      readonly blockCreated?: number | undefined;
-    };
-    readonly portal: {
-      readonly [sourceId: number]:
-        | {
-            readonly address: Address;
-            readonly blockCreated?: number | undefined;
-          }
-        | undefined;
-    };
-    readonly l1StandardBridge: {
-      readonly [sourceId: number]:
-        | {
-            readonly address: Address;
-            readonly blockCreated?: number | undefined;
-          }
-        | undefined;
-    };
+    readonly multicall3: BaseSourceContract;
+    readonly portal: BaseSourceContracts;
+    readonly l1StandardBridge: BaseSourceContracts;
+    readonly disputeGameFactory: BaseSourceContracts;
+    readonly l2OutputOracle: BaseSourceContracts;
   };
   readonly sourceId: number;
   readonly testnet?: boolean | undefined;
 }
 
-/** Preset whose portal entry for `Id` is present. */
+type BaseSourceContract = {
+  readonly address: Address;
+  readonly blockCreated?: number | undefined;
+};
+
+type BaseSourceContracts = {
+  readonly [sourceId: number]: BaseSourceContract | undefined;
+};
+
+type RequiredSourceContracts<Id extends number> = {
+  readonly [Key in Id]: BaseSourceContract;
+};
+
+/** Preset whose L1 contract entries for `Id` are present. */
 export type BasePresetChain<Id extends number> = BaseChainPreset & {
   readonly sourceId: Id;
   readonly contracts: BaseChainPreset["contracts"] & {
-    readonly portal: {
-      readonly [Key in Id]: {
-        readonly address: Address;
-        readonly blockCreated?: number | undefined;
-      };
-    };
-    readonly l1StandardBridge: {
-      readonly [Key in Id]: {
-        readonly address: Address;
-        readonly blockCreated?: number | undefined;
-      };
-    };
+    readonly portal: RequiredSourceContracts<Id>;
+    readonly l1StandardBridge: RequiredSourceContracts<Id>;
+    readonly disputeGameFactory: RequiredSourceContracts<Id>;
+    readonly l2OutputOracle: RequiredSourceContracts<Id>;
   };
 };
 
@@ -163,3 +154,27 @@ export function freezeBaseNetwork(input: BaseNetwork): Readonly<BaseFrozenNetwor
     throw new BaseError("invalid_configuration");
   return Object.freeze({ ...freezeBaseChain(input), rpcUrl: input.rpcUrl });
 }
+
+type Expect<T extends true> = T;
+type Assignable<A, B> = [A] extends [B] ? true : false;
+type WithdrawalTarget<T> = Extract<T, { targetChain: unknown }> extends { targetChain: infer Target }
+  ? Target
+  : never;
+
+type _MainnetGames = Expect<
+  Assignable<BaseMainnetChain, WithdrawalTarget<GetGamesParameters<Chain & { id: 1 }>>>
+>;
+type _SepoliaGames = Expect<
+  Assignable<BaseSepoliaChain, WithdrawalTarget<GetGamesParameters<Chain & { id: 11155111 }>>>
+>;
+type _MainnetFinalize = Expect<
+  Assignable<BaseMainnetChain, WithdrawalTarget<GetTimeToFinalizeParameters<Chain & { id: 1 }>>>
+>;
+type _SepoliaFinalize = Expect<
+  Assignable<
+    BaseSepoliaChain,
+    WithdrawalTarget<GetTimeToFinalizeParameters<Chain & { id: 11155111 }>>
+  >
+>;
+type _WithdrawalTargets = [_MainnetGames, _SepoliaGames, _MainnetFinalize, _SepoliaFinalize];
+void 0 as unknown as _WithdrawalTargets;
