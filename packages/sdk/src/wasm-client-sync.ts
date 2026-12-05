@@ -404,10 +404,19 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       }
       const stillQueued = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
       if (stillQueued > 0) {
-        await recordDeferred();
+        const drained = await recordDeferred();
         if (cancelled()) throw new Error("sync cancelled");
         const again = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
         if (again > 0) throw new Error("sync cannot finish verifying received notes");
+        // The bound stopped before this drain. The receipts it verified still
+        // need the configured lookup. A queue adopted by that lookup stays
+        // unverified instead of being saved without memos.
+        if (drained) {
+          await discoverConfiguredMemos();
+          if (cancelled()) throw new Error("sync cancelled");
+          const trailing = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
+          if (trailing > 0) throw new Error("sync cannot finish verifying received notes");
+        }
       }
       if (cancelled()) throw new Error("sync cancelled");
     };
@@ -1212,6 +1221,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
   }
 
   let lastSharedTipBucketEnd = 0;
+  let sharedTipEpoch = ctx.stateEpoch;
   let privateTxLock: Promise<unknown> | null = null;
 
   async function refreshPrivateEnhance(signal: AbortSignal, manual = false): Promise<void> {
@@ -1259,6 +1269,12 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
         const width = Math.min(10, Math.max(2, ctx.maxSharedMemoBlocksPerRequest));
         if (scanned >= width) {
           const end = Math.floor(scanned / width) * width;
+          // A checkpoint adopted after the previous read can hold receipts in
+          // the same bucket. The end height alone is not enough to skip it.
+          if (ctx.stateEpoch !== sharedTipEpoch) {
+            lastSharedTipBucketEnd = 0;
+            sharedTipEpoch = ctx.stateEpoch;
+          }
           if (end >= width && end > lastSharedTipBucketEnd) {
             const start = end - width + 1;
             const json = await abortable(wait, () => ctx.transport.sharedMemos!(start, end, wait));
@@ -1268,7 +1284,8 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
             }
             await source.applyPrivateTxBucket(json);
             await ctx.persist();
-            lastSharedTipBucketEnd = end;
+            if (ctx.stateEpoch !== sharedTipEpoch) lastSharedTipBucketEnd = 0;
+            else lastSharedTipBucketEnd = end;
           }
         }
       }
@@ -1751,6 +1768,9 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
           await persistMemo();
           ctx.assertSource(operation, source);
           if (epoch !== runtime.runtimeState.wasmSyncEpoch) throw new Error("memo fetch cancelled");
+          await discoverMemos();
+          const trailing = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
+          if (trailing > 0) throw new Error("memo fetch cannot finish verifying received notes");
         }
       }
       if (walletStorageAvailable() && await readWalletGeneration(operation.signal) !== ctx.storageGeneration) {

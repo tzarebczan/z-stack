@@ -80,6 +80,13 @@ function harness(opts: {
    */
   adoptOnNthMemo?: number;
   adoptOnNthMemoQueue?: number;
+  /** Bump the session epoch when `adoptAfterZeroReads` adopts a queue. */
+  bumpEpochOnAdopt?: boolean;
+  /** Provide Enhance and count each shared near-tip bucket read. */
+  enhance?: boolean;
+  /** Adopt this many times from an empty memo lookup, then stop. */
+  memoAdopts?: number;
+  memoAdoptQueue?: number;
 }) {
   const ops: string[] = [];
   let queued = opts.initialQueue ?? 0;
@@ -92,6 +99,10 @@ function harness(opts: {
   let persistAdopt = opts.adoptOnPersist ?? 0;
   let holdAdopted = false;
   let memoCalls = 0;
+  let memoAdoptsLeft = opts.memoAdopts ?? 0;
+  // A saved checkpoint is adopted once, when this tab first notices it.
+  // Later refreshes see the same revision and must not queue it again.
+  let adoptRefreshesLeft = opts.adoptOnRefresh ? 1 : 0;
   const epoch = { value: 0 };
   const session = {
     kind: "local" as const,
@@ -119,7 +130,10 @@ function harness(opts: {
     deferredOutputCount: async () => {
       if (queued === 0 && opts.adoptAfterZeroReads) {
         zeroReads += 1;
-        if (zeroReads === opts.adoptAfterZeroReads) queued = opts.adoptAfterZeroQueue ?? 0;
+        if (zeroReads === opts.adoptAfterZeroReads) {
+          queued = opts.adoptAfterZeroQueue ?? 0;
+          if (opts.bumpEpochOnAdopt) epoch.value += 1;
+        }
       }
       return queued;
     },
@@ -168,8 +182,15 @@ function harness(opts: {
         queued = opts.adoptOnNthMemoQueue ?? 0;
         epoch.value += 1;
       }
+      if (memoAdoptsLeft > 0 && queued === 0) {
+        queued = opts.memoAdoptQueue ?? 0;
+        memoAdoptsLeft -= 1;
+        epoch.value += 1;
+      }
       return [];
     },
+    privateEnhance: async () => new Uint8Array([0]),
+    applyPrivateTxBucket: async () => {},
     pendingSubmissions: async () => [],
   };
   const ctx = {
@@ -188,6 +209,7 @@ function harness(opts: {
     get stateEpoch() { return epoch.value; },
     set stateEpoch(value: number) { epoch.value = value; },
     maxBlocksPerRequest: 100,
+    maxSharedMemoBlocksPerRequest: 10,
     onProgress: (update?: { stage?: string }) => {
       if (update?.stage === "synced" && queued > 0) ops.push("synced-queued");
     },
@@ -207,8 +229,10 @@ function harness(opts: {
     setDropTransparentPirCompletion: () => {},
     dropTransparentPirCompletion: () => {},
     refreshIfStale: async () => {
+      if (adoptRefreshesLeft <= 0) return;
       ops.push("adopt");
-      if (opts.adoptOnRefresh) queued = opts.adoptOnRefresh;
+      queued = opts.adoptOnRefresh ?? 0;
+      adoptRefreshesLeft -= 1;
     },
     snap: async () => ({
       viewOnly: true,
@@ -223,7 +247,11 @@ function harness(opts: {
         ops.push("txid");
         return "00";
       },
-      sharedMemos: async (start: number, end: number) => JSON.stringify({ start, end }),
+      ...(opts.enhance ? { enhance: { exchange: async () => ({ status: 200 as const, body: new Uint8Array() }) } } : {}),
+      sharedMemos: async (start: number, end: number) => {
+        if (opts.enhance) ops.push("bucket");
+        return JSON.stringify({ start, end });
+      },
     },
   };
   return { ops, session, controller: createSyncController(ctx as never), queued: () => queued };
@@ -561,6 +589,63 @@ serial("sync does not report synced when the final save stays unverified", async
   });
   await assert.rejects(controller.runSync(), /sync cannot finish verifying received notes/);
   assert.equal(ops.includes("synced-queued"), false);
+});
+
+serial("an adopted checkpoint rereads the shared near-tip memo bucket", async () => {
+  const { ops, controller, queued } = harness({
+    tip: 20,
+    nextHeight: 100,
+    memoFetch: "pir-plus-shared-tip",
+    enhance: true,
+    adoptAfterZeroReads: 5,
+    adoptAfterZeroQueue: 4,
+    bumpEpochOnAdopt: true,
+  });
+  await controller.runSync();
+  assert.equal(queued(), 0);
+  assert.equal(ops.filter((op) => op === "bucket").length, 2);
+});
+
+serial("the last drain of a bounded memo retry still looks up memos", async () => {
+  const { ops, controller, queued } = harness({
+    tip: 5,
+    nextHeight: 100,
+    memoFetch: "auto",
+    memoAdopts: 4,
+    memoAdoptQueue: 4,
+  });
+  await controller.runSync();
+  assert.equal(queued(), 0);
+  assert.equal(ops.filter((op) => op === "decrypt").length, 4);
+  assert.ok(ops.lastIndexOf("memo") > ops.lastIndexOf("decrypt"));
+});
+
+serial("sync does not report synced when a bounded memo retry keeps adopting", async () => {
+  const { ops, controller } = harness({
+    tip: 5,
+    nextHeight: 100,
+    memoFetch: "auto",
+    memoAdopts: 5,
+    memoAdoptQueue: 4,
+  });
+  await assert.rejects(controller.runSync(), /sync cannot finish verifying received notes/);
+  assert.equal(ops.includes("synced-queued"), false);
+});
+
+serial("memo fetch looks up memos after the last drain of an adopted queue", async () => {
+  const { ops, controller, queued } = harness({
+    tip: 10,
+    nextHeight: 10,
+    initialQueue: 4,
+    memoFetch: "auto",
+    memoAdopts: 2,
+    memoAdoptQueue: 4,
+  });
+  await controller.fetchMemos();
+  assert.equal(queued(), 0);
+  const decrypt = ops.lastIndexOf("decrypt");
+  const memo = ops.lastIndexOf("memo");
+  assert.ok(decrypt >= 0 && memo > decrypt);
 });
 
 serial("memo fetch retries lookup after a miss-only drain of an adopted checkpoint", async () => {
