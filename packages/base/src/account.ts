@@ -49,24 +49,31 @@ export interface BaseLocalAccount {
   // that accepts only `{ raw }` would otherwise type-check and then throw
   // when this wallet passes a text message.
   readonly signMessage: (parameters: { message: string | { raw: Hex } }) => Promise<Hex>;
-  signTypedData<
+  // A property, not a method: method parameters are bivariant, so a signer
+  // whose `signTypedData` requires an approval id would otherwise type-check
+  // and then throw when this wallet passes only the typed-data request.
+  readonly signTypedData: <
     const typedData extends TypedData | Record<string, unknown>,
     primaryType extends keyof typedData | "EIP712Domain" = keyof typedData,
-  >(parameters: TypedDataDefinition<typedData, primaryType>): Promise<Hex>;
+  >(
+    parameters: TypedDataDefinition<typedData, primaryType>,
+  ) => Promise<Hex>;
   /**
    * The serializer may return a hex string or a promise of one, and it may
    * take the signature viem already produced. Its transaction argument is the
    * value being signed, so a serializer can accept fields that are not on the
    * default transaction. The default transaction still rejects a decimal value.
+   * A property, not a method, for the same reason as `sign`: an options bag
+   * that requires an approval id must not type-check.
    */
-  signTransaction<
+  readonly signTransaction: <
     serializer extends SerializeTransactionFn<TransactionSerializable> =
       SerializeTransactionFn<TransactionSerializable>,
     transaction extends Parameters<serializer>[0] = Parameters<serializer>[0],
   >(
     transaction: transaction,
     options?: { serializer?: serializer | undefined } | undefined,
-  ): Promise<Hex>;
+  ) => Promise<Hex>;
   signAuthorization?:
     | ((parameters: BaseAuthorizationRequest) => Promise<BaseSignedAuthorization>)
     | undefined;
@@ -162,6 +169,34 @@ type _AcceptsSignatureSerializer = Expect<
     NonNullable<NonNullable<Parameters<BaseLocalAccount["signTransaction"]>[1]>["serializer"]>
   >
 >;
+type _RejectsExtraTypedDataInput = Expect<
+  Assignable<
+    <
+      const typedData extends TypedData | Record<string, unknown>,
+      primaryType extends keyof typedData | "EIP712Domain" = keyof typedData,
+    >(
+      parameters: TypedDataDefinition<typedData, primaryType> & { approvalId: string },
+    ) => Promise<Hex>,
+    BaseLocalAccount["signTypedData"]
+  > extends false
+    ? true
+    : false
+>;
+type _RejectsExtraTransactionInput = Expect<
+  Assignable<
+    <
+      serializer extends SerializeTransactionFn<TransactionSerializable> =
+        SerializeTransactionFn<TransactionSerializable>,
+      transaction extends Parameters<serializer>[0] = Parameters<serializer>[0],
+    >(
+      transaction: transaction,
+      options: { serializer?: serializer | undefined; approvalId: string },
+    ) => Promise<Hex>,
+    BaseLocalAccount["signTransaction"]
+  > extends false
+    ? true
+    : false
+>;
 type _RejectsBothAuthorizationFields = Expect<
   Assignable<
     {
@@ -198,5 +233,19 @@ function _rejectsMismatchedTypedData(account: BaseDerivedAccount) {
   });
 }
 
+function _acceptsLocalTypedData(account: BaseLocalAccount) {
+  return account.signTypedData({
+    types: { Mail: [{ name: "to", type: "address" }] },
+    primaryType: "Mail",
+    message: { to: account.address },
+  });
+}
+
+function _acceptsLocalTransaction(account: BaseLocalAccount) {
+  return account.signTransaction({ to: account.address, chainId: 84532, type: "eip1559" });
+}
+
 void _acceptsCeloCip64;
 void _rejectsMismatchedTypedData;
+void _acceptsLocalTypedData;
+void _acceptsLocalTransaction;

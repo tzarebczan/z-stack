@@ -30,21 +30,53 @@ export interface BaseReceipt {
  * Actions the sponsored transfer flow calls. Each method is an overload of the
  * arguments this flow actually passes, so a viem client from another release
  * stays assignable. Indexed `PublicClient` methods follow one viem version.
+ * `readContract` is a property: method parameters are bivariant, so an adapter
+ * that accepts only `entryPoint` would otherwise type-check and then fail when
+ * readiness also reads `getNonce`.
  */
 export interface BasePublicClient {
   getChainId(): Promise<number>;
   getBlock(args: { blockTag: "latest" | "finalized" | "pending" }): Promise<BaseBlock>;
   getBlock(args: { blockNumber: bigint }): Promise<BaseBlock>;
   getCode(args: { address: Address; blockNumber?: bigint }): Promise<Hex | undefined>;
-  readContract(args: {
+  readonly readContract: (args: {
     address: Address;
     abi: readonly unknown[];
     functionName: string;
     args?: readonly unknown[];
     blockNumber?: bigint;
-  }): Promise<unknown>;
+  }) => Promise<unknown>;
   getTransactionCount(args: { address: Address; blockNumber: bigint }): Promise<number>;
   getTransactionCount(args: { address: Address; blockTag: "pending" }): Promise<number>;
   getTransactionReceipt(args: { hash: Hash }): Promise<BaseReceipt>;
   estimateFeesPerGas(): Promise<{ maxFeePerGas?: bigint; maxPriorityFeePerGas?: bigint }>;
 }
+
+type Expect<T extends true> = T;
+type Assignable<A, B> = [A] extends [B] ? true : false;
+type _RejectsEntryPointOnlyRead = Expect<
+  Assignable<
+    (args: {
+      address: Address;
+      abi: readonly unknown[];
+      functionName: "entryPoint";
+    }) => Promise<unknown>,
+    BasePublicClient["readContract"]
+  > extends false
+    ? true
+    : false
+>;
+type _AcceptsReadContract = Expect<
+  Assignable<
+    (args: {
+      address: Address;
+      abi: readonly unknown[];
+      functionName: string;
+      args?: readonly unknown[];
+      blockNumber?: bigint;
+    }) => Promise<unknown>,
+    BasePublicClient["readContract"]
+  >
+>;
+void 0 as unknown as _RejectsEntryPointOnlyRead;
+void 0 as unknown as _AcceptsReadContract;

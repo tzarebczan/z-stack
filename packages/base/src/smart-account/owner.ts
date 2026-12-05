@@ -24,13 +24,16 @@ function messageForSigner(message: SignableMessage): string | { raw: Hex } {
 
 /**
  * Typed-data request viem 2.58.10 checks.
- * `types`, `primaryType`, and `message` stay related. A domain-only request
- * has `primaryType: "EIP712Domain"` and no message.
+ * `types`, `primaryType`, and `message` stay related. `keyof TypedData` is
+ * `string`, so the default alias has to add the domain-only branch itself.
+ * An explicit primary type stays on viem's definition and keeps its schema.
  */
 export type BaseTypedDataRequest<
   typedData extends TypedData | Record<string, unknown> = TypedData,
   primaryType extends keyof typedData | "EIP712Domain" = keyof typedData,
-> = TypedDataDefinition<typedData, primaryType>;
+> = string extends primaryType
+  ? TypedDataDefinition<typedData, primaryType> | TypedDataDefinition<typedData, "EIP712Domain">
+  : TypedDataDefinition<typedData, primaryType>;
 
 /**
  * Owner shape viem 2.58.10 passes to `toSimple7702SmartAccount`.
@@ -46,7 +49,7 @@ export interface Base7702Owner {
   signTypedData<
     const typedData extends TypedData | Record<string, unknown>,
     primaryType extends keyof typedData | "EIP712Domain" = keyof typedData,
-  >(parameters: BaseTypedDataRequest<typedData, primaryType>): Promise<Hex>;
+  >(parameters: TypedDataDefinition<typedData, primaryType>): Promise<Hex>;
   signTransaction<
     serializer extends SerializeTransactionFn<TransactionSerializable> =
       SerializeTransactionFn<TransactionSerializable>,
@@ -111,7 +114,7 @@ export function simple7702Owner(
     signTypedData<
       const typedData extends TypedData | Record<string, unknown>,
       primaryType extends keyof typedData | "EIP712Domain" = keyof typedData,
-    >(parameters: BaseTypedDataRequest<typedData, primaryType>) {
+    >(parameters: TypedDataDefinition<typedData, primaryType>) {
       if (
         domainOnly === "digest" &&
         parameters.primaryType === "EIP712Domain" &&
@@ -144,6 +147,24 @@ type _AcceptsDomainOnly = Expect<
     { primaryType: "EIP712Domain"; domain: { name: "Test"; chainId: 84532 } },
     BaseTypedDataRequest<Record<string, unknown>, "EIP712Domain">
   >
+>;
+type _AcceptsDefaultDomainOnly = Expect<
+  Assignable<
+    { primaryType: "EIP712Domain"; domain: { name: "Test"; chainId: 84532 } },
+    BaseTypedDataRequest
+  >
+>;
+type _RejectsStoredMailMismatch = Expect<
+  Assignable<
+    {
+      types: { Mail: [{ name: "to"; type: "address" }] };
+      primaryType: "Mail";
+      message: { recipient: Address };
+    },
+    BaseTypedDataRequest<{ Mail: [{ name: "to"; type: "address" }] }, "Mail">
+  > extends false
+    ? true
+    : false
 >;
 type _RejectsMissingHash = Expect<
   Assignable<Record<string, never>, Parameters<Base7702Owner["sign"]>[0]> extends false ? true : false

@@ -38,6 +38,8 @@ type _MainnetBlockTime = Expect<Assignable<typeof BASE_MAINNET.chain.blockTime, 
 type _MainnetSerializer = Expect<
   Assignable<ReturnType<typeof BASE_MAINNET.chain.serializers.transaction>, `0x${string}`>
 >;
+type _MainnetBlockFormatter = typeof BASE_MAINNET.chain.formatters.block.format;
+type _SepoliaBlockFormatter = typeof BASE_SEPOLIA.chain.formatters.block.format;
 type _WithdrawalTargets = [
   _Mainnet,
   _Sepolia,
@@ -46,6 +48,8 @@ type _WithdrawalTargets = [
   _MainnetDeposit,
   _MainnetBlockTime,
   _MainnetSerializer,
+  _MainnetBlockFormatter,
+  _SepoliaBlockFormatter,
 ];
 
 const chainLiteral = {
