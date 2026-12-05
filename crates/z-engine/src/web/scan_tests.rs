@@ -1343,6 +1343,73 @@ fn deferred_history_without_a_frontier_stays_on_the_immediate_path() {
 }
 
 #[test]
+fn deferred_history_batch_stays_on_the_immediate_path() {
+    use zcash_client_backend::proto::compact_formats::{ChainMetadata, CompactBlock, CompactTx};
+    let owner = wallet(REGTEST_FAUCET_MNEMONIC);
+    let first_actions = vec![action(&owner, 2_000, rho_bytes(1), false).0];
+    let mut second_actions = Vec::new();
+    for i in 0..=super::deferred_scan::DEFERRED_OUTPUT_LIMIT {
+        second_actions.push(action(&owner, 3_000, rho_bytes(10 + i as u8), false).0);
+    }
+    let first_count = u32::try_from(first_actions.len()).unwrap();
+    let second_count = u32::try_from(second_actions.len()).unwrap();
+    let chain_base = 50_000;
+    let mut first_hash = [0u8; 32];
+    first_hash[..4].copy_from_slice(&BIRTHDAY.to_le_bytes());
+    let mut second_hash = [0u8; 32];
+    second_hash[..4].copy_from_slice(&(BIRTHDAY + 1).to_le_bytes());
+    let first = CompactBlock {
+        height: u64::from(BIRTHDAY),
+        hash: first_hash.to_vec(),
+        prev_hash: vec![0; 32],
+        time: BIRTHDAY,
+        chain_metadata: Some(ChainMetadata {
+            sapling_commitment_tree_size: 0,
+            orchard_commitment_tree_size: chain_base + first_count,
+            ironwood_commitment_tree_size: 0,
+        }),
+        vtx: vec![CompactTx {
+            index: 1,
+            txid: vec![0x61; 32],
+            actions: first_actions,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let second = CompactBlock {
+        height: u64::from(BIRTHDAY + 1),
+        hash: second_hash.to_vec(),
+        prev_hash: first_hash.to_vec(),
+        time: BIRTHDAY + 1,
+        chain_metadata: Some(ChainMetadata {
+            sapling_commitment_tree_size: 0,
+            orchard_commitment_tree_size: chain_base + first_count + second_count,
+            ironwood_commitment_tree_size: 0,
+        }),
+        vtx: vec![CompactTx {
+            index: 1,
+            txid: vec![0x62; 32],
+            actions: second_actions,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut history = wallet(REGTEST_FAUCET_MNEMONIC);
+    assert!(!history.trees_ready());
+    history.set_defer_large_outputs(true);
+    history
+        .apply_compact_blocks_blob(&super::super::encode_delimited([first, second]))
+        .unwrap();
+    assert!(history.deferred.is_empty());
+    assert_eq!(history.scanned_height(), BIRTHDAY + 1);
+    assert_eq!(history.notes().len(), (first_count + second_count) as usize);
+    assert_eq!(
+        history.append_cursors().1,
+        u64::from(first_count + second_count)
+    );
+}
+
+#[test]
 fn deferred_queue_limit_stops_accepting_more_outputs() {
     use zcash_client_backend::proto::compact_formats::{ChainMetadata, CompactBlock, CompactTx};
     let owner = wallet(REGTEST_FAUCET_MNEMONIC);

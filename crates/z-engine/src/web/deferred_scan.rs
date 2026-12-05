@@ -609,7 +609,9 @@ impl WebWallet {
     /// Large outputs wait only when this wallet can record their positions.
     /// A history-only restore has no birthday frontier: its cursors stay at
     /// zero while the chain reports the real tree size, and the immediate
-    /// scan path already accepts that block. A full queue stays there too.
+    /// scan path already accepts that block. Later blocks in the same batch
+    /// stay there too, because the predicted cursor advances only by the
+    /// commitments this wallet appends. A full queue stays on that path too.
     pub(crate) fn should_defer_block(&self, block: &CompactBlock) -> bool {
         if !self.defer_large_outputs
             || self.deferred.len() >= DEFERRED_QUEUE_LIMIT
