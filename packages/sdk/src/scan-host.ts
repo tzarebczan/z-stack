@@ -50,7 +50,11 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
   fromSnapshot: (bytes: Uint8Array) => Promise<void>;
   /** Hardware-wallet engine calls (see `hardware-ops`). */
   hardware: (action: HardwareAction, args?: HardwareArgs) => Promise<HardwareResult>;
-  applyBlob: (blob: Uint8Array, transparent?: boolean) => Promise<ApplySummary>;
+  /**
+   * `scanContinues` is true when another compact-block page follows. The last
+   * nullifier-bearing block of this page then stays on the immediate path.
+   */
+  applyBlob: (blob: Uint8Array, transparent?: boolean, scanContinues?: boolean) => Promise<ApplySummary>;
   applyTreeState: (json: string) => Promise<void>;
   applySubtreeRoots: (protocol: string, json: string) => Promise<number>;
   applyUtxos: (json: string) => Promise<number>;
@@ -67,9 +71,17 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
   memoEnhancementTxids: (limit: number) => Promise<string[] | null>;
   rewindTo: (height: number) => Promise<number>;
   rewindToChecked: (height: number) => Promise<number>;
+  /** Absent on a session that predates deferred trial decryption. */
+  setDeferLargeOutputs?: (enabled: boolean) => Promise<void>;
+  decryptDeferred?: (limit: number) => Promise<number>;
+  deferredOutputCount?: () => Promise<number>;
   resetScan: () => Promise<void>;
   rescanFrom: (birthday: number) => Promise<void>;
   recomputePools: (onTick?: (p: { hashed: number; total: number; message: string }) => void) => Promise<void>;
+  /** Note and history totals. Absent on a session that predates the split from tree finalization. */
+  refreshHistory?: () => Promise<void>;
+  /** True when deferred decryption recorded a note whose history totals are still old. */
+  historyTotalsStale?: () => Promise<boolean>;
   nextUnifiedAddress: () => Promise<void>;
   nextTransparentAddress?: () => Promise<string>;
   attachSeed: (mnemonic: string) => Promise<void>;
@@ -139,9 +151,15 @@ type WalletHandle = HardwareWalletHandle & {
   memoEnhancementTxids?: (limit: number) => string;
   rewindTo?: (height: number) => number;
   rewindToChecked?: (height: number) => number;
+  setDeferLargeOutputs?: (enabled: boolean) => void;
+  setScanContinues?: (continues: boolean) => void;
+  decryptDeferred?: (limit: number) => number;
+  deferredOutputCount?: () => number;
   resetScan?: () => void;
   rescanFrom?: (birthday: number) => void;
   recomputePools?: () => void;
+  refreshHistory?: () => void;
+  historyTotalsStale?: () => boolean;
   recomputePoolsWithTick?: (
     cb: (hashed: number, total: number, message: string) => void,
   ) => void;
@@ -226,20 +244,22 @@ export function localScanSession(
       current?.free?.();
       current = next;
     },
-    applyBlob: async (blob, transparent = false) => {
+    applyBlob: async (blob, transparent = false, scanContinues = false) => {
+      const wallet = w();
       try {
-        if (transparent && !w().applyTransparentBlocks) throw new Error("WASM needs a public-data upgrade");
+        wallet.setScanContinues?.(scanContinues);
+        if (transparent && !wallet.applyTransparentBlocks) throw new Error("WASM needs a public-data upgrade");
         let notesFound = 0;
         let spendsFound = 0;
-        if (typeof w().applyCompactBlocksSummary === "function") {
-          const s = JSON.parse(w().applyCompactBlocksSummary!(blob)) as {
+        if (typeof wallet.applyCompactBlocksSummary === "function") {
+          const s = JSON.parse(wallet.applyCompactBlocksSummary!(blob)) as {
             notesFound?: number;
             spendsFound?: number;
           };
           notesFound = s.notesFound ?? 0;
           spendsFound = s.spendsFound ?? 0;
         } else {
-          const deltas = JSON.parse(w().applyCompactBlocks(blob)) as Array<{
+          const deltas = JSON.parse(wallet.applyCompactBlocks(blob)) as Array<{
             notesFound?: number;
             spendsFound?: number;
           }>;
@@ -249,13 +269,14 @@ export function localScanSession(
           }
         }
         if (transparent) {
-          const wallet = w();
           if (!wallet.applyTransparentBlocks) throw new Error("WASM needs a public-data upgrade");
           wallet.applyTransparentBlocks(blob);
         }
-        return { notesFound, spendsFound, scanned: w().scannedHeight() };
+        return { notesFound, spendsFound, scanned: wallet.scannedHeight() };
       } catch (e) {
         throw new Error(formatScanWorkerError(e instanceof Error ? e.message : String(e)));
+      } finally {
+        wallet.setScanContinues?.(false);
       }
     },
     applyTreeState: async (json) => {
@@ -326,6 +347,9 @@ export function localScanSession(
       return cur.memoEnhancementTxids ? JSON.parse(cur.memoEnhancementTxids(limit)) as string[] : null;
     },
     rewindTo: async (height) => w().rewindTo?.(height) ?? 0,
+    setDeferLargeOutputs: async (enabled) => { w().setDeferLargeOutputs?.(enabled); },
+    decryptDeferred: async (limit) => w().decryptDeferred?.(limit) ?? 0,
+    deferredOutputCount: async () => w().deferredOutputCount?.() ?? 0,
     rewindToChecked: async (height) => {
       if (!Number.isInteger(height) || height < 0 || height > 0xffffffff) throw new Error("invalid rewind height");
       const cur = w();
@@ -355,6 +379,15 @@ export function localScanSession(
       } catch (e) {
         throw new Error(formatScanWorkerError(e instanceof Error ? e.message : String(e)));
       }
+    },
+    refreshHistory: async () => {
+      const cur = w();
+      if (typeof cur.refreshHistory === "function") cur.refreshHistory();
+      else cur.recomputePools?.();
+    },
+    historyTotalsStale: async () => {
+      const cur = w();
+      return typeof cur.historyTotalsStale === "function" && cur.historyTotalsStale() === true;
     },
     nextUnifiedAddress: async () => {
       w().nextUnifiedAddress();
@@ -872,12 +905,12 @@ export function workerScanSession(): ScanSession | null {
       // this worker; only a later explicit wallet load may restore saved bytes.
       await sessionRpc("fromSnapshot", { snapshot: copy.buffer }, [copy.buffer], 180_000);
     },
-    applyBlob: async (blob, transparent = false) => {
+    applyBlob: async (blob, transparent = false, scanContinues = false) => {
       const buf =
         blob.byteOffset === 0 && blob.byteLength === blob.buffer.byteLength
           ? blob.buffer
           : blob.slice().buffer;
-      const data = await sessionRpc("applyBlob", { blob: buf, transparent }, [buf], 0);
+      const data = await sessionRpc("applyBlob", { blob: buf, transparent, scanContinues }, [buf], 0);
       return {
         notesFound: Number(data.notesFound) || 0,
         spendsFound: Number(data.spendsFound) || 0,
@@ -948,6 +981,22 @@ export function workerScanSession(): ScanSession | null {
       const data = await sessionRpc("rewindTo", { height });
       return Number(data.height) || 0;
     },
+    setDeferLargeOutputs: async (enabled) => { await sessionRpc("setDeferLargeOutputs", { enabled }); },
+    decryptDeferred: async (limit) => {
+      const data = await sessionRpc("decryptDeferred", { limit });
+      const found = Number(data.found);
+      if (!Number.isInteger(found) || found < 0) throw new Error("invalid deferred decrypt result");
+      return found;
+    },
+    deferredOutputCount: async () => {
+      const data = await sessionRpc("deferredOutputCount");
+      // A worker that does not report a count has nothing queued. A present
+      // value that is not a count is a broken engine, not an empty queue.
+      if (data.count == null) return 0;
+      const count = Number(data.count);
+      if (!Number.isInteger(count) || count < 0) throw new Error("invalid deferred output count");
+      return count;
+    },
     rewindToChecked: async (height) => {
       if (!Number.isInteger(height) || height < 0 || height > 0xffffffff) throw new Error("invalid rewind height");
       const data = await sessionRpc("rewindToChecked", { height });
@@ -966,6 +1015,13 @@ export function workerScanSession(): ScanSession | null {
           message: String(p.message ?? ""),
         });
       });
+    },
+    refreshHistory: async () => {
+      await sessionRpc("refreshHistory");
+    },
+    historyTotalsStale: async () => {
+      const data = await sessionRpc("historyTotalsStale");
+      return data.stale === true;
     },
     nextUnifiedAddress: async () => {
       await sessionRpc("nextUnifiedAddress");

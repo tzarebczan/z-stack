@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use shardtree::store::memory::MemoryShardStore;
 use shardtree::store::ShardStore;
 use shardtree::ShardTree;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use zcash_client_backend::data_api::chain::ChainState;
 use zcash_client_backend::data_api::{BlockMetadata, ORCHARD_SHARD_HEIGHT, SAPLING_SHARD_HEIGHT};
 use zcash_client_backend::proto::service::TreeState;
@@ -46,7 +46,11 @@ pub struct PendingSubmission {
 
 /// JSON snapshot layout. Magic stays `zstk1`; v3 adds independent transparent/internal/ephemeral cursors;
 /// v4 packs commitment-tree leaves as `"b1:<base64>"`.
-const SNAPSHOT_VERSION: u32 = 4;
+/// v5 is the newest readable snapshot. It is written only while deferred outputs
+/// are queued, so an older reader rejects the file instead of ignoring the queue
+/// and keeping the advanced scan height. An empty queue stays on v4.
+const SNAPSHOT_VERSION: u32 = 5;
+const SNAPSHOT_VERSION_PLAIN: u32 = 4;
 fn snapshot_version_legacy() -> u32 {
     1
 }
@@ -107,6 +111,27 @@ pub(crate) struct StoredNote {
     pub spent: bool,
     #[serde(default)]
     pub spent_in: Option<String>,
+}
+
+/// Ciphertext from a compact output whose trial decryption was postponed.
+/// Commitments for these outputs are already in the note tree. A note from
+/// this transaction stays unspendable until every row for its txid is gone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DeferredOutput {
+    pub pool: String,
+    pub height: u32,
+    pub txid: String,
+    pub index: u32,
+    pub position: u64,
+    pub commitment: String,
+    pub ephemeral_key: String,
+    pub ciphertext: String,
+    /// Empty for Sapling. Orchard and Ironwood compact actions include it.
+    pub nullifier: String,
+    /// Compact-block time. 0 when a snapshot from before this field has none.
+    #[serde(default)]
+    pub block_time: u32,
 }
 
 /// An output reserved by an in-flight proposal (a PCZT waiting on a hardware
@@ -558,6 +583,16 @@ struct Snapshot {
     total_available: u64,
     #[serde(default)]
     total_pending: u64,
+    /// Display fields for a header peek. Hydration ignores them and rebuilds
+    /// `verification_pending` from the deferred queue, and the pool totals from notes.
+    #[serde(default)]
+    verification_pending: bool,
+    #[serde(default)]
+    sapling_available: u64,
+    #[serde(default)]
+    ironwood_available: u64,
+    #[serde(default)]
+    transparent_available: u64,
     next_diversifier: u32,
     #[serde(default)]
     next_transparent_diversifier: u32,
@@ -637,6 +672,9 @@ struct Snapshot {
     /// broadcast whose outcome was unknown can be resubmitted after a reload.
     #[serde(default)]
     pending_txs: BTreeMap<String, String>,
+    /// Large compact outputs waiting for trial decryption. Absent on older snapshots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    deferred_outputs: Vec<DeferredOutput>,
     /// Hashed trees, saved once finalize has built them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     live_trees: Option<StoredLiveTrees>,
@@ -662,6 +700,10 @@ struct SnapshotRef<'a> {
     orchard_pending: u64,
     total_available: u64,
     total_pending: u64,
+    verification_pending: bool,
+    sapling_available: u64,
+    ironwood_available: u64,
+    transparent_available: u64,
     next_diversifier: u32,
     next_transparent_diversifier: u32,
     next_internal_taddr_index: u32,
@@ -697,8 +739,14 @@ struct SnapshotRef<'a> {
     version: u32,
     tree_sizes: &'a [TreeSizeMark],
     pending_txs: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "deque_is_empty")]
+    deferred_outputs: &'a VecDeque<DeferredOutput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     live_trees: Option<StoredLiveTrees>,
+}
+
+fn deque_is_empty(items: &&VecDeque<DeferredOutput>) -> bool {
+    items.is_empty()
 }
 
 struct SnapshotLeaves<'a> {
@@ -1056,6 +1104,19 @@ pub struct WebWallet {
     pub(crate) reorg_probe: Option<(u32, u32)>,
     pub(crate) transparent_scripts: Option<((u32, u32, u32), Vec<(Vec<u8>, String)>)>,
     pub(crate) cached_scan_keys: Option<std::sync::Arc<super::scan::ScanKeys>>,
+    /// When set, a compact transaction with more than
+    /// [`super::scan::deferred_scan::DEFERRED_OUTPUT_LIMIT`] outputs in one
+    /// shielded pool keeps its ciphertext for a later decrypt. Not persisted.
+    pub(crate) defer_large_outputs: bool,
+    /// Another compact-block page follows this one. The last nullifier-bearing
+    /// block stays on the immediate path, because the next page's first
+    /// Orchard or Ironwood action would decrypt it at once. Not persisted.
+    pub(crate) scan_continues: bool,
+    pub(crate) deferred: VecDeque<DeferredOutput>,
+    /// A deferred note was recorded and history totals still come from the
+    /// previous note set. Not persisted; a resumed session in this process
+    /// refreshes them even when the next drain only rejects outputs.
+    pub(crate) history_totals_stale: bool,
 }
 
 impl WebWallet {
@@ -1133,6 +1194,10 @@ impl WebWallet {
             reorg_probe: None,
             cached_scan_keys: None,
             transparent_scripts: None,
+            defer_large_outputs: false,
+            scan_continues: false,
+            deferred: VecDeque::new(),
+            history_totals_stale: false,
         })
     }
 
@@ -1211,6 +1276,23 @@ impl WebWallet {
         self.sinsemilla_live
     }
 
+    /// Positions the next compact outputs are appended at.
+    pub(crate) fn append_cursors(&self) -> (u64, u64, u64) {
+        (self.sapling_next, self.orchard_next, self.ironwood_next)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_append_cursors(&mut self, sapling: u64, orchard: u64, ironwood: u64) {
+        self.sapling_next = sapling;
+        self.orchard_next = orchard;
+        self.ironwood_next = ironwood;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_trees_ready(&mut self, ready: bool) {
+        self.trees_ready = ready;
+    }
+
     /// Compact-block tree sizes at the current scan frontier (birthday GetTreeState or last apply).
     pub(crate) fn frontier_tree_sizes(&self) -> (u32, u32, u32) {
         if let Some(p) = &self.prior {
@@ -1275,6 +1357,18 @@ impl WebWallet {
             .filter(|(_, a)| a.mined_height.is_none() && a.receipt_totals_recorded)
             .map(|(k, _)| k.clone())
             .collect();
+        // A checkpoint can be saved after the full receipt is known and before
+        // every output is decrypted. Rebuilding those pool totals from the
+        // notes found so far would move the remainder into Orchard on restore.
+        let preserve_known: std::collections::HashSet<String> = {
+            let queued: std::collections::HashSet<&str> =
+                self.deferred.iter().map(|row| row.txid.as_str()).collect();
+            self.txs
+                .iter()
+                .filter(|(txid, agg)| agg.receipt_totals_recorded && queued.contains(txid.as_str()))
+                .map(|(txid, _)| txid.clone())
+                .collect()
+        };
         let note_txids: std::collections::HashSet<_> =
             self.notes.iter().map(|note| note.txid.as_str()).collect();
         for (txid, agg) in self.txs.iter_mut() {
@@ -1291,7 +1385,7 @@ impl WebWallet {
             let pending_receipt = agg.mined_height.is_none()
                 && agg.enhancement_complete
                 && !note_txids.contains(txid.as_str());
-            if !pending_receipt {
+            if !pending_receipt && !preserve_known.contains(txid) {
                 agg.sapling_received = 0;
                 agg.orchard_received = 0;
                 agg.ironwood_received = 0;
@@ -1327,7 +1421,11 @@ impl WebWallet {
             if agg.mined_height.is_none() && n.mined_height > 0 {
                 agg.mined_height = Some(n.mined_height);
             }
-            bump_recv(agg, &n.pool, n.value_zat);
+            // The preserved receipt already includes this note. Adding it
+            // again would count the same zat in the pool total and the row.
+            if !preserve_known.contains(&n.txid) {
+                bump_recv(agg, &n.pool, n.value_zat);
+            }
             if n.spent {
                 if let Some(spent_in) = n.spent_in.as_ref() {
                     if skip_pending.contains(spent_in) {
@@ -1425,6 +1523,18 @@ impl WebWallet {
         }
         #[cfg(feature = "transparent-pir")]
         self.reconcile_transparent_pir_history();
+        self.history_totals_stale = false;
+    }
+
+    /// True after deferred decryption recorded a note and before history totals
+    /// were rebuilt from notes. In memory only: the same session resumes it.
+    pub fn history_totals_stale(&self) -> bool {
+        self.history_totals_stale
+    }
+
+    /// Rebuild per-pool history totals from notes. Does not hash commitment trees.
+    pub fn refresh_history_totals(&mut self) {
+        self.recompute_pool_fields();
     }
 
     pub fn record_recipient(&mut self, to: &str) {
@@ -1612,6 +1722,12 @@ impl WebWallet {
             orchard_pending: b.orchard_pending,
             total_available: b.total_available,
             total_pending: b.total_pending,
+            // Ahead of `notes` so a header peek uses these totals while a queue
+            // remains. Hydration recomputes the flag from the queue itself.
+            verification_pending: b.verification_pending,
+            sapling_available: b.sapling_available,
+            ironwood_available: b.ironwood_available,
+            transparent_available: b.transparent_available,
             next_diversifier: self.next_diversifier,
             next_transparent_diversifier: self.next_transparent_diversifier,
             next_internal_taddr_index: self.next_internal_taddr_index,
@@ -1666,12 +1782,17 @@ impl WebWallet {
             orchard_next: self.orchard_next,
             ironwood_next: self.ironwood_next,
             trees_ready: self.trees_ready,
-            version: SNAPSHOT_VERSION,
+            version: if self.deferred.is_empty() {
+                SNAPSHOT_VERSION_PLAIN
+            } else {
+                SNAPSHOT_VERSION
+            },
             tree_sizes: &self.tree_sizes,
             pending_txs: self
                 .retained_signed_txs()
                 .map(|(key, raw)| (key, to_hex(raw)))
                 .collect(),
+            deferred_outputs: &self.deferred,
             live_trees: self.stored_live_trees()?,
         })
     }
@@ -1702,6 +1823,7 @@ impl WebWallet {
             "transparentAvailable": balance.transparent_available,
             "totalAvailable": balance.total_available,
             "totalPending": balance.total_pending,
+            "verificationPending": balance.verification_pending,
         }))
         .map_err(|e| EngineError::Message(format!("snapshot preview: {e}")))?;
         if preview.len() > MAX_SNAPSHOT_PREVIEW {
@@ -1777,6 +1899,13 @@ impl WebWallet {
                 "unsupported snapshot version {}",
                 snap.version
             )));
+        }
+        // Version 5 exists only to keep a nonempty queue. An empty or omitted
+        // queue would resume as fully verified and skip those outputs.
+        if snap.version == SNAPSHOT_VERSION && snap.deferred_outputs.is_empty() {
+            return Err(EngineError::Message(
+                "snapshot version 5 requires deferred outputs".into(),
+            ));
         }
         for leaves in [
             &snap.sapling_leaves,
@@ -1899,6 +2028,10 @@ impl WebWallet {
             reorg_probe: None,
             cached_scan_keys: None,
             transparent_scripts: None,
+            defer_large_outputs: false,
+            scan_continues: false,
+            deferred: VecDeque::from(snap.deferred_outputs),
+            history_totals_stale: false,
         };
         w.restore_birthday_hash()?;
         for coverage in [&w.transparent_scan, &w.memo_scan].into_iter().flatten() {
@@ -2557,6 +2690,11 @@ impl WebWallet {
         let mut ironwood_p = 0u64;
         let mut t_p = 0u64;
         let conflicts = self.ineligible_pending_transactions();
+        let deferred_txids: HashSet<&str> = self
+            .deferred
+            .iter()
+            .map(|item| item.txid.as_str())
+            .collect();
         let add = |avail: &mut u64, pend: &mut u64, v: u64, ready: bool| {
             if ready {
                 *avail = avail.saturating_add(v);
@@ -2579,7 +2717,8 @@ impl WebWallet {
             if n.spent || conflicts.contains(&n.txid) {
                 continue;
             }
-            let ready = self.note_ready(n, target, policy);
+            let ready =
+                self.note_ready(n, target, policy) && !deferred_txids.contains(n.txid.as_str());
             match n.pool.as_str() {
                 "sapling" => add(&mut sapling, &mut sapling_p, n.value_zat, ready),
                 "ironwood" => add(&mut ironwood, &mut ironwood_p, n.value_zat, ready),
@@ -2593,6 +2732,26 @@ impl WebWallet {
             .collect();
         // Unmined sends/shields: change isn't in `notes` until the compact block is scanned.
         let mut note_txids = None;
+        // Spent notes count here too. The note loop below skips them, so the
+        // receipt must not add that value back while later outputs are queued.
+        let noted_values = if deferred_txids.is_empty() {
+            None
+        } else {
+            let mut noted: HashMap<&str, [u64; 3]> = HashMap::new();
+            for note in &self.notes {
+                if !deferred_txids.contains(note.txid.as_str()) {
+                    continue;
+                }
+                let slot = match note.pool.as_str() {
+                    "sapling" => 0,
+                    "ironwood" => 2,
+                    _ => 1,
+                };
+                let entry = noted.entry(note.txid.as_str()).or_default();
+                entry[slot] = entry[slot].saturating_add(note.value_zat);
+            }
+            Some(noted)
+        };
         for (txid, agg) in &self.txs {
             if conflicts.contains(txid) {
                 continue;
@@ -2608,36 +2767,70 @@ impl WebWallet {
                     }
                 }
             }
-            if agg.mined_height.is_some() || agg.received_zat == 0 || self.expired_unmined(agg) {
+            let still_deferred = deferred_txids.contains(txid.as_str());
+            if agg.received_zat == 0 || self.expired_unmined(agg) {
                 continue;
             }
-            let has_note = if let Some(index) = &self.note_scan_index {
-                index.outputs.contains_key(txid)
+            // A mined receipt normally lives in note rows. While its outputs
+            // are still queued, an amount already known from the mempool stays
+            // pending. A note row subtracts only the value it already holds, so
+            // a still-queued output of the same transaction stays pending.
+            if !still_deferred {
+                if agg.mined_height.is_some() {
+                    continue;
+                }
+                let has_note = if let Some(index) = &self.note_scan_index {
+                    index.outputs.contains_key(txid)
+                } else {
+                    note_txids
+                        .get_or_insert_with(|| {
+                            self.notes
+                                .iter()
+                                .map(|note| note.txid.as_str())
+                                .collect::<HashSet<_>>()
+                        })
+                        .contains(txid.as_str())
+                };
+                if has_note {
+                    continue;
+                }
+            }
+            let [sapling_noted, orchard_noted, ironwood_noted] = if still_deferred {
+                noted_values
+                    .as_ref()
+                    .and_then(|noted| noted.get(txid.as_str()).copied())
+                    .unwrap_or([0; 3])
             } else {
-                note_txids
-                    .get_or_insert_with(|| {
-                        self.notes
-                            .iter()
-                            .map(|note| note.txid.as_str())
-                            .collect::<HashSet<_>>()
-                    })
-                    .contains(txid.as_str())
+                [0; 3]
             };
-            if has_note {
-                continue;
-            }
-            sapling_p = sapling_p.saturating_add(agg.sapling_received);
-            orchard_p = orchard_p.saturating_add(agg.orchard_received);
-            ironwood_p = ironwood_p.saturating_add(agg.ironwood_received);
+            sapling_p =
+                sapling_p.saturating_add(agg.sapling_received.saturating_sub(sapling_noted));
+            ironwood_p =
+                ironwood_p.saturating_add(agg.ironwood_received.saturating_sub(ironwood_noted));
             // Old snapshots did not classify unmined change by pool. Preserve
             // their Orchard fallback only for the still-unclassified amount;
-            // transparent UTXOs have already contributed above.
+            // transparent UTXOs have already contributed above. Combine that
+            // fallback with the Orchard receipt before subtracting note rows,
+            // or a snapshot that only set `received_zat` is counted twice.
             let classified = agg
                 .sapling_received
                 .saturating_add(agg.orchard_received)
                 .saturating_add(agg.ironwood_received)
                 .saturating_add(agg.transparent_received);
-            orchard_p = orchard_p.saturating_add(agg.received_zat.saturating_sub(classified));
+            // `push_note` adds a Sapling or Ironwood output to `received_zat`
+            // without filling that pool. The note row already holds it, so the
+            // unclassified remainder must not count it again as Orchard.
+            let notes_outside_pools = sapling_noted
+                .saturating_sub(agg.sapling_received)
+                .saturating_add(orchard_noted.saturating_sub(agg.orchard_received))
+                .saturating_add(ironwood_noted.saturating_sub(agg.ironwood_received));
+            let unclassified = agg
+                .received_zat
+                .saturating_sub(classified)
+                .saturating_sub(notes_outside_pools);
+            orchard_p = orchard_p
+                .saturating_add(agg.orchard_received.saturating_sub(orchard_noted))
+                .saturating_add(unclassified);
         }
         let total_available = sapling
             .saturating_add(orchard)
@@ -2658,6 +2851,7 @@ impl WebWallet {
             ironwood_pending: ironwood_p,
             transparent_pending: t_p,
             total_pending,
+            verification_pending: !self.deferred.is_empty(),
         }
     }
 
@@ -2864,8 +3058,12 @@ impl WebWallet {
             "treesReady": self.trees_ready,
             // Witnesses exist AND there is an unspent orchard/ironwood note. Empty
             // catch-up (no owned notes) stays false even when treesReady is true.
+            // A note whose transaction is still queued cannot be spent, even
+            // when an earlier output from that transaction is already recorded.
             "spendReady": self.scan_error.is_none() && self.trees_ready
-                && self.spend_notes.iter().any(|n| !n.spent && n.pool != "sapling"),
+                && self.spend_notes.iter().any(|n| {
+                    !n.spent && n.pool != "sapling" && !self.has_deferred_txid(&n.txid)
+                }),
             // A hardware wallet spends through its device, so it is not view-only.
             "viewOnly": self.view_only && self.hardware.is_none(),
             "hardware": self.hardware,
@@ -2899,6 +3097,7 @@ impl WebWallet {
                 "pendingZec": format_zatoshis(b.total_pending),
                 "orchardPendingZec": format_zatoshis(b.orchard_pending),
                 "transparentPendingZec": format_zatoshis(b.transparent_pending),
+                "verificationPending": b.verification_pending,
             }
         })
     }
@@ -3470,6 +3669,7 @@ impl WebWallet {
         self.note_scan_index = None;
         self.tx_scan_index = None;
         self.notes.retain(|n| n.mined_height <= keep);
+        self.deferred.retain(|item| item.height <= keep);
         for n in &mut self.notes {
             if n.spent_height.is_some_and(|h| h > keep) {
                 n.spent_height = None;
@@ -3611,6 +3811,7 @@ impl WebWallet {
         self.scanned_height = self.birthday.saturating_sub(1);
         self.prior = None;
         self.notes.clear();
+        self.deferred.clear();
         self.txs.clear();
         self.legacy_history_keys = false;
         self.note_scan_index = None;
@@ -4164,6 +4365,57 @@ impl WebWallet {
             commitments,
             defer,
         )
+    }
+
+    /// Drop the witness mark on a compact output the wallet does not own.
+    /// A checkpoint boundary at that position stays, and an owned note is not passed here.
+    pub(crate) fn release_temporary_mark(&mut self, pool: &str, position: u64) -> Result<()> {
+        let live = self.sinsemilla_live
+            && match pool {
+                "sapling" => self.live_pools & SAPLING_LIVE != 0,
+                "orchard" => self.live_pools & ORCHARD_LIVE != 0,
+                "ironwood" => self.live_pools & IRONWOOD_LIVE != 0,
+                _ => return Err(EngineError::Message("compact output".into())),
+            };
+        let found = {
+            let leaves = match pool {
+                "sapling" => &self.sapling_leaves,
+                "orchard" => &self.orchard_leaves,
+                "ironwood" => &self.ironwood_leaves,
+                _ => return Err(EngineError::Message("compact output".into())),
+            };
+            retained_nonempty_leaf(leaves, position)
+        };
+        let (checkpoint, index) = match found {
+            RetainedLeaf::Unmarked => return Ok(()),
+            RetainedLeaf::Missing => {
+                // A root-covered pool keeps the open shard in the offload buffer
+                // until the shard completes. The leaf vec does not have it yet.
+                if let Some(offload) = self.offload.as_mut() {
+                    offload.release_mark(pool, position);
+                }
+                return Ok(());
+            }
+            RetainedLeaf::Marked { checkpoint, index } => (checkpoint, index),
+        };
+        if live {
+            let at = Position::from(position);
+            let removed = match pool {
+                "sapling" => self.sapling_tree.remove_mark(at, Some(&checkpoint)),
+                "orchard" => self.orchard_tree.remove_mark(at, Some(&checkpoint)),
+                "ironwood" => self.ironwood_tree.remove_mark(at, Some(&checkpoint)),
+                _ => return Err(EngineError::Message("compact output".into())),
+            };
+            removed.map_err(|err| EngineError::Message(format!("commitment tree: {err}")))?;
+        }
+        let leaves = match pool {
+            "sapling" => &mut self.sapling_leaves,
+            "orchard" => &mut self.orchard_leaves,
+            "ironwood" => &mut self.ironwood_leaves,
+            _ => return Err(EngineError::Message("compact output".into())),
+        };
+        leaves[index].kind &= !1;
+        Ok(())
     }
 
     fn append_sapling_into(
@@ -5641,6 +5893,33 @@ fn migrate_legacy_leaf_positions(leaves: &mut [TreeLeaf], base: u64, next: u64) 
         i = i.saturating_add(1);
     }
     base.saturating_add(hashed)
+}
+
+enum RetainedLeaf {
+    Missing,
+    Unmarked,
+    Marked {
+        checkpoint: BlockHeight,
+        index: usize,
+    },
+}
+
+/// First nonempty leaf at `position`. Positions are appended in order.
+fn retained_nonempty_leaf(leaves: &[TreeLeaf], position: u64) -> RetainedLeaf {
+    let mut index = leaves.partition_point(|leaf| leaf.position < position);
+    while index < leaves.len() && leaves[index].position == position {
+        if !leaves[index].hash.is_empty() {
+            if leaves[index].kind & 1 == 0 {
+                return RetainedLeaf::Unmarked;
+            }
+            return RetainedLeaf::Marked {
+                checkpoint: BlockHeight::from_u32(leaves[index].height),
+                index,
+            };
+        }
+        index += 1;
+    }
+    RetainedLeaf::Missing
 }
 
 fn kept_to_tree_leaf(k: KeptLeaf) -> TreeLeaf {

@@ -676,6 +676,10 @@ pub struct Balance {
     pub transparent_pending: u64,
     #[serde(default)]
     pub total_pending: u64,
+    /// True while deferred compact outputs have not been trial-decrypted.
+    /// The numeric balance omits notes whose value is still unknown.
+    #[serde(default)]
+    pub verification_pending: bool,
 }
 
 /// 1 ZEC = 100_000_000 zatoshis.

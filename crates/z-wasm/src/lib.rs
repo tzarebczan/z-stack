@@ -457,6 +457,31 @@ impl WasmWallet {
         serde_json::to_string(&d).map_err(js_err)
     }
 
+    #[wasm_bindgen(js_name = setDeferLargeOutputs)]
+    pub fn set_defer_large_outputs(&mut self, enabled: bool) {
+        self.inner.set_defer_large_outputs(enabled);
+    }
+
+    /// Another compact-block page follows the next apply. Cleared by the caller
+    /// after that apply. Older generated bindings omit this method.
+    #[wasm_bindgen(js_name = setScanContinues)]
+    pub fn set_scan_continues(&mut self, continues: bool) {
+        self.inner.set_scan_continues(continues);
+    }
+
+    /// Trial-decrypt up to `limit` queued compact outputs. `0` does nothing.
+    #[wasm_bindgen(js_name = decryptDeferred)]
+    pub fn decrypt_deferred(&mut self, limit: u32) -> Result<u32, JsValue> {
+        self.inner
+            .decrypt_deferred(usize::try_from(limit).unwrap_or(usize::MAX))
+            .map_err(js_err)
+    }
+
+    #[wasm_bindgen(js_name = deferredOutputCount)]
+    pub fn deferred_output_count(&self) -> u32 {
+        self.inner.deferred_output_count()
+    }
+
     #[wasm_bindgen(js_name = applyTransparentBlocks)]
     pub fn apply_transparent_blocks(&mut self, blob: &[u8]) -> Result<u32, JsValue> {
         self.inner.apply_transparent_blocks(blob).map_err(js_err)
@@ -534,6 +559,19 @@ impl WasmWallet {
     #[wasm_bindgen(js_name = recomputePools)]
     pub fn recompute_pools(&mut self) -> Result<(), JsValue> {
         self.inner.finalize_scan_trees().map_err(js_err)
+    }
+
+    /// Note and history totals only. Cold follow-on sync uses this so a
+    /// receipt does not rebuild commitment trees.
+    #[wasm_bindgen(js_name = refreshHistory)]
+    pub fn refresh_history(&mut self) {
+        self.inner.refresh_history_totals();
+    }
+
+    /// A deferred note was recorded and its history totals are not refreshed yet.
+    #[wasm_bindgen(js_name = historyTotalsStale)]
+    pub fn history_totals_stale(&self) -> bool {
+        self.inner.history_totals_stale()
     }
 
     /// Hash open shards plus marked note leaves. Progress `(hashed, total, message)`.

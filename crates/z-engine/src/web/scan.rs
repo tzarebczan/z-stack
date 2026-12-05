@@ -11,7 +11,7 @@ use super::framed::SERIAL_SCAN_MAX_BLOCKS;
 use super::store::{TrackedNote, WebWallet};
 use super::{decode_delimited, to_hex};
 use crate::error::{EngineError, Result};
-use crate::scan::compact_has_shielded;
+use crate::scan::{compact_commitment_counts, compact_has_shielded};
 use prost::Message;
 use rayon::prelude::*;
 use zcash_client_backend::{
@@ -21,6 +21,9 @@ use zcash_client_backend::{
 };
 use zcash_primitives::block::BlockHash;
 use zip32::Scope;
+
+#[path = "deferred_scan.rs"]
+mod deferred_scan;
 
 pub(crate) type ScanKeys = ScanningKeys<u32, (u32, Scope)>;
 
@@ -87,7 +90,7 @@ impl WebWallet {
 
     pub fn apply_compact_blocks_blob(&mut self, blob: &[u8]) -> Result<Vec<ScanDelta>> {
         self.ensure_scan_healthy()?;
-        let mut blocks = decode_delimited(blob)?;
+        let blocks = decode_delimited(blob)?;
         if blocks.is_empty() {
             return Ok(Vec::new());
         }
@@ -96,14 +99,12 @@ impl WebWallet {
         }
         // Pool aggregates are rebuilt once after a full sync (notes are the source of truth).
         // Recomputing after every blob clones the note list and dominates catch-up time.
-        // Fill missing chain_metadata so we never fall back to sequential scan_block
-        // (Zaino sometimes omits it; that was a 1000-block single-thread crawl).
+        // Missing chain_metadata is filled after a same-height rewind, from the
+        // predecessor that rewind kept. Filling it here would stamp the orphaned tip.
         self.prepare_scan_window(
             u32::try_from(blocks.last().expect("nonempty").height)
                 .map_err(|_| EngineError::Message("block height overflow".into()))?,
         );
-        let (sap0, orch0, iron0) = self.frontier_tree_sizes();
-        crate::scan::ensure_compact_chain_metadata(&mut blocks, sap0, orch0, iron0);
         let result = self.apply_decoded_parallel(blocks).and_then(|out| {
             self.prune_settled_shards();
             self.assert_consistent_leaf_hashes()?;
@@ -300,6 +301,11 @@ impl WebWallet {
             });
         };
 
+        let mut revealed = 0u32;
+        if deferred_scan::block_can_spend(&block) {
+            revealed = self.reveal_deferred_before(height)?;
+        }
+
         let mut spends_found = 0u32;
         for tx in &block.vtx {
             let txid = to_hex(&tx.txid);
@@ -314,6 +320,9 @@ impl WebWallet {
             }
         }
 
+        // The immediate path reads candidates from the block the caller sent.
+        // A deferred block may still be missing tree sizes; those candidates
+        // are collected after ingest fills them.
         let enhance = super::private_enhance::candidates(&block);
         let block_time = block.time;
         let block_txids: Vec<String> = block.vtx.iter().map(|t| to_hex(&t.txid)).collect();
@@ -330,7 +339,39 @@ impl WebWallet {
             )?;
             return Ok(ScanDelta {
                 height,
-                notes_found: 0,
+                notes_found: revealed,
+                spends_found,
+            });
+        }
+
+        if self.should_defer_block(&block) {
+            let mut block = block;
+            if block.chain_metadata.is_none() {
+                let (sapling, orchard, ironwood) = self.frontier_tree_sizes();
+                crate::scan::ensure_compact_chain_metadata(
+                    std::slice::from_mut(&mut block),
+                    sapling,
+                    orchard,
+                    ironwood,
+                );
+            }
+            let enhance = super::private_enhance::candidates(&block);
+            let ingested = self.ingest_deferred_block(block)?;
+            self.note_included(height, block_time, &block_txids);
+            self.set_scanned(
+                height,
+                Self::make_prior(
+                    height,
+                    ingested.hash,
+                    ingested.sapling,
+                    ingested.orchard,
+                    ingested.ironwood,
+                ),
+            )?;
+            self.retain_enhance_candidates(enhance);
+            return Ok(ScanDelta {
+                height,
+                notes_found: ingested.notes_found.saturating_add(revealed),
                 spends_found,
             });
         }
@@ -371,7 +412,7 @@ impl WebWallet {
 
         Ok(ScanDelta {
             height,
-            notes_found,
+            notes_found: notes_found.saturating_add(revealed),
             spends_found,
         })
     }
@@ -440,6 +481,18 @@ impl WebWallet {
             }
         }
 
+        // `ensure_chain` may have rewound a same-height replacement. Omitted
+        // metadata has to describe that predecessor, or a large transaction is
+        // deferred against the orphaned tip and then rejected.
+        // Remember which blocks arrived without metadata. Filling them from a
+        // zero frontier is not evidence that the first block continues.
+        let metadata_missing: Vec<bool> = blocks
+            .iter()
+            .map(|block| block.chain_metadata.is_none())
+            .collect();
+        let (sap0, orch0, iron0) = self.frontier_tree_sizes();
+        crate::scan::ensure_compact_chain_metadata(&mut blocks, sap0, orch0, iron0);
+
         let network = self.network();
         let n = blocks.len();
         let mut decrypts = Decrypts::new(network, n);
@@ -448,9 +501,33 @@ impl WebWallet {
         self.prepare_tx_scan_index();
 
         let mut heads = Vec::with_capacity(n);
+        let mut deferred_blocks: Vec<Option<CompactBlock>> = (0..n).map(|_| None).collect();
+        // A later nullifier in this batch decrypts the queue before it is
+        // matched. Leaving the preceding block on the Rayon path avoids a
+        // serial replay of a transaction this batch is about to reveal.
+        // One reverse scan: every block before the last spender stays immediate.
+        // When another page follows, the last spender stays immediate too.
+        // That page can open with an Orchard or Ironwood action and would
+        // decrypt the queued block at once.
+        let last_reveal = blocks.iter().rposition(deferred_scan::block_can_spend);
+        let mut queued_outputs = self.deferred.len();
+        // Metadata for the whole batch is already filled from the cursors at
+        // the first block. Later blocks continue the size those earlier blocks
+        // will append, which `should_defer_block` cannot see yet. The append
+        // itself only advances by the commitments in the block. A history-only
+        // wallet's cursor is that count, not the chain-wide final size, so
+        // replacing the prediction with the reported final would make the next
+        // block look continuous and then fail the cursor check.
+        let (mut expect_sap, mut expect_orch, mut expect_iron) = self.append_cursors();
         for (i, block) in blocks.into_iter().enumerate() {
             let height = block.height as u32;
             let shielded = compact_has_shielded(&block);
+            let (add_sap, add_orch, add_iron) = compact_commitment_counts(&block);
+            let continues =
+                deferred_scan::block_continues_at(&block, expect_sap, expect_orch, expect_iron);
+            expect_sap = expect_sap.saturating_add(u64::from(add_sap));
+            expect_orch = expect_orch.saturating_add(u64::from(add_orch));
+            expect_iron = expect_iron.saturating_add(u64::from(add_iron));
             let enhance = super::private_enhance::candidates(&block);
             let (sap, orch, iron) = match &block.chain_metadata {
                 Some(m) => (
@@ -488,6 +565,28 @@ impl WebWallet {
                         txids.push(to_hex(&tx.txid));
                     }
                 }
+                // A metadata-less first block has no predecessor and no seeded
+                // birthday frontier. The zero fill above is not a cursor, so
+                // that block stays immediate. A later block in this batch, a
+                // block that arrived with metadata, or a real frontier still
+                // defers when it continues the note cursors.
+                let omitted_without_frontier =
+                    metadata_missing[i] && i == 0 && self.prior.is_none() && !self.trees_ready();
+                let mut defer = self.defer_large_outputs
+                    && queued_outputs < deferred_scan::DEFERRED_QUEUE_LIMIT
+                    && deferred_scan::block_should_defer(&block)
+                    && (self.trees_ready() || continues)
+                    && !omitted_without_frontier;
+                if defer
+                    && last_reveal
+                        .is_some_and(|last| i < last || (self.scan_continues && i == last))
+                {
+                    defer = false;
+                }
+                if defer {
+                    queued_outputs =
+                        queued_outputs.saturating_add(deferred_scan::deferred_output_count(&block));
+                }
                 heads.push(Head {
                     height,
                     time: block.time,
@@ -500,7 +599,11 @@ impl WebWallet {
                     spends,
                     enhance,
                 });
-                decrypts.push(self, i, block)?;
+                if defer {
+                    deferred_blocks[i] = Some(block);
+                } else {
+                    decrypts.push(self, i, block)?;
+                }
             } else {
                 let mut txids = Vec::new();
                 for tx in &block.vtx {
@@ -536,8 +639,53 @@ impl WebWallet {
                 self.ingest_empty_run(&heads[start..i], &mut out)?;
                 continue;
             }
+            if deferred_blocks[i].is_some() {
+                let height = heads[i].height;
+                let time = heads[i].time;
+                let txids = heads[i].txids.clone();
+                let enhance = heads[i].enhance.clone();
+                let spends = heads[i].spends.clone();
+                let revealed = if spends.is_empty() {
+                    0
+                } else {
+                    self.reveal_deferred_before(height)?
+                };
+                let mut spends_found = 0u32;
+                for (txid_bytes, nf_bytes) in &spends {
+                    if let Some(note_idx) = self.tracked_note_index(nf_bytes) {
+                        let txid = to_hex(txid_bytes);
+                        spends_found += self.mark_spent_at(note_idx, nf_bytes, &txid, height, time);
+                    }
+                }
+                let block = deferred_blocks[i].take().expect("deferred compact block");
+                let ingested = self.ingest_deferred_block(block)?;
+                self.note_included(height, time, &txids);
+                self.set_scanned(
+                    height,
+                    Self::make_prior(
+                        height,
+                        ingested.hash,
+                        ingested.sapling,
+                        ingested.orchard,
+                        ingested.ironwood,
+                    ),
+                )?;
+                self.retain_enhance_candidates(enhance);
+                out.push(ScanDelta {
+                    height,
+                    notes_found: ingested.notes_found.saturating_add(revealed),
+                    spends_found,
+                });
+                i += 1;
+                continue;
+            }
             let head = &heads[i];
             let sc = decrypts.take(i)?;
+            let revealed = if head.spends.is_empty() {
+                0
+            } else {
+                self.reveal_deferred_before(head.height)?
+            };
             let mut spends_found = 0u32;
             for (txid_bytes, nf_bytes) in &head.spends {
                 if let Some(note_idx) = self.tracked_note_index(nf_bytes) {
@@ -567,7 +715,7 @@ impl WebWallet {
                     self.retain_enhance_candidates(head.enhance.clone());
                     out.push(ScanDelta {
                         height: head.height,
-                        notes_found: 0,
+                        notes_found: revealed,
                         spends_found,
                     });
                 }
@@ -618,7 +766,7 @@ impl WebWallet {
                     self.retain_enhance_candidates(head.enhance.clone());
                     out.push(ScanDelta {
                         height: head.height,
-                        notes_found,
+                        notes_found: notes_found.saturating_add(revealed),
                         spends_found,
                     });
                 }

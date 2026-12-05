@@ -74,6 +74,9 @@ declare module "./generated/z_wasm.js" {
     applyCompactBlock(bytes: Uint8Array): string;
     applyCompactBlocks(blob: Uint8Array): string;
     applyCompactBlocksSummary(blob: Uint8Array): string;
+    setDeferLargeOutputs(enabled: boolean): void;
+    decryptDeferred(limit: number): number;
+    deferredOutputCount(): number;
     applyTreeState(json: string): void;
     applySubtreeRoots(protocol: string, json: string): number;
     treesReady(): boolean;
@@ -93,6 +96,8 @@ declare module "./generated/z_wasm.js" {
     nextUnifiedAddress(): string;
     attachSeed(mnemonic: string): void;
     recomputePools(): void;
+    refreshHistory(): void;
+    historyTotalsStale(): boolean;
     recomputePoolsWithTick?(cb: (hashed: number, total: number, message: string) => void): void;
     resetScan(): void;
     warmOrchardProvingKey(): boolean;
@@ -156,6 +161,9 @@ declare module "./generated-mt/z_wasm.js" {
     applyCompactBlock(bytes: Uint8Array): string;
     applyCompactBlocks(blob: Uint8Array): string;
     applyCompactBlocksSummary(blob: Uint8Array): string;
+    setDeferLargeOutputs(enabled: boolean): void;
+    decryptDeferred(limit: number): number;
+    deferredOutputCount(): number;
     applyTreeState(json: string): void;
     applySubtreeRoots(protocol: string, json: string): number;
     treesReady(): boolean;
@@ -175,6 +183,8 @@ declare module "./generated-mt/z_wasm.js" {
     nextUnifiedAddress(): string;
     attachSeed(mnemonic: string): void;
     recomputePools(): void;
+    refreshHistory(): void;
+    historyTotalsStale(): boolean;
     recomputePoolsWithTick?(cb: (hashed: number, total: number, message: string) => void): void;
     resetScan(): void;
     free(): void;
