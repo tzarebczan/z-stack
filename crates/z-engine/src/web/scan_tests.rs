@@ -1790,6 +1790,67 @@ fn deferred_block_keeps_the_header_checkpoint() {
 }
 
 #[test]
+fn deferred_reorg_fills_metadata_from_the_predecessor() {
+    use zcash_client_backend::proto::compact_formats::{ChainMetadata, CompactBlock, CompactTx};
+    let owner = wallet(REGTEST_FAUCET_MNEMONIC);
+    let mut orphan_hash = [0u8; 32];
+    orphan_hash[0] = 0x42;
+    let orphan = CompactBlock {
+        height: u64::from(BIRTHDAY),
+        hash: orphan_hash.to_vec(),
+        prev_hash: vec![0; 32],
+        time: BIRTHDAY,
+        chain_metadata: Some(ChainMetadata {
+            sapling_commitment_tree_size: 0,
+            orchard_commitment_tree_size: 1,
+            ironwood_commitment_tree_size: 0,
+        }),
+        vtx: vec![CompactTx {
+            index: 1,
+            txid: vec![0x41; 32],
+            actions: vec![action(&owner, 2_000, rho_bytes(1), false).0],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut replacement_actions = Vec::new();
+    for i in 0..=super::deferred_scan::DEFERRED_OUTPUT_LIMIT {
+        replacement_actions.push(action(&owner, 3_000, rho_bytes(10 + i as u8), false).0);
+    }
+    let count = u32::try_from(replacement_actions.len()).unwrap();
+    let mut replacement_hash = [0u8; 32];
+    replacement_hash[0] = 0x99;
+    let replacement = CompactBlock {
+        height: u64::from(BIRTHDAY),
+        hash: replacement_hash.to_vec(),
+        prev_hash: vec![0; 32],
+        time: BIRTHDAY,
+        chain_metadata: None,
+        vtx: vec![CompactTx {
+            index: 1,
+            txid: vec![0x91; 32],
+            actions: replacement_actions,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut wallet = wallet(REGTEST_FAUCET_MNEMONIC);
+    wallet.set_defer_large_outputs(true);
+    wallet.set_trees_ready(true);
+    wallet.apply_compact_block(&orphan.encode_to_vec()).unwrap();
+    wallet
+        .apply_compact_blocks_blob(&super::super::encode_delimited([replacement]))
+        .unwrap();
+    assert_eq!(wallet.scanned_height(), BIRTHDAY);
+    assert_eq!(
+        wallet.hash_at(BIRTHDAY),
+        Some(to_hex(&replacement_hash).as_str())
+    );
+    assert_eq!(wallet.deferred.len(), count as usize);
+    assert_eq!(orchard_tree_size(&wallet), u64::from(count));
+}
+
+#[test]
 fn deferred_queue_limit_stops_accepting_more_outputs() {
     use zcash_client_backend::proto::compact_formats::{ChainMetadata, CompactBlock, CompactTx};
     let owner = wallet(REGTEST_FAUCET_MNEMONIC);

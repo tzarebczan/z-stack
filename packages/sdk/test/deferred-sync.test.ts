@@ -52,6 +52,11 @@ function harness(opts: {
   applyNotes?: number;
   applySpends?: number;
   memoFetch?: "off" | "auto" | "shared" | "pir-only";
+  /** First-sync birthday. Mainnet rounds an unaligned height down. */
+  birthday?: number;
+  network?: "regtest" | "mainnet" | "testnet";
+  /** `rescanFrom` replaces the wallet and clears the deferral flag. */
+  rescanClearsDefer?: boolean;
   cancelAfterNote?: boolean;
   cancelAfterReturn?: boolean;
   misses?: boolean;
@@ -110,12 +115,15 @@ function harness(opts: {
   const session = {
     kind: "local" as const,
     scannedHeight: async () => opts.nextHeight - 1,
-    birthday: async () => 1,
+    birthday: async () => opts.birthday ?? 1,
     nextHeight: async () => opts.nextHeight,
     treesReady: async () => true,
     sinsemillaLive: async () => opts.sinsemillaLive ?? false,
     setDeferLargeOutputs: async (enabled: boolean) => {
-      if (enabled) return;
+      if (enabled) {
+        ops.push("defer-on");
+        return;
+      }
       ops.push("clear-defer");
       if (opts.cancelOnClear) interruptWasmSync();
       if (opts.requeueOnClear) {
@@ -195,12 +203,14 @@ function harness(opts: {
     privateEnhance: async () => new Uint8Array([0]),
     applyPrivateTxBucket: async () => {},
     pendingSubmissions: async () => [],
+    subtreeRootsStart: async () => ({ sapling: 0, orchard: 0, ironwood: 0 }),
+    ...(opts.rescanClearsDefer ? { rescanFrom: async () => { ops.push("rescan"); } } : {}),
   };
   const ctx = {
     session,
     currentSession: () => session,
     rootsChecked: { source: session, at: Date.now() },
-    network: "regtest" as const,
+    network: opts.network ?? "regtest" as const,
     opts: { requireBirthdayTreeState: false, verifyChainTip: opts.verifyChainTip === true, autoShield: opts.autoShield === true },
     ...(opts.autoShield ? {
       spendingSeed: "fixture",
@@ -614,6 +624,21 @@ serial("sync does not report synced when the final save stays unverified", async
   });
   await assert.rejects(controller.runSync(), /sync cannot finish verifying received notes/);
   assert.equal(ops.includes("synced-queued"), false);
+});
+
+serial("birthday alignment enables deferred scanning on the replacement wallet", async () => {
+  const { ops, controller } = harness({
+    tip: 20,
+    nextHeight: 10_001,
+    birthday: 10_001,
+    network: "mainnet",
+    rescanClearsDefer: true,
+  });
+  await controller.runSync();
+  const rescanAt = ops.indexOf("rescan");
+  const enabledAt = ops.lastIndexOf("defer-on");
+  assert.ok(rescanAt >= 0);
+  assert.ok(enabledAt > rescanAt);
 });
 
 serial("a shared tip bucket applied before queued receipts are verified is read again", async () => {

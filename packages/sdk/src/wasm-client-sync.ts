@@ -202,7 +202,6 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     await ctx.preferWorker();
     if (cancelled()) throw new Error("sync cancelled");
     const source = ctx.session!;
-    await source.setDeferLargeOutputs?.(true);
     let recoveryScanned = await source.scannedHeight();
     let recoveryStart = recoveryScanned;
     let recoveryTip = 0;
@@ -229,6 +228,8 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     recoveryTip = tip;
     if (cancelled()) throw new Error("sync cancelled");
     await alignUnscannedBirthday(source);
+    // Birthday alignment replaces the wallet. Enable deferral on that instance.
+    await source.setDeferLargeOutputs?.(true);
     let start = await source.nextHeight();
     const birthday = await source.birthday();
     // Refuse an unseeded strict wallet before overlap reads can rewind it.

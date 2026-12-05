@@ -90,7 +90,7 @@ impl WebWallet {
 
     pub fn apply_compact_blocks_blob(&mut self, blob: &[u8]) -> Result<Vec<ScanDelta>> {
         self.ensure_scan_healthy()?;
-        let mut blocks = decode_delimited(blob)?;
+        let blocks = decode_delimited(blob)?;
         if blocks.is_empty() {
             return Ok(Vec::new());
         }
@@ -99,14 +99,12 @@ impl WebWallet {
         }
         // Pool aggregates are rebuilt once after a full sync (notes are the source of truth).
         // Recomputing after every blob clones the note list and dominates catch-up time.
-        // Fill missing chain_metadata so we never fall back to sequential scan_block
-        // (Zaino sometimes omits it; that was a 1000-block single-thread crawl).
+        // Missing chain_metadata is filled after a same-height rewind, from the
+        // predecessor that rewind kept. Filling it here would stamp the orphaned tip.
         self.prepare_scan_window(
             u32::try_from(blocks.last().expect("nonempty").height)
                 .map_err(|_| EngineError::Message("block height overflow".into()))?,
         );
-        let (sap0, orch0, iron0) = self.frontier_tree_sizes();
-        crate::scan::ensure_compact_chain_metadata(&mut blocks, sap0, orch0, iron0);
         let result = self.apply_decoded_parallel(blocks).and_then(|out| {
             self.prune_settled_shards();
             self.assert_consistent_leaf_hashes()?;
@@ -468,6 +466,12 @@ impl WebWallet {
                 )));
             }
         }
+
+        // `ensure_chain` may have rewound a same-height replacement. Omitted
+        // metadata has to describe that predecessor, or a large transaction is
+        // deferred against the orphaned tip and then rejected.
+        let (sap0, orch0, iron0) = self.frontier_tree_sizes();
+        crate::scan::ensure_compact_chain_metadata(&mut blocks, sap0, orch0, iron0);
 
         let network = self.network();
         let n = blocks.len();

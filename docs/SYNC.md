@@ -232,7 +232,7 @@ selective shard scanning still compacts root-covered unmarked shards. A snapshot
 with queued deferred outputs is version 5 so an older reader rejects it. Version 5
 without that queue is rejected. An empty queue stays version 4. A deferred block
 has to start at the wallet's note cursors, including the birthday frontier. A
-history-only wallet without that frontier decrypts a large transaction immediately, including a later block in that same batch. A compact block that omits chain metadata stays on that path unless the prior block's tree size is already the wallet's note cursor.
+history-only wallet without that frontier decrypts a large transaction immediately, including a later block in that same batch. A compact block that omits chain metadata stays on that path unless the prior block's tree size is already the wallet's note cursor. A same-height replacement fills that omitted metadata from the predecessor the rewind kept. An unaligned mainnet or testnet birthday is rounded down before the first scan, and that scan still defers large transactions.
 The queue stays bounded. One transaction may cross the limit. A later large
 transaction in that same block is decrypted immediately, and so is a later
 block once the queue is full. Shared memo coverage does not advance through a block whose
