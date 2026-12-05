@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync, mkdirSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { copyTemplate, createExample, inspectArchives, archiveMembers, generatedReadme, readPreviewRevision } from './create-example.mjs';
 
@@ -112,4 +114,86 @@ test('installed generated instructions remove the redundant install command',()=
  const input='# Demo\n\nDescription.\n\nInstall:\n\n```sh\nnpm install /path/sdk.tgz\nnpm run dev\n```\n';
  const result=generatedReadme(generatedReadme(input),true);
  assert.doesNotMatch(result,/npm install/);assert.match(result,/Dependencies were installed/);assert.match(result,/npm run dev/);
+});
+
+function tarGz(files) {
+  const parts = [];
+  for (const [name, content] of Object.entries(files)) {
+    const body = Buffer.isBuffer(content) ? content : Buffer.from(content);
+    const header = Buffer.alloc(512);
+    header.write(name);
+    header.write('0000644\0', 100);
+    header.write('0000000\0', 108);
+    header.write('0000000\0', 116);
+    header.write(body.length.toString(8).padStart(11, '0') + '\0', 124);
+    header.write('00000000000\0', 136);
+    header.write('        ', 148);
+    header[156] = 48;
+    header.write('ustar\0', 257);
+    header.write('00', 263);
+    let sum = 0;
+    for (const byte of header) sum += byte;
+    header.write(sum.toString(8).padStart(6, '0') + '\0 ', 148);
+    parts.push(header, body, Buffer.alloc((512 - (body.length % 512)) % 512));
+  }
+  parts.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(parts));
+}
+
+function packageFiles(name, version, fields = {}) {
+  return {
+    'package/package.json': JSON.stringify({ name, version, ...fields }),
+    'package/LICENSE': 'license',
+    'package/NOTICE': 'notice',
+    'package/THIRD_PARTY_LICENSES.txt': 'third-party',
+    'package/THIRD_PARTY_DEPENDENCIES.json': '{}',
+    'package/dist/index.js': 'export {}\n',
+  };
+}
+
+test('Base archive inspection rejects a stale viem dependency before either scaffold path', () => {
+  const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+  const dir = mkdtempSync(join(tmpdir(), 'base-archive-'));
+  const wasm = Buffer.alloc(1_000_001);
+  wasm.set([0, 97, 115, 109]);
+  const integrity = JSON.stringify({ sha256: createHash('sha256').update(wasm).digest('hex') });
+  const core = packageFiles('@z-stack/core', version);
+  const passkey = packageFiles('@z-stack/passkey', version);
+  const bundled = {};
+  for (const [prefix, files] of [['package/node_modules/@z-stack/core/', core], ['package/node_modules/@z-stack/passkey/', passkey]]) {
+    for (const [name, content] of Object.entries(files)) bundled[name.replace('package/', prefix)] = content;
+  }
+  const sdk = {
+    ...packageFiles('@z-stack/sdk', version),
+    ...bundled,
+    'package/dist/generated/z_wasm_bg.wasm': wasm,
+    'package/dist/generated/integrity.json': integrity,
+    'package/dist/generated-mt/z_wasm_bg.wasm': wasm,
+    'package/dist/generated-mt/integrity.json': integrity,
+  };
+  try {
+    writeFileSync(join(dir, `z-stack-core-${version}.tgz`), tarGz(core));
+    writeFileSync(join(dir, `z-stack-passkey-${version}.tgz`), tarGz(passkey));
+    writeFileSync(join(dir, `z-stack-sdk-${version}.tgz`), tarGz(sdk));
+    const baseFile = join(dir, `z-stack-base-${version}.tgz`);
+    const reject = (fields, message) => {
+      writeFileSync(baseFile, tarGz(packageFiles('@z-stack/base', version, fields)));
+      assert.throws(() => inspectArchives(dir, version, ['base']), message);
+      assert.throws(() => createExample('base-wallet', join(dir, 'base-app'), dir), message);
+      assert.throws(() => createExample('browser-wallet', join(dir, 'with-base'), dir, { withBase: true }), message);
+    };
+    reject({}, /pnpm pack:base/);
+    reject({ peerDependencies: { viem: '2.44.4' } }, /2\.58\.10/);
+    reject({ peerDependencies: { viem: '2.58.10' }, dependencies: { viem: '2.44.4' } }, /must not ship viem/);
+    writeFileSync(baseFile, tarGz(packageFiles('@z-stack/base', version, { peerDependencies: { viem: '2.58.10' } })));
+    assert.equal(inspectArchives(dir, version, ['base']).get('@z-stack/base').version, version);
+    assert.equal(inspectArchives(dir, version, ['core', 'passkey', 'sdk', 'base']).size, 4);
+    const baseApp = createExample('base-wallet', join(dir, 'base-app'), dir);
+    const withBase = createExample('browser-wallet', join(dir, 'with-base'), dir, { withBase: true });
+    const baseManifest = JSON.parse(readFileSync(join(baseApp, 'package.json'), 'utf8'));
+    const combined = JSON.parse(readFileSync(join(withBase, 'package.json'), 'utf8'));
+    assert.equal(baseManifest.dependencies['@z-stack/base'], `file:vendor/z-stack-base-${version}.tgz`);
+    assert.equal(combined.dependencies.viem, '2.58.10');
+    assert.equal(combined.dependencies['@z-stack/base'], `file:vendor/z-stack-base-${version}.tgz`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

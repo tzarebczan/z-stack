@@ -1,4 +1,4 @@
-import type { BasePublicClient } from "./client";
+import type { BasePublicClient, BaseReceipt } from "./client";
 import type { SmartAccountDeployment } from "./deployment";
 
 import {
@@ -8,7 +8,6 @@ import {
   parseAbi,
   type Address,
   type Hash,
-  type TransactionReceipt,
 } from "viem";
 
 import {} from "./abis";
@@ -39,7 +38,7 @@ export function createSettlement(manifest: Readonly<SmartAccountDeployment>) {
    * preceding EntryPoint execution boundary and this operation's event belong
    * to its execution. Bundler-provided success and its filtered logs are hints. */
   function inspectReceipt(
-    receipt: TransactionReceipt,
+    receipt: BaseReceipt,
     expected: ExpectedSponsoredSettlement,
   ): SponsoredSettlement {
     if (receipt.status !== "success" || !isHash(receipt.transactionHash))
@@ -68,7 +67,11 @@ export function createSettlement(manifest: Readonly<SmartAccountDeployment>) {
       if (getAddress(log.address) !== getAddress(manifest.entryPoint)) continue;
       let event;
       try {
-        event = decodeEventLog({ abi: events, data: log.data, topics: log.topics });
+        event = decodeEventLog({
+          abi: events,
+          data: log.data,
+          topics: [...log.topics] as [] | [Hash, ...Hash[]],
+        });
       } catch {
         continue;
       }
@@ -108,7 +111,7 @@ export function createSettlement(manifest: Readonly<SmartAccountDeployment>) {
           const transfer = decodeEventLog({
             abi: events,
             data: candidate.data,
-            topics: candidate.topics,
+            topics: [...candidate.topics] as [] | [Hash, ...Hash[]],
           });
           if (
             transfer.eventName !== "Transfer" ||
@@ -139,7 +142,7 @@ export function createSettlement(manifest: Readonly<SmartAccountDeployment>) {
   }
 
   function inspectSponsoredSettlement(
-    receipt: TransactionReceipt,
+    receipt: BaseReceipt,
     expected: ExpectedSponsoredSettlement,
   ): SponsoredSettlement {
     try {

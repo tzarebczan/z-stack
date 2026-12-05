@@ -1,5 +1,5 @@
 import { getAddress, isAddress, zeroAddress, type Address, type Hex } from "viem";
-import type { HDAccount } from "viem/accounts";
+import type { BaseLocalAccount } from "./account";
 import { freezeBaseChain, type BaseChain } from "./network";
 
 export interface TransferAuthorization {
@@ -14,7 +14,7 @@ export interface TransferAuthorization {
 /** An EIP-3009 signature authorizes a transfer. It does not submit one or choose a relayer. */
 export async function signUsdcAuthorization(parameters: {
   network: Readonly<BaseChain>;
-  account: HDAccount;
+  account: BaseLocalAccount;
   recipient: Address;
   amount: bigint;
   assertCurrent(): void;

@@ -9,7 +9,7 @@
     "preview": "vite preview --host localhost"
   },
   "dependencies": {
-    "viem": "2.44.4"
+    "viem": "2.58.10"
   },
   "devDependencies": {
     "typescript": "5.9.3",

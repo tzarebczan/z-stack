@@ -8,7 +8,7 @@ import {
   type Address,
   type Hash,
 } from "viem";
-import type { HDAccount } from "viem/accounts";
+import type { BaseLocalAccount } from "./account";
 import { freezeBaseNetwork, type BaseNetwork, type BaseChain } from "./network";
 import { createBaseTransfers } from "./transfers";
 import { BaseError, baseOperation } from "./errors";
@@ -59,7 +59,7 @@ export interface BaseSendOptions {
   /** Shared by all tabs and all native/sponsored payments for this address. */
   withSpendLock<T>(run: () => Promise<T>): Promise<T>;
   /** Fresh unlock. Do not retain this signer after the callback returns. */
-  withSigner<T>(run: (signer: HDAccount) => Promise<T>): Promise<T>;
+  withSigner<T>(run: (signer: BaseLocalAccount) => Promise<T>): Promise<T>;
   /** Must check durable pending native AND sponsored reservations while holding the lock. */
   assertNoPending(): void | Promise<void>;
   /** Persist before broadcast. Reject on failure; unknown outcomes must retain this reservation. */

@@ -219,11 +219,14 @@ async function transactionStatus(
     }
     assertBaseSession(guard);
     if (transaction) {
+      // A Base deposit does not carry `chainId`. This check is for a transaction
+      // the wallet sent, so a deposit hash fails closed instead of matching it.
+      const chainId = "chainId" in transaction ? transaction.chainId : undefined;
       if (
         transaction.hash.toLowerCase() !== record.hash.toLowerCase() ||
         transaction.from.toLowerCase() !== record.from.toLowerCase() ||
         transaction.nonce !== record.nonce ||
-        transaction.chainId !== record.chainId
+        chainId !== record.chainId
       )
         throw new BaseError("verification_failed");
       return transaction.blockNumber == null ? "pending" : "included";

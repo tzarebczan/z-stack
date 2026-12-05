@@ -105,7 +105,7 @@ const qualify = (file, spec) => {
 for (const file of emitted(dist)) {
   const text = readFileSync(file, "utf8");
   const next = text.replace(
-    /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(["'])(\.{1,2}\/[^"']+?)\2/g,
+    /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(["'])(\.{1,2}(?:\/[^"']*)?)\2/g,
     (_m, lead, quote, spec) => `${lead}${quote}${qualify(file, spec)}${quote}`,
   ).replace(/(new URL\(["']\.\/[\w.-]+\.worker)\.ts(["'])/g, "$1.js$2");
   if (next !== text) writeFileSync(file, next);

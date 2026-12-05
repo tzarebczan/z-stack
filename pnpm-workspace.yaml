@@ -4,6 +4,9 @@ allowBuilds:
   esbuild: true
   bufferutil: false
   utf-8-validate: false
+# First stable viem that depends on ws 8.23.1 (GHSA-37g9-w4hg-h9qr). Newer than the release-age gate.
+minimumReleaseAgeExclude:
+  - viem@2.58.10
 overrides:
   "typedoc>markdown-it": 14.3.3
   "typedoc>minimatch": 11.0.10
