@@ -554,6 +554,19 @@ impl WasmWallet {
         self.inner.finalize_scan_trees().map_err(js_err)
     }
 
+    /// Note and history totals only. Cold follow-on sync uses this so a
+    /// receipt does not rebuild commitment trees.
+    #[wasm_bindgen(js_name = refreshHistory)]
+    pub fn refresh_history(&mut self) {
+        self.inner.refresh_history_totals();
+    }
+
+    /// A deferred note was recorded and its history totals are not refreshed yet.
+    #[wasm_bindgen(js_name = historyTotalsStale)]
+    pub fn history_totals_stale(&self) -> bool {
+        self.inner.history_totals_stale()
+    }
+
     /// Hash open shards plus marked note leaves. Progress `(hashed, total, message)`.
     #[wasm_bindgen(js_name = recomputePoolsWithTick)]
     pub fn recompute_pools_with_tick(&mut self, cb: &js_sys::Function) -> Result<(), JsValue> {

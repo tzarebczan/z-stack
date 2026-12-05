@@ -242,6 +242,8 @@ export type WasmWalletHandle = {
   applyMinedTx?: (hex: string, time: number) => string;
   attachSeed?: (mnemonic: string) => void;
   recomputePools?: () => void;
+  refreshHistory?: () => void;
+  historyTotalsStale?: () => boolean;
   resetScan?: () => void;
   rescanFrom?: (birthday: number) => void;
 };

@@ -332,11 +332,39 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     const recordDeferred = async () => {
       const found = await drainDeferred();
       notesFound += found;
-      if (found > 0) {
-        await source.recomputePools();
+      // A cancelled chunk can record a note and then throw away this count.
+      // The next pass may only reject the remaining outputs, so `found` is 0
+      // while the receipt totals are still the ones from before that note.
+      const stale = (await source.historyTotalsStale?.()) === true;
+      if (found > 0 || stale) {
+        await refreshHistoryTotals(source);
         if (cancelled()) throw new Error("sync cancelled");
       }
       return found;
+    };
+    // A checkpoint adopted after the memo phase has to be read with the mode
+    // this sync was configured for. Shared coverage and Enhance PIR must not
+    // drop through to a raw transaction-id lookup.
+    const discoverConfiguredMemos = async () => {
+      const mode = ctx.memoFetch;
+      if (mode === "on-demand") return;
+      await refreshPrivateEnhance(signal);
+      if (cancelled()) throw new Error("sync cancelled");
+      if (mode === "shared" || mode === "shared-sequential") {
+        await refreshPublicData(signal);
+        return;
+      }
+      if (mode === "pir-only" || mode === "pir-plus-shared-tip") {
+        if (!ctx.transport.enhance) {
+          ctx.selectiveMemoStatus = "unsupported";
+          throw new WalletError(
+            "transport",
+            "Enhance PIR is required for pir-only memo retrieval; refusing raw txid fallback.",
+          );
+        }
+        return;
+      }
+      if (mode === "auto" && !ctx.transport.enhance) await enhanceMemos(true);
     };
     if (start > tip) {
       await seedBirthdayTrees(undefined, recovery, signal);
@@ -356,8 +384,8 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       if (cancelled()) throw new Error("sync cancelled");
       await rebroadcastPending(source, signal);
       const adoptedDuringSync = await recordDeferred();
-      if (adoptedDuringSync > 0 && ctx.memoFetch === "auto" && !ctx.transport.enhance) {
-        await enhanceMemos(true);
+      if (adoptedDuringSync > 0) {
+        await discoverConfiguredMemos();
         if (cancelled()) throw new Error("sync cancelled");
         await recordDeferred();
       }
@@ -785,8 +813,13 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
           throw new Error(shown);
         }
       }
-    } else if (!treesLive && (notesFound > 0 || spendsFound > 0)) {
-      await source.recomputePools();
+    } else if (
+      !treesLive &&
+      (notesFound > 0 || spendsFound > 0 || (await source.historyTotalsStale?.()) === true)
+    ) {
+      // History totals only. `recomputePools` finalizes trees and hashes them
+      // whenever they are not already live.
+      await refreshHistoryTotals(source);
       if (cancelled()) throw new Error("sync cancelled");
     }
     if (cancelled()) throw new Error("sync cancelled");
@@ -801,8 +834,8 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     await rebroadcastPending(source, signal);
     const adoptedDuringSync = await recordDeferred();
     if (cancelled()) throw new Error("sync cancelled");
-    if (adoptedDuringSync > 0 && ctx.memoFetch === "auto" && !ctx.transport.enhance) {
-      await enhanceMemos(true);
+    if (adoptedDuringSync > 0) {
+      await discoverConfiguredMemos();
       if (cancelled()) throw new Error("sync cancelled");
       await recordDeferred();
     }
@@ -1529,6 +1562,11 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     return run;
   }
 
+  async function refreshHistoryTotals(source: NonNullable<typeof ctx.session>): Promise<void> {
+    if (source.refreshHistory) await source.refreshHistory();
+    else await source.recomputePools();
+  }
+
   async function drainDeferredQueue(
     source: NonNullable<typeof ctx.session>,
     isCancelled: () => boolean,
@@ -1589,7 +1627,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
         const deferredFound = await drainDeferredQueue(source, () => {
           return epoch !== runtime.runtimeState.wasmSyncEpoch || operation.signal.aborted;
         }, "memo fetch cancelled");
-        if (deferredFound > 0) await source.recomputePools();
+        if (deferredFound > 0) await refreshHistoryTotals(source);
         await ctx.persist();
         ctx.assertSource(operation, source);
         if (epoch !== runtime.runtimeState.wasmSyncEpoch) throw new Error("memo fetch cancelled");
@@ -1619,7 +1657,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
         const adoptedFound = await drainDeferredQueue(source, () => {
           return epoch !== runtime.runtimeState.wasmSyncEpoch || operation.signal.aborted;
         }, "memo fetch cancelled");
-        if (adoptedFound > 0) await source.recomputePools();
+        if (adoptedFound > 0) await refreshHistoryTotals(source);
         await ctx.persist();
         ctx.assertSource(operation, source);
         if (epoch !== runtime.runtimeState.wasmSyncEpoch) throw new Error("memo fetch cancelled");
@@ -1630,7 +1668,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
             const more = await drainDeferredQueue(source, () => {
               return epoch !== runtime.runtimeState.wasmSyncEpoch || operation.signal.aborted;
             }, "memo fetch cancelled");
-            if (more > 0) await source.recomputePools();
+            if (more > 0) await refreshHistoryTotals(source);
             await ctx.persist();
             ctx.assertSource(operation, source);
             if (epoch !== runtime.runtimeState.wasmSyncEpoch) throw new Error("memo fetch cancelled");

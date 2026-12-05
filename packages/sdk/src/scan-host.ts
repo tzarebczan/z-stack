@@ -74,6 +74,10 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
   resetScan: () => Promise<void>;
   rescanFrom: (birthday: number) => Promise<void>;
   recomputePools: (onTick?: (p: { hashed: number; total: number; message: string }) => void) => Promise<void>;
+  /** Note and history totals. Absent on a session that predates the split from tree finalization. */
+  refreshHistory?: () => Promise<void>;
+  /** True when deferred decryption recorded a note whose history totals are still old. */
+  historyTotalsStale?: () => Promise<boolean>;
   nextUnifiedAddress: () => Promise<void>;
   nextTransparentAddress?: () => Promise<string>;
   attachSeed: (mnemonic: string) => Promise<void>;
@@ -149,6 +153,8 @@ type WalletHandle = HardwareWalletHandle & {
   resetScan?: () => void;
   rescanFrom?: (birthday: number) => void;
   recomputePools?: () => void;
+  refreshHistory?: () => void;
+  historyTotalsStale?: () => boolean;
   recomputePoolsWithTick?: (
     cb: (hashed: number, total: number, message: string) => void,
   ) => void;
@@ -365,6 +371,15 @@ export function localScanSession(
       } catch (e) {
         throw new Error(formatScanWorkerError(e instanceof Error ? e.message : String(e)));
       }
+    },
+    refreshHistory: async () => {
+      const cur = w();
+      if (typeof cur.refreshHistory === "function") cur.refreshHistory();
+      else cur.recomputePools?.();
+    },
+    historyTotalsStale: async () => {
+      const cur = w();
+      return typeof cur.historyTotalsStale === "function" && cur.historyTotalsStale() === true;
     },
     nextUnifiedAddress: async () => {
       w().nextUnifiedAddress();
@@ -992,6 +1007,13 @@ export function workerScanSession(): ScanSession | null {
           message: String(p.message ?? ""),
         });
       });
+    },
+    refreshHistory: async () => {
+      await sessionRpc("refreshHistory");
+    },
+    historyTotalsStale: async () => {
+      const data = await sessionRpc("historyTotalsStale");
+      return data.stale === true;
     },
     nextUnifiedAddress: async () => {
       await sessionRpc("nextUnifiedAddress");

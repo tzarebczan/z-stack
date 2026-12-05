@@ -1109,6 +1109,10 @@ pub struct WebWallet {
     /// shielded pool keeps its ciphertext for a later decrypt. Not persisted.
     pub(crate) defer_large_outputs: bool,
     pub(crate) deferred: VecDeque<DeferredOutput>,
+    /// A deferred note was recorded and history totals still come from the
+    /// previous note set. Not persisted; a resumed session in this process
+    /// refreshes them even when the next drain only rejects outputs.
+    pub(crate) history_totals_stale: bool,
 }
 
 impl WebWallet {
@@ -1188,6 +1192,7 @@ impl WebWallet {
             transparent_scripts: None,
             defer_large_outputs: false,
             deferred: VecDeque::new(),
+            history_totals_stale: false,
         })
     }
 
@@ -1497,6 +1502,18 @@ impl WebWallet {
         }
         #[cfg(feature = "transparent-pir")]
         self.reconcile_transparent_pir_history();
+        self.history_totals_stale = false;
+    }
+
+    /// True after deferred decryption recorded a note and before history totals
+    /// were rebuilt from notes. In memory only: the same session resumes it.
+    pub fn history_totals_stale(&self) -> bool {
+        self.history_totals_stale
+    }
+
+    /// Rebuild per-pool history totals from notes. Does not hash commitment trees.
+    pub fn refresh_history_totals(&mut self) {
+        self.recompute_pool_fields();
     }
 
     pub fn record_recipient(&mut self, to: &str) {
@@ -1992,6 +2009,7 @@ impl WebWallet {
             transparent_scripts: None,
             defer_large_outputs: false,
             deferred: VecDeque::from(snap.deferred_outputs),
+            history_totals_stale: false,
         };
         w.restore_birthday_hash()?;
         for coverage in [&w.transparent_scan, &w.memo_scan].into_iter().flatten() {

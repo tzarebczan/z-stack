@@ -57,6 +57,8 @@ type Wallet = HardwareWalletHandle & {
   resetScan?: () => void;
   rescanFrom?: (birthday: number) => void;
   recomputePools?: () => void;
+  refreshHistory?: () => void;
+  historyTotalsStale?: () => boolean;
   recomputePoolsWithTick?: (
     cb: (hashed: number, total: number, message: string) => void,
   ) => void;
@@ -443,6 +445,21 @@ async function handle(msg: Req): Promise<void> {
           w.recomputePools?.();
         }
         post({ id: msg.id, ok: true });
+        return;
+      }
+      case "refreshHistory": {
+        const w = needWallet();
+        if (typeof w.refreshHistory === "function") w.refreshHistory();
+        else w.recomputePools?.();
+        post({ id: msg.id, ok: true });
+        return;
+      }
+      case "historyTotalsStale": {
+        const w = needWallet();
+        post({
+          id: msg.id,
+          stale: typeof w.historyTotalsStale === "function" && w.historyTotalsStale() === true,
+        });
         return;
       }
       case "nextUnifiedAddress": {

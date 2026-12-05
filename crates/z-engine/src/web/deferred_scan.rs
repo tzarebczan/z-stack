@@ -93,12 +93,13 @@ pub(super) fn deferred_output_count(block: &CompactBlock) -> usize {
 }
 
 /// True when this block's commitments begin at `sap` / `orch` / `iron`.
-/// Missing metadata is filled from the wallet cursors during ingest, so it
-/// continues. A batch passes the size those cursors will have after the
-/// earlier blocks in that batch, which are not appended yet.
+/// Missing metadata does not prove that. A batch fills it before this check
+/// and passes the size the note cursors will have after earlier blocks in
+/// that batch, which are not appended yet. The single-block path compares
+/// the prior tree size, the same one ingest would stamp.
 pub(super) fn block_continues_at(block: &CompactBlock, sap: u64, orch: u64, iron: u64) -> bool {
     let Some(meta) = block.chain_metadata.as_ref() else {
-        return true;
+        return false;
     };
     let (sap_count, orch_count, iron_count) = compact_commitment_counts(block);
     let (Some(sap_start), Some(orch_start), Some(iron_start)) = (
@@ -114,6 +115,16 @@ pub(super) fn block_continues_at(block: &CompactBlock, sap: u64, orch: u64, iron
 /// True when this block's commitments continue the wallet's note cursors.
 pub(super) fn block_continues_cursors(wallet: &WebWallet, block: &CompactBlock) -> bool {
     let (sap, orch, iron) = wallet.append_cursors();
+    if block.chain_metadata.is_none() {
+        // Ingest stamps the prior block's tree size. That continues the note
+        // cursors only when it is those cursors. A history-only prior is the
+        // chain-wide size, so the block stays on the immediate path, which
+        // already scans from that prior.
+        let (frontier_sap, frontier_orch, frontier_iron) = wallet.frontier_tree_sizes();
+        return sap == u64::from(frontier_sap)
+            && orch == u64::from(frontier_orch)
+            && iron == u64::from(frontier_iron);
+    }
     block_continues_at(block, sap, orch, iron)
 }
 
@@ -701,16 +712,19 @@ impl WebWallet {
             TrialHit::Sapling(output) => {
                 self.record_deferred_sapling(item, &output)?;
                 self.stamp_block_time(item);
+                self.history_totals_stale = true;
                 Ok(1)
             }
             TrialHit::Orchard(output) => {
                 self.record_deferred_orchard(item, "orchard", &output)?;
                 self.stamp_block_time(item);
+                self.history_totals_stale = true;
                 Ok(1)
             }
             TrialHit::Ironwood(output) => {
                 self.record_deferred_orchard(item, "ironwood", &output)?;
                 self.stamp_block_time(item);
+                self.history_totals_stale = true;
                 Ok(1)
             }
         }

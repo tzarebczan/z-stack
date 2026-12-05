@@ -96,6 +96,8 @@ declare module "./generated/z_wasm.js" {
     nextUnifiedAddress(): string;
     attachSeed(mnemonic: string): void;
     recomputePools(): void;
+    refreshHistory(): void;
+    historyTotalsStale(): boolean;
     recomputePoolsWithTick?(cb: (hashed: number, total: number, message: string) => void): void;
     resetScan(): void;
     warmOrchardProvingKey(): boolean;
@@ -181,6 +183,8 @@ declare module "./generated-mt/z_wasm.js" {
     nextUnifiedAddress(): string;
     attachSeed(mnemonic: string): void;
     recomputePools(): void;
+    refreshHistory(): void;
+    historyTotalsStale(): boolean;
     recomputePoolsWithTick?(cb: (hashed: number, total: number, message: string) => void): void;
     resetScan(): void;
     free(): void;

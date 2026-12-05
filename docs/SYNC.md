@@ -232,11 +232,14 @@ selective shard scanning still compacts root-covered unmarked shards. A snapshot
 with queued deferred outputs is version 5 so an older reader rejects it. Version 5
 without that queue is rejected. An empty queue stays version 4. A deferred block
 has to start at the wallet's note cursors, including the birthday frontier. A
-history-only wallet without that frontier decrypts a large transaction immediately, including a later block in that same batch.
+history-only wallet without that frontier decrypts a large transaction immediately, including a later block in that same batch. A compact block that omits chain metadata stays on that path unless the prior block's tree size is already the wallet's note cursor.
 The queue stays bounded; once it is full, later large transactions are decrypted
 with the batch. Shared memo coverage does not advance through a block whose
 receipts are still queued. A checkpoint adopted while memos are being read is
-verified before that lookup runs again. A raw preview keeps `verificationPending`
+verified before that lookup runs again, through the configured memo mode.
+A cold sync near the tip refreshes history totals from notes without rebuilding
+commitment trees. Resuming an interrupted deferred drain refreshes those totals
+even when the resumed pass only rejects outputs. A raw preview keeps `verificationPending`
 and the saved totals, so a partially decrypted receipt is not shown as spendable.
 
 Snapshot capture stays on the owning scan worker. IndexedDB commits a unique
