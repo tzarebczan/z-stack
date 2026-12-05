@@ -20,6 +20,7 @@ vi.mock("viem", async (original) => ({
 }));
 import { keccak256, type Address } from "viem";
 import {
+  BASE_MAINNET,
   BASE_SEPOLIA,
   createBaseWallet,
   deriveBaseAccount,
@@ -239,6 +240,17 @@ test.each(["http://example.com", "https://user:secret@example.com", "ftp://examp
     expect(fixture.create).not.toHaveBeenCalled();
   },
 );
+
+test("preset chains keep the explorer and multicall metadata", () => {
+  expect(BASE_SEPOLIA.chain.blockExplorers.default.url).toBe("https://sepolia.basescan.org");
+  expect(BASE_SEPOLIA.chain.contracts.multicall3?.address).toBe(
+    "0xca11bde05977b3631167028862be2a173976ca11",
+  );
+  expect(BASE_MAINNET.chain.blockExplorers.default.url).toBe("https://basescan.org");
+  expect(BASE_MAINNET.chain.contracts.multicall3?.address).toBe(
+    "0xca11bde05977b3631167028862be2a173976ca11",
+  );
+});
 
 test("caller mutations cannot change a constructed wallet's signing chain", async () => {
   const input = { ...BASE_SEPOLIA, chain: { ...BASE_SEPOLIA.chain } };

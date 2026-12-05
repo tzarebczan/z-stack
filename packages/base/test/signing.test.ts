@@ -118,6 +118,37 @@ async function signed(
   });
 }
 
+test("class signers keep instance state through authorization", async () => {
+  const c = setup();
+  class ClassSigner {
+    readonly address = c.owner.address;
+    readonly publicKey = c.owner.publicKey;
+    seen = false;
+    sign(parameters: any) {
+      return c.owner.sign(parameters);
+    }
+    signMessage(parameters: any) {
+      return c.owner.signMessage(parameters);
+    }
+    signTypedData(parameters: any) {
+      return c.owner.signTypedData(parameters);
+    }
+    signTransaction(transaction: any, options?: any) {
+      return c.owner.signTransaction(transaction, options);
+    }
+    signAuthorization(parameters: any) {
+      this.seen = true;
+      return c.owner.signAuthorization(parameters);
+    }
+  }
+  const owner = new ClassSigner();
+  const result = await signJournaledAuthorization({ ...c, owner });
+  expect(owner.seen).toBe(true);
+  expect(
+    getAddress(await recoverAuthorizationAddress({ authorization: result.authorization })),
+  ).toBe(c.owner.address);
+});
+
 test("forwards the existing HD account without extracting a private key", async () => {
   const c = setup();
   vi.spyOn(c.owner, "getHdKey").mockImplementation(() => {

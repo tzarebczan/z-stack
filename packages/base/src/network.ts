@@ -26,6 +26,21 @@ function snapshot<T>(value: T): T {
   return value;
 }
 
+/** Preset metadata both viem releases still carry at runtime. Inputs stay `BaseChainDefinition`. */
+export interface BaseChainPreset extends BaseChainDefinition {
+  readonly blockExplorers: {
+    readonly default: { readonly name: string; readonly url: string; readonly apiUrl?: string };
+    readonly [key: string]: { readonly name: string; readonly url: string; readonly apiUrl?: string };
+  };
+  /**
+   * `multicall3` is the shared address. Other entries are source-id maps and are
+   * not part of this portable type, so the preset still assigns to `Chain`.
+   */
+  readonly contracts: {
+    readonly multicall3?: { readonly address: Address; readonly blockCreated?: number };
+  };
+}
+
 export interface BaseNetwork {
   readonly chain: BaseChainDefinition;
   readonly usdc: Address;
@@ -36,14 +51,15 @@ export interface BaseNetwork {
 export type BaseChain = Omit<BaseNetwork, "rpcUrl">;
 
 export const BASE_MAINNET: {
-  readonly chain: BaseChainDefinition;
+  readonly chain: BaseChainPreset;
   readonly usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 } = Object.freeze({
+  // viem's Chain type is not shared across releases. The built-in objects have this metadata.
   chain: snapshot(base),
   usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
 });
 export const BASE_SEPOLIA: {
-  readonly chain: BaseChainDefinition;
+  readonly chain: BaseChainPreset;
   readonly usdc: "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
 } = Object.freeze({
   chain: snapshot(baseSepolia),

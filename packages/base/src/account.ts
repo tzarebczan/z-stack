@@ -41,8 +41,25 @@ export interface BaseLocalAccount {
   }>;
 }
 
+/**
+ * Fields `createWalletClient` reads on both supported viem releases.
+ * Inputs elsewhere stay `BaseLocalAccount`; this return keeps `type`, `source`,
+ * and `getHdKey` so the derived account is still a wallet-client account.
+ * The sign arguments are `any` because those viem unions are not interchangeable.
+ */
+export interface BaseDerivedAccount extends BaseLocalAccount {
+  readonly type: "local";
+  readonly source: "hd";
+  sign(parameters: any): Promise<Hex>;
+  signMessage(parameters: any): Promise<Hex>;
+  signTypedData(parameters: any): Promise<Hex>;
+  signTransaction(transaction: any, options?: any): Promise<Hex>;
+  signAuthorization?(parameters: any): Promise<any>;
+  getHdKey(): unknown;
+}
+
 /** Standard Ethereum BIP-44 account zero. The caller owns unlock and secret lifetime. */
-export function deriveBaseAccount(mnemonic: string): BaseLocalAccount {
+export function deriveBaseAccount(mnemonic: string): BaseDerivedAccount {
   return mnemonicToAccount(mnemonic, { accountIndex: 0, addressIndex: 0 });
 }
 /** Local derivation only; never contacts an RPC or account service. */
