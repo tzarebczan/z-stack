@@ -46,7 +46,11 @@ accepts either `address` or `contractAddress`, not both. Preset chains expose
 the explorer, multicall address, testnet flag, source chain id, and portal
 address. The named presets keep chain ids `8453` and `84532`, and Sepolia stays
 `testnet: true`. Account signing rejects a numeric message and a decimal
-transaction value. OP Stack receipt fields such as `l1Fee` stay on viem's own `base` and
+transaction value. A custom transaction serializer may take the signature as
+its second argument. A wrapped owner rejects a missing hash, a decimal
+transaction value, and an empty typed-data object. A domain-only EIP-712
+request is signed from the domain hash and is not passed to a signer as a
+message. OP Stack receipt fields such as `l1Fee` stay on viem's own `base` and
 `baseSepolia` chain objects, because those formatter types differ across
 releases. Your existing Zcash recovery phrase can
 produce this Base account, so users need no separate recovery secret. Reusing

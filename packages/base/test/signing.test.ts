@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
-import { createPublicClient, custom, getAddress, toHex, type Address, type Hex } from "viem";
-import { recoverMessageAddress } from "viem/utils";
+import { createPublicClient, custom, getAddress, serializeTransaction, toHex, type Address, type Hex } from "viem";
+import { recoverMessageAddress, recoverTypedDataAddress } from "viem/utils";
 import { english, generateMnemonic, mnemonicToAccount } from "viem/accounts";
 import {
   getUserOperationHash,
@@ -199,6 +199,61 @@ test("normalizes raw byte messages before a custom signer", async () => {
   expect(getAddress(await recoverMessageAddress({ message: { raw }, signature }))).toBe(
     account.address,
   );
+});
+
+test("signs a domain-only typed data request without reading message", async () => {
+  const account = mnemonicToAccount(generateMnemonic(english));
+  let readMessage = false;
+  const custom = {
+    address: account.address,
+    publicKey: account.publicKey,
+    sign: (parameters: { hash: Hex }) => account.sign(parameters),
+    signMessage: (parameters: { message: string | { raw: Hex } }) => account.signMessage(parameters),
+    signTypedData: (parameters: { message?: unknown }) => {
+      readMessage = true;
+      if (parameters.message === undefined) throw new Error("message required");
+      return account.signTypedData(parameters as Parameters<typeof account.signTypedData>[0]);
+    },
+    signTransaction: (
+      transaction: Parameters<typeof account.signTransaction>[0],
+      options?: Parameters<typeof account.signTransaction>[1],
+    ) => account.signTransaction(transaction, options),
+    signAuthorization: (parameters: Parameters<typeof account.signAuthorization>[0]) =>
+      account.signAuthorization(parameters),
+  };
+  const domain = { name: "Test", version: "1", chainId: 84532 } as const;
+  const signature = await simple7702Owner(custom).signTypedData({
+    domain,
+    primaryType: "EIP712Domain",
+  });
+  expect(readMessage).toBe(false);
+  expect(
+    getAddress(await recoverTypedDataAddress({ domain, primaryType: "EIP712Domain", signature })),
+  ).toBe(account.address);
+});
+
+test("passes the signature into a custom transaction serializer", async () => {
+  const account = mnemonicToAccount(generateMnemonic(english));
+  let sawSignature = false;
+  const raw = await simple7702Owner(account).signTransaction(
+    {
+      type: "eip1559",
+      to: account.address,
+      value: 1n,
+      chainId: 84532,
+      gas: 21_000n,
+      maxFeePerGas: 1n,
+      maxPriorityFeePerGas: 1n,
+    },
+    {
+      serializer: (transaction, signature) => {
+        sawSignature = signature !== undefined;
+        return serializeTransaction(transaction, signature);
+      },
+    },
+  );
+  expect(sawSignature).toBe(true);
+  expect(raw.startsWith("0x02")).toBe(true);
 });
 
 test("requires explicit persistent delegation consent before signing", async () => {

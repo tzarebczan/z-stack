@@ -5,6 +5,7 @@ import {
   type AuthorizationRequest,
   type Hash,
   type Hex,
+  type Signature,
   type SignedAuthorization,
   type SignableMessage,
   type TransactionSerializable,
@@ -43,24 +44,28 @@ export interface BaseLocalAccount {
     domain?: {
       name?: string;
       version?: string;
-      chainId?: number;
+      chainId?: number | bigint;
       verifyingContract?: Address;
+      salt?: Hex;
     };
     types: Record<string, readonly { name: string; type: string }[]>;
     primaryType: string;
     message: Record<string, unknown>;
   }): Promise<Hex>;
   /**
-   * The serializer may return a hex string or a promise of one. viem's generic
-   * serializer does both, and a concrete `(transaction) => Hex` does not.
-   * The transaction still rejects a decimal value.
+   * The serializer may return a hex string or a promise of one, and it may
+   * take the signature viem already produced. A one-argument callback is not
+   * that serializer. The transaction still rejects a decimal value.
    */
   signTransaction(
     transaction: TransactionSerializable,
     options?:
       | {
           serializer?:
-            | ((transaction: TransactionSerializable) => Hex | Promise<Hex>)
+            | ((
+                transaction: TransactionSerializable,
+                signature?: Signature,
+              ) => Hex | Promise<Hex>)
             | undefined;
         }
       | undefined,
@@ -130,6 +135,12 @@ type _RejectsNumericMessage = Expect<
 >;
 type _RejectsDecimalTransactionValue = Expect<
   Assignable<{ value: "0.01" }, TransactionSerializable> extends false ? true : false
+>;
+type _AcceptsSignatureSerializer = Expect<
+  Assignable<
+    (transaction: TransactionSerializable, signature?: Signature) => Promise<Hex>,
+    NonNullable<NonNullable<Parameters<BaseLocalAccount["signTransaction"]>[1]>["serializer"]>
+  >
 >;
 type _RejectsBothAuthorizationFields = Expect<
   Assignable<

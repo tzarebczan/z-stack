@@ -33,7 +33,7 @@ export type {
 export type { ExpectedSponsoredSettlement, SponsoredSettlement } from "./settlement";
 export { accountAbi, usdcTransferAbi, nonceAbi } from "./abis";
 export { simple7702Owner } from "./owner";
-export type { Base7702Owner } from "./owner";
+export type { Base7702Owner, BaseTypedDataRequest } from "./owner";
 export { runBaseSponsoredTransfer } from "./session";
 export type {
   SponsoredTransferApprovals,
