@@ -17,7 +17,6 @@ use orchard::note::{NoteVersion, Nullifier as OrchardNullifier};
 use orchard::tree::MerkleHashOrchard;
 use orchard::value::NoteValue;
 use orchard::Address as OrchardAddress;
-use serde::ser::SerializeSeq;
 use serde::{Deserialize, Serialize};
 use shardtree::store::memory::MemoryShardStore;
 use shardtree::store::ShardStore;
@@ -125,10 +124,87 @@ pub(crate) struct StoredLock {
     pub expiry: u32,
 }
 
+/// Commitment-tree leaf hash. Empty leaves stay empty; a present hash is 32 raw
+/// bytes, so restoring a packed snapshot does not allocate a hex string per leaf.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LeafHash {
+    present: bool,
+    bytes: [u8; 32],
+}
+
+impl core::fmt::Debug for LeafHash {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.as_bytes() {
+            Some(bytes) => write!(f, "LeafHash({})", to_hex(&bytes)),
+            None => f.write_str("LeafHash(empty)"),
+        }
+    }
+}
+
+impl LeafHash {
+    pub(crate) fn empty() -> Self {
+        Self {
+            present: false,
+            bytes: [0; 32],
+        }
+    }
+
+    pub(crate) fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self {
+            present: true,
+            bytes,
+        }
+    }
+
+    pub(crate) fn is_empty(self) -> bool {
+        !self.present
+    }
+
+    pub(crate) fn as_bytes(self) -> Option<[u8; 32]> {
+        self.present.then_some(self.bytes)
+    }
+
+    pub(crate) fn to_hex(self) -> String {
+        self.as_bytes()
+            .map(|bytes| to_hex(&bytes))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn parse(hex: &str) -> std::result::Result<Self, String> {
+        if hex.is_empty() {
+            return Ok(Self::empty());
+        }
+        let bytes = from_hex(hex).map_err(|e| e.to_string())?;
+        let bytes: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| "commitment leaf hash must be 32 bytes".to_string())?;
+        Ok(Self::from_bytes(bytes))
+    }
+
+    #[cfg(test)]
+    fn must(hex: &str) -> Self {
+        Self::parse(hex).expect("commitment leaf hash")
+    }
+}
+
+fn ser_leaf_hash<S: serde::Serializer>(
+    hash: &LeafHash,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.serialize_str(&hash.to_hex())
+}
+
+fn de_leaf_hash<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<LeafHash, D::Error> {
+    LeafHash::parse(&String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TreeLeaf {
-    pub hash: String,
+    #[serde(serialize_with = "ser_leaf_hash", deserialize_with = "de_leaf_hash")]
+    pub hash: LeafHash,
     /// 0 ephemeral, 1 marked, 2 checkpoint, 3 checkpoint+marked
     pub kind: u8,
     #[serde(default)]
@@ -752,11 +828,11 @@ fn decode_leaf_bytes(bytes: &[u8]) -> std::result::Result<Vec<TreeLeaf>, String>
             if bytes.len() - cursor < 32 {
                 return Err("truncated compact leaf hash".into());
             }
-            let h = to_hex(&bytes[cursor..cursor + 32]);
+            let h = LeafHash::from_bytes(bytes[cursor..cursor + 32].try_into().unwrap());
             cursor += 32;
             h
         } else {
-            String::new()
+            LeafHash::empty()
         };
         leaves.push(TreeLeaf {
             hash,
@@ -822,31 +898,13 @@ impl Serialize for SnapshotLeaves<'_> {
         let total = self.retained.len() + self.buffered.len();
         let mut raw = Vec::with_capacity(total * 45);
         for leaf in self.retained {
-            if leaf.hash.is_empty() {
-                push_packed_leaf(&mut raw, None, leaf.kind, leaf.height, leaf.position);
-            } else if let Ok(bytes) = from_hex(&leaf.hash) {
-                if let Ok(arr) = <[u8; 32]>::try_from(bytes.as_slice()) {
-                    push_packed_leaf(&mut raw, Some(&arr), leaf.kind, leaf.height, leaf.position);
-                } else {
-                    let mut seq = serializer.serialize_seq(Some(total))?;
-                    for l in self.retained {
-                        seq.serialize_element(l)?;
-                    }
-                    for l in &self.buffered {
-                        seq.serialize_element(&kept_to_tree_leaf(l.clone()))?;
-                    }
-                    return seq.end();
-                }
-            } else {
-                let mut seq = serializer.serialize_seq(Some(total))?;
-                for l in self.retained {
-                    seq.serialize_element(l)?;
-                }
-                for l in &self.buffered {
-                    seq.serialize_element(&kept_to_tree_leaf(l.clone()))?;
-                }
-                return seq.end();
-            }
+            push_packed_leaf(
+                &mut raw,
+                leaf.hash.as_bytes().as_ref(),
+                leaf.kind,
+                leaf.height,
+                leaf.position,
+            );
         }
         for leaf in &self.buffered {
             push_packed_leaf(
@@ -4134,7 +4192,7 @@ impl WebWallet {
             }
             if commitments.is_empty() {
                 leaves.push(TreeLeaf {
-                    hash: String::new(),
+                    hash: LeafHash::empty(),
                     kind: 2,
                     height,
                     position: *next,
@@ -4168,7 +4226,7 @@ impl WebWallet {
             }
             if commitments.is_empty() {
                 leaves.push(TreeLeaf {
-                    hash: String::new(),
+                    hash: LeafHash::empty(),
                     kind: 2,
                     height,
                     position: *next,
@@ -5486,10 +5544,10 @@ fn tree_conflict(pool: &str, detail: impl core::fmt::Display) -> EngineError {
 fn coalesce_hashed_leaves(leaves: &mut Vec<TreeLeaf>, pool: &str) -> Result<()> {
     // Validate by reference first. Draining here used to discard the entire
     // retained tree on the first conflict, which a pagehide save could publish.
-    let mut seen: BTreeMap<u64, &str> = BTreeMap::new();
+    let mut seen: BTreeMap<u64, LeafHash> = BTreeMap::new();
     for leaf in leaves.iter().filter(|leaf| !leaf.hash.is_empty()) {
         if seen
-            .insert(leaf.position, &leaf.hash)
+            .insert(leaf.position, leaf.hash)
             .is_some_and(|hash| hash != leaf.hash)
         {
             return Err(tree_conflict(
@@ -5587,7 +5645,7 @@ fn migrate_legacy_leaf_positions(leaves: &mut [TreeLeaf], base: u64, next: u64) 
 
 fn kept_to_tree_leaf(k: KeptLeaf) -> TreeLeaf {
     TreeLeaf {
-        hash: to_hex(&k.hash),
+        hash: LeafHash::from_bytes(k.hash),
         kind: k.kind,
         height: k.height,
         position: k.position,
@@ -5869,7 +5927,7 @@ fn leaf_from_ret(
         Retention::Reference => (0, height),
     };
     TreeLeaf {
-        hash: to_hex(hash),
+        hash: LeafHash::from_bytes(*hash),
         kind,
         height,
         position,
@@ -5893,14 +5951,20 @@ fn ret_from_leaf(leaf: &TreeLeaf) -> Result<Retention<BlockHeight>> {
 }
 
 fn sapling_from_leaf(leaf: &TreeLeaf) -> Result<(sapling::Node, Retention<BlockHeight>)> {
-    let b = bytes32(&leaf.hash)?;
+    let b = leaf
+        .hash
+        .as_bytes()
+        .ok_or_else(|| EngineError::Message("sapling node".into()))?;
     let node = Option::from(sapling::Node::from_bytes(b))
         .ok_or_else(|| EngineError::Message("sapling node".into()))?;
     Ok((node, ret_from_leaf(leaf)?))
 }
 
 fn orchard_from_leaf(leaf: &TreeLeaf) -> Result<(MerkleHashOrchard, Retention<BlockHeight>)> {
-    let b = bytes32(&leaf.hash)?;
+    let b = leaf
+        .hash
+        .as_bytes()
+        .ok_or_else(|| EngineError::Message("orchard node".into()))?;
     let node = Option::from(MerkleHashOrchard::from_bytes(&b))
         .ok_or_else(|| EngineError::Message("orchard node".into()))?;
     Ok((node, ret_from_leaf(leaf)?))
@@ -6193,19 +6257,19 @@ mod tests {
     fn migrate_legacy_assigns_dense_positions() {
         let mut leaves = vec![
             TreeLeaf {
-                hash: "11".repeat(32),
+                hash: LeafHash::must(&"11".repeat(32)),
                 kind: 1,
                 height: 10,
                 position: 0,
             },
             TreeLeaf {
-                hash: String::new(),
+                hash: LeafHash::empty(),
                 kind: 2,
                 height: 10,
                 position: 0,
             },
             TreeLeaf {
-                hash: "22".repeat(32),
+                hash: LeafHash::must(&"22".repeat(32)),
                 kind: 0,
                 height: 11,
                 position: 0,
@@ -6224,7 +6288,7 @@ mod tests {
     #[test]
     fn migrate_legacy_leaves_selective_scan_positions_alone() {
         let mut leaves = vec![TreeLeaf {
-            hash: "11".repeat(32),
+            hash: LeafHash::must(&"11".repeat(32)),
             kind: 1,
             height: 10,
             position: 70_000,
@@ -6257,7 +6321,7 @@ mod tests {
         let mut w = wallet();
         let b1 = empty_block(1, vec![0u8; 32]);
         w.apply_compact_block(&b1.encode_to_vec()).unwrap();
-        let hash = to_hex(&sapling::Node::empty_leaf().to_bytes());
+        let hash = LeafHash::from_bytes(sapling::Node::empty_leaf().to_bytes());
         w.sapling_leaves.push(TreeLeaf {
             hash,
             kind: 1,
@@ -6273,7 +6337,7 @@ mod tests {
             .iter()
             .map(|l| {
                 serde_json::json!({
-                    "hash": l.hash,
+                    "hash": l.hash.to_hex(),
                     "kind": l.kind,
                     "height": l.height,
                     "position": 0,
@@ -6463,7 +6527,7 @@ mod tests {
         w.orchard_base = 0;
         w.orchard_next = 5 * SHARD_SIZE + 1;
         let leaf = |position: u64, kind: u8, height: u32| TreeLeaf {
-            hash: hex.clone(),
+            hash: LeafHash::must(&hex),
             kind,
             height,
             position,
@@ -6536,13 +6600,13 @@ mod tests {
         w.sapling_base = 0;
         w.sapling_leaves = vec![
             TreeLeaf {
-                hash: h0.clone(),
+                hash: LeafHash::must(&h0),
                 kind: 0,
                 height: 10,
                 position: 0,
             },
             TreeLeaf {
-                hash: h0,
+                hash: LeafHash::must(&h0),
                 kind: 0,
                 height: 20,
                 position: SHARD_SIZE,
@@ -6676,7 +6740,7 @@ mod tests {
         let orch = to_hex(&MerkleHashOrchard::empty_leaf().to_bytes());
         w.sapling_leaves = (0..2_048)
             .map(|i| TreeLeaf {
-                hash: sap.clone(),
+                hash: LeafHash::must(&sap),
                 kind: 0,
                 height: 10,
                 position: i,
@@ -6685,7 +6749,7 @@ mod tests {
         w.sapling_next = 4_096; // An unused sparse prefix needs no witness.
         w.ironwood_leaves = (0..2_048)
             .map(|i| TreeLeaf {
-                hash: orch.clone(),
+                hash: LeafHash::must(&orch),
                 kind: 0,
                 height: 10,
                 position: i,
@@ -6693,7 +6757,7 @@ mod tests {
             .collect();
         w.ironwood_next = 2_048;
         w.orchard_leaves = vec![TreeLeaf {
-            hash: orch,
+            hash: LeafHash::must(&orch),
             kind: 1,
             height: 10,
             position: 0,
@@ -6731,14 +6795,14 @@ mod tests {
     fn finalize_without_roots_hashes_only_note_shards() {
         let mut leaves: Vec<TreeLeaf> = (0..64)
             .map(|i| TreeLeaf {
-                hash: "11".repeat(32),
+                hash: LeafHash::must(&"11".repeat(32)),
                 kind: 0,
                 height: 10,
                 position: SHARD_SIZE + i,
             })
             .collect();
         leaves.push(TreeLeaf {
-            hash: "22".repeat(32),
+            hash: LeafHash::must(&"22".repeat(32)),
             kind: 1,
             height: 10,
             position: 50,
@@ -6761,13 +6825,13 @@ mod tests {
         let h1 = to_hex(&sapling::Node::empty_root(Level::from(1)).to_bytes());
         w.sapling_leaves = vec![
             TreeLeaf {
-                hash: h0,
+                hash: LeafHash::must(&h0),
                 kind: 1,
                 height: 10,
                 position: 100,
             },
             TreeLeaf {
-                hash: h1,
+                hash: LeafHash::must(&h1),
                 kind: 0,
                 height: 11,
                 position: 100,
@@ -6806,7 +6870,7 @@ mod tests {
             ironwood: 0,
         });
         w.orchard_leaves.push(TreeLeaf {
-            hash: to_hex(&MerkleHashOrchard::empty_leaf().to_bytes()),
+            hash: LeafHash::from_bytes(MerkleHashOrchard::empty_leaf().to_bytes()),
             kind: 0,
             height: 20,
             position: 50_199_999,
@@ -6859,7 +6923,7 @@ mod tests {
         w.scanned_height = 20;
         w.orchard_next = 50_200_000;
         w.orchard_leaves.push(TreeLeaf {
-            hash: to_hex(&MerkleHashOrchard::empty_leaf().to_bytes()),
+            hash: LeafHash::from_bytes(MerkleHashOrchard::empty_leaf().to_bytes()),
             kind: 0,
             height: 20,
             position: 50_199_999,

@@ -25,7 +25,7 @@ fn leaves_and_metadata(bytes: Vec<u8>) -> serde_json::Value {
 
 fn leaf(position: u64) -> TreeLeaf {
     TreeLeaf {
-        hash: to_hex(&orchard::tree::MerkleHashOrchard::empty_leaf().to_bytes()),
+        hash: LeafHash::from_bytes(orchard::tree::MerkleHashOrchard::empty_leaf().to_bytes()),
         kind: 0,
         height: 1,
         position,
@@ -479,7 +479,7 @@ fn failed_rebuild_never_publishes_live_pool_mask_and_rewind_recovers() {
     assert_eq!(w.live_pools, SAPLING_LIVE | ORCHARD_LIVE | IRONWOOD_LIVE);
     let saved = w.to_snapshot().unwrap();
     let mut conflict = w.orchard_leaves[0].clone();
-    conflict.hash = "11".repeat(32);
+    conflict.hash = LeafHash::must(&"11".repeat(32));
     conflict.height = 2;
     w.orchard_leaves.push(conflict);
     assert!(w.rebuild_trees().is_err());
@@ -496,7 +496,7 @@ fn failed_rebuild_never_publishes_live_pool_mask_and_rewind_recovers() {
     w.invalidate_live_trees();
     w.ironwood_leaves.push(TreeLeaf {
         position: 1,
-        hash: "invalid hex".into(),
+        hash: LeafHash::from_bytes([0xff; 32]),
         kind: 1,
         height: 2,
     });
@@ -525,7 +525,7 @@ fn incremental_validation_preserves_conflicts_and_marked_duplicates() {
     assert_eq!(leaves[0].kind, 1);
 
     let mut conflict = leaf(1);
-    conflict.hash = "11".repeat(32);
+    conflict.hash = LeafHash::must(&"11".repeat(32));
     leaves.push(conflict);
     let before = serde_json::to_vec(&leaves).unwrap();
     assert!(validation.validate(&mut leaves, "orchard").is_err());
@@ -540,7 +540,7 @@ fn apply_conflict_cannot_replace_saved_snapshot_and_reset_recovers() {
     w.assert_consistent_leaf_hashes().unwrap();
     let saved = w.to_snapshot().unwrap();
     let mut bad = leaf(0);
-    bad.hash = "11".repeat(32);
+    bad.hash = LeafHash::must(&"11".repeat(32));
     w.orchard_leaves.push(bad);
 
     let block = empty_block(1, vec![0; 32]);
@@ -566,7 +566,7 @@ fn apply_conflict_cannot_replace_saved_snapshot_and_reset_recovers() {
 fn current_snapshot_duplicate_zero_is_not_migrated_as_legacy() {
     let mut w = wallet();
     w.orchard_leaves = vec![leaf(0), leaf(0)];
-    w.orchard_leaves[1].hash = "11".repeat(32);
+    w.orchard_leaves[1].hash = LeafHash::must(&"11".repeat(32));
     let bytes = w.to_snapshot().unwrap();
     let err = WebWallet::from_snapshot(&bytes).err().unwrap().to_string();
     assert!(err.contains("two hashes at leaf 0"), "{err}");
@@ -3431,13 +3431,13 @@ fn snapshot_v3_legacy_leaves_migrate_to_v4_b1_and_reject_future_versions() {
     w.sapling_leaves.push(TreeLeaf {
         position: 7,
         height: 100,
-        hash: "11".repeat(32),
+        hash: LeafHash::must(&"11".repeat(32)),
         kind: 1,
     });
     w.sapling_leaves.push(TreeLeaf {
         position: 8,
         height: 101,
-        hash: String::new(),
+        hash: LeafHash::empty(),
         kind: 0,
     });
     let mut snap: serde_json::Value = serde_json::from_slice(&w.to_snapshot().unwrap()).unwrap();
@@ -3453,14 +3453,16 @@ fn snapshot_v3_legacy_leaves_migrate_to_v4_b1_and_reject_future_versions() {
     ]);
     let loaded = WebWallet::from_snapshot(&serde_json::to_vec(&snap).unwrap()).unwrap();
     assert_eq!(loaded.sapling_leaves.len(), 2);
-    assert_eq!(loaded.sapling_leaves[0].hash, "11".repeat(32));
+    assert_eq!(loaded.sapling_leaves[0].hash.as_bytes(), Some([0x11; 32]));
+    assert_eq!(loaded.sapling_leaves[0].hash.to_hex(), "11".repeat(32));
+    assert!(std::mem::size_of::<LeafHash>() <= 40);
     assert_eq!(loaded.sapling_leaves[0].kind, 1);
     assert!(loaded.sapling_leaves[1].hash.is_empty());
     // Re-serialize as v4 b1 and reload.
     let v4_bytes = loaded.to_snapshot().unwrap();
     let reloaded = WebWallet::from_snapshot(&v4_bytes).unwrap();
     assert_eq!(reloaded.sapling_leaves.len(), 2);
-    assert_eq!(reloaded.sapling_leaves[0].hash, "11".repeat(32));
+    assert_eq!(reloaded.sapling_leaves[0].hash.as_bytes(), Some([0x11; 32]));
     assert!(reloaded.sapling_leaves[1].hash.is_empty());
     // Future snapshot version fails closed with explicit unsupported version message.
     snap["version"] = serde_json::json!(5);
