@@ -48,8 +48,9 @@ export interface BaseChainPreset extends BaseChainDefinition {
   /**
    * `multicall3` is one address. Portal, standard bridge, dispute game factory,
    * and output oracle are keyed by the L1 source id: Ethereum mainnet for Base,
-   * Sepolia for Base Sepolia. OP Stack receipt formatters are not in this type.
-   * A client that needs `l1Fee` uses viem's `base` or `baseSepolia` object.
+   * Sepolia for Base Sepolia. The OP Stack predeploys are single addresses.
+   * Receipt formatters are not in this type. A client that needs `l1Fee` uses
+   * viem's `base` or `baseSepolia` object.
    */
   readonly contracts: {
     readonly multicall3: BaseSourceContract;
@@ -57,7 +58,7 @@ export interface BaseChainPreset extends BaseChainDefinition {
     readonly l1StandardBridge: BaseSourceContracts;
     readonly disputeGameFactory: BaseSourceContracts;
     readonly l2OutputOracle: BaseSourceContracts;
-  };
+  } & OpStackPredeploys;
   readonly sourceId: number;
   readonly testnet?: boolean | undefined;
 }
@@ -73,6 +74,20 @@ type BaseSourceContracts = {
 
 type RequiredSourceContracts<Id extends number> = {
   readonly [Key in Id]: BaseSourceContract;
+};
+
+/** OP Stack predeploys. One address each, not keyed by an L1 source id. */
+type PredeployContract = {
+  readonly address: Address;
+};
+
+type OpStackPredeploys = {
+  readonly gasPriceOracle: PredeployContract;
+  readonly l1Block: PredeployContract;
+  readonly l2CrossDomainMessenger: PredeployContract;
+  readonly l2Erc721Bridge: PredeployContract;
+  readonly l2StandardBridge: PredeployContract;
+  readonly l2ToL1MessagePasser: PredeployContract;
 };
 
 /** Preset whose L1 contract entries for `Id` are present. */
@@ -96,7 +111,7 @@ type NamedContracts<Id extends number> = {
   readonly l1StandardBridge: RequiredSourceContracts<Id>;
   readonly disputeGameFactory: RequiredSourceContracts<Id>;
   readonly l2OutputOracle: RequiredSourceContracts<Id>;
-};
+} & OpStackPredeploys;
 
 /** Library-owned chain output. Callers may pass a full viem chain; it is replaced. */
 export interface BaseFrozenNetwork extends Omit<BaseNetwork, "chain"> {
@@ -200,6 +215,12 @@ type _MainnetFinalize = Expect<
 type _SepoliaFinalize = Expect<
   Assignable<BaseSepoliaChain, WithdrawalTarget<GetTimeToFinalizeParameters<Chain>>>
 >;
+type _MainnetPredeploy = Expect<
+  Assignable<BaseMainnetChain["contracts"]["l2StandardBridge"], { readonly address: Address }>
+>;
+type _SepoliaPredeploy = Expect<
+  Assignable<BaseSepoliaChain["contracts"]["gasPriceOracle"], { readonly address: Address }>
+>;
 type _WithdrawalTargets = [
   _MainnetWithdrawal,
   _SepoliaWithdrawal,
@@ -207,6 +228,8 @@ type _WithdrawalTargets = [
   _SepoliaGames,
   _MainnetFinalize,
   _SepoliaFinalize,
+  _MainnetPredeploy,
+  _SepoliaPredeploy,
 ];
 void 0 as unknown as _WithdrawalTargets;
 

@@ -19,7 +19,13 @@ type _Mainnet = Expect<
 type _Sepolia = Expect<
   Assignable<typeof BASE_SEPOLIA.chain, WithdrawalTarget<FinalizeWithdrawalParameters<Chain>>>
 >;
-type _WithdrawalTargets = [_Mainnet, _Sepolia];
+type _MainnetBridge = Expect<
+  Assignable<typeof BASE_MAINNET.chain.contracts.l2StandardBridge, { readonly address: `0x${string}` }>
+>;
+type _SepoliaOracle = Expect<
+  Assignable<typeof BASE_SEPOLIA.chain.contracts.gasPriceOracle, { readonly address: `0x${string}` }>
+>;
+type _WithdrawalTargets = [_Mainnet, _Sepolia, _MainnetBridge, _SepoliaOracle];
 
 const chainLiteral = {
   chain: {
