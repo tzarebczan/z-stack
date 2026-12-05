@@ -51,9 +51,15 @@ type Wallet = HardwareWalletHandle & {
   memoEnhancementTxids?: (limit: number) => string;
   rewindTo?: (height: number) => number;
   rewindToChecked?: (height: number) => number;
+  setDeferLargeOutputs?: (enabled: boolean) => void;
+  setScanContinues?: (continues: boolean) => void;
+  decryptDeferred?: (limit: number) => number;
+  deferredOutputCount?: () => number;
   resetScan?: () => void;
   rescanFrom?: (birthday: number) => void;
   recomputePools?: () => void;
+  refreshHistory?: () => void;
+  historyTotalsStale?: () => boolean;
   recomputePoolsWithTick?: (
     cb: (hashed: number, total: number, message: string) => void,
   ) => void;
@@ -108,6 +114,7 @@ type Req = {
   snapshot?: ArrayBuffer;
   blob?: ArrayBuffer;
   transparent?: boolean;
+  scanContinues?: boolean;
   json?: string;
   protocol?: string;
   hex?: string;
@@ -115,6 +122,7 @@ type Req = {
   server?: string;
   summaryOnly?: boolean;
   limit?: number;
+  enabled?: boolean;
   status?: string;
   to?: string;
   amountZec?: string;
@@ -188,34 +196,43 @@ function needWasm(): InitMod {
   return wasm;
 }
 
-function applyBlob(buf: ArrayBuffer, transparent = false): { notesFound: number; spendsFound: number; scanned: number } {
+function applyBlob(
+  buf: ArrayBuffer,
+  transparent = false,
+  scanContinues = false,
+): { notesFound: number; spendsFound: number; scanned: number } {
   const w = needWallet();
   if (transparent && !w.applyTransparentBlocks) throw new Error("WASM needs a public-data upgrade");
-  const blob = new Uint8Array(buf);
-  let notesFound = 0;
-  let spendsFound = 0;
-  if (typeof w.applyCompactBlocksSummary === "function") {
-    const s = JSON.parse(w.applyCompactBlocksSummary(blob)) as {
-      notesFound?: number;
-      spendsFound?: number;
-    };
-    notesFound = s.notesFound ?? 0;
-    spendsFound = s.spendsFound ?? 0;
-  } else {
-    const deltas = JSON.parse(w.applyCompactBlocks(blob)) as Array<{
-      notesFound?: number;
-      spendsFound?: number;
-    }>;
-    for (const d of deltas) {
-      notesFound += d.notesFound ?? 0;
-      spendsFound += d.spendsFound ?? 0;
+  w.setScanContinues?.(scanContinues);
+  try {
+    const blob = new Uint8Array(buf);
+    let notesFound = 0;
+    let spendsFound = 0;
+    if (typeof w.applyCompactBlocksSummary === "function") {
+      const s = JSON.parse(w.applyCompactBlocksSummary(blob)) as {
+        notesFound?: number;
+        spendsFound?: number;
+      };
+      notesFound = s.notesFound ?? 0;
+      spendsFound = s.spendsFound ?? 0;
+    } else {
+      const deltas = JSON.parse(w.applyCompactBlocks(blob)) as Array<{
+        notesFound?: number;
+        spendsFound?: number;
+      }>;
+      for (const d of deltas) {
+        notesFound += d.notesFound ?? 0;
+        spendsFound += d.spendsFound ?? 0;
+      }
     }
+    if (transparent) {
+      if (!w.applyTransparentBlocks) throw new Error("WASM needs a public-data upgrade");
+      w.applyTransparentBlocks(blob);
+    }
+    return { notesFound, spendsFound, scanned: w.scannedHeight() };
+  } finally {
+    w.setScanContinues?.(false);
   }
-  if (transparent) {
-    if (!w.applyTransparentBlocks) throw new Error("WASM needs a public-data upgrade");
-    w.applyTransparentBlocks(blob);
-  }
-  return { notesFound, spendsFound, scanned: w.scannedHeight() };
 }
 
 async function handle(msg: Req): Promise<void> {
@@ -300,7 +317,7 @@ async function handle(msg: Req): Promise<void> {
       }
       case "applyBlob": {
         if (!msg.blob) throw new Error("applyBlob needs bytes");
-        post({ id: msg.id, ...applyBlob(msg.blob, msg.transparent) });
+        post({ id: msg.id, ...applyBlob(msg.blob, msg.transparent, msg.scanContinues) });
         return;
       }
       case "applyTreeState": {
@@ -392,6 +409,21 @@ async function handle(msg: Req): Promise<void> {
         post({ id: msg.id, height: h });
         return;
       }
+      case "setDeferLargeOutputs": {
+        needWallet().setDeferLargeOutputs?.(msg.enabled === true);
+        post({ id: msg.id });
+        return;
+      }
+      case "decryptDeferred": {
+        const found = needWallet().decryptDeferred?.(msg.limit ?? 0);
+        if (found === undefined) throw new Error("this wasm build cannot verify deferred notes");
+        post({ id: msg.id, found });
+        return;
+      }
+      case "deferredOutputCount": {
+        post({ id: msg.id, count: needWallet().deferredOutputCount?.() ?? 0 });
+        return;
+      }
       case "rewindToChecked": {
         if (!Number.isInteger(msg.height) || msg.height! < 0 || msg.height! > 0xffffffff) throw new Error("invalid rewind height");
         const w = needWallet();
@@ -424,6 +456,21 @@ async function handle(msg: Req): Promise<void> {
           w.recomputePools?.();
         }
         post({ id: msg.id, ok: true });
+        return;
+      }
+      case "refreshHistory": {
+        const w = needWallet();
+        if (typeof w.refreshHistory === "function") w.refreshHistory();
+        else w.recomputePools?.();
+        post({ id: msg.id, ok: true });
+        return;
+      }
+      case "historyTotalsStale": {
+        const w = needWallet();
+        post({
+          id: msg.id,
+          stale: typeof w.historyTotalsStale === "function" && w.historyTotalsStale() === true,
+        });
         return;
       }
       case "nextUnifiedAddress": {

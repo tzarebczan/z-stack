@@ -2,7 +2,7 @@
 
 The optional Enhance v7 integration retrieves Ironwood ciphertext suffixes without sending a selected transaction ID to a server. Rust creates each PIR query, decodes its reply and authenticates the resulting note before changing wallet state. The JavaScript host transports public routing metadata and encrypted query/reply bytes.
 
-This integration matches wallet-pir [`24f7694cd4f8274172a11cbff43c158bcab5d500`](https://github.com/valargroup/wallet-pir/tree/24f7694cd4f8274172a11cbff43c158bcab5d500), with its default v7/q48 profile and schema 11. It does not support the experimental v9 profile. A service must use the matching profile; there is no public endpoint fallback.
+This integration matches wallet-pir [`24f7694cd4f8274172a11cbff43c158bcab5d500`](https://github.com/valargroup/wallet-pir/tree/24f7694cd4f8274172a11cbff43c158bcab5d500), with its default v7/q48 profile and schema 11. It does not support the experimental v9 profile. A service must use the matching profile; there is no public endpoint fallback. Sync that asks for Enhance PIR without that transport reports the memo capability unsupported and still saves notes it has already verified.
 
 ## Browser transport
 

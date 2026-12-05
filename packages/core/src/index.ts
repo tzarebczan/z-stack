@@ -159,6 +159,8 @@ export type WalletSnapshot = {
     ironwoodPending?: number;
     transparentPending?: number;
     totalPending?: number;
+    /** True while a large transaction's compact outputs are still being trial-decrypted. */
+    verificationPending?: boolean;
     saplingZec: string;
     orchardZec: string;
     ironwoodZec: string;

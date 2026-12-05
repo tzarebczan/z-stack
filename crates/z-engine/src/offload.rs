@@ -200,6 +200,17 @@ impl Offload {
         self.sapling.has_pending() || self.orchard.has_pending() || self.ironwood.has_pending()
     }
 
+    /// Clear one temporary witness mark still sitting in an open shard.
+    /// A checkpoint at that position stays. Returns whether a mark was cleared.
+    pub(crate) fn release_mark(&mut self, pool: &str, position: u64) -> bool {
+        match pool {
+            "sapling" => self.sapling.release_mark(position),
+            "orchard" => self.orchard.release_mark(position),
+            "ironwood" => self.ironwood.release_mark(position),
+            _ => false,
+        }
+    }
+
     #[cfg_attr(not(feature = "native"), allow(dead_code))]
     #[cfg(test)]
     pub(crate) fn dropped_shards(&self) -> u64 {
@@ -222,6 +233,8 @@ pub(crate) struct PoolAcc<H> {
     start: u64,
     buf: Vec<(H, Retention<BlockHeight>, u32)>,
     marked: bool,
+    /// Marked leaves currently in `buf`. Avoids scanning the open shard on every miss.
+    marks: u32,
     kept: Vec<KeptLeaf>,
     kept_runs: Vec<KeptRun<H>>,
     dropped: u64,
@@ -244,6 +257,7 @@ impl<H: NoteLeaf> PoolAcc<H> {
             start: 0,
             buf: Vec::new(),
             marked: false,
+            marks: 0,
             kept: Vec::new(),
             kept_runs: Vec::new(),
             dropped: 0,
@@ -337,8 +351,12 @@ impl<H: NoteLeaf> PoolAcc<H> {
                 self.cur = Some(shard);
                 self.start = p;
                 self.marked = false;
+                self.marks = 0;
             }
-            self.marked |= is_marked(ret);
+            if is_marked(ret) {
+                self.marks = self.marks.saturating_add(1);
+                self.marked = true;
+            }
             self.buf.push((hash.clone(), ret.clone(), height));
         }
     }
@@ -403,6 +421,7 @@ impl<H: NoteLeaf> PoolAcc<H> {
             self.dropped = self.dropped.saturating_add(1);
             self.buf.clear();
             self.marked = false;
+            self.marks = 0;
             return;
         }
         let historic = interior && !keeps_recent_boundary;
@@ -424,6 +443,53 @@ impl<H: NoteLeaf> PoolAcc<H> {
             self.buf.clear();
         }
         self.marked = false;
+        self.marks = 0;
+    }
+
+    /// Drop a witness mark that has not been copied into the retained leaf vec yet.
+    pub(crate) fn release_mark(&mut self, position: u64) -> bool {
+        let mut cleared = false;
+        if let Some(offset) = position.checked_sub(self.start) {
+            if let Some((_, retention, _)) = self.buf.get_mut(offset as usize) {
+                if is_marked(retention) {
+                    *retention = unmark_retention(retention);
+                    self.marks = self.marks.saturating_sub(1);
+                    self.marked = self.marks > 0;
+                    cleared = true;
+                }
+            }
+        }
+        for leaf in &mut self.kept {
+            if leaf.position == position && leaf.kind & 1 != 0 {
+                leaf.kind &= !1;
+                cleared = true;
+            }
+        }
+        for run in &mut self.kept_runs {
+            if let Some(offset) = position.checked_sub(run.start) {
+                if let Some((_, retention)) = run.leaves.get_mut(offset as usize) {
+                    if is_marked(retention) {
+                        *retention = unmark_retention(retention);
+                        cleared = true;
+                    }
+                }
+            }
+        }
+        cleared
+    }
+}
+
+fn unmark_retention(retention: &Retention<BlockHeight>) -> Retention<BlockHeight> {
+    match retention {
+        Retention::Marked => Retention::Ephemeral,
+        Retention::Checkpoint {
+            id,
+            marking: Marking::Marked,
+        } => Retention::Checkpoint {
+            id: *id,
+            marking: Marking::None,
+        },
+        other => other.clone(),
     }
 }
 
@@ -635,6 +701,46 @@ mod tests {
 
     fn eph(n: usize) -> Vec<(sapling::Node, Retention<BlockHeight>)> {
         vec![(sapling::Node::empty_leaf(), Retention::Ephemeral); n]
+    }
+
+    #[test]
+    fn release_mark_clears_buffer_kept_and_run() {
+        let leaf = sapling::Node::empty_leaf();
+        let mut open = PoolAcc::<sapling::Node>::new(1, OffloadOutput::Both);
+        open.feed(
+            SHARD_SIZE,
+            &[
+                (leaf, Retention::Marked),
+                (
+                    leaf,
+                    Retention::Checkpoint {
+                        id: BlockHeight::from_u32(2),
+                        marking: Marking::Marked,
+                    },
+                ),
+            ],
+            2,
+        );
+        assert!(open.release_mark(SHARD_SIZE));
+        assert!(open.marked);
+        assert!(open.release_mark(SHARD_SIZE + 1));
+        assert!(!open.release_mark(SHARD_SIZE));
+        let buffered = open.buffer_kept();
+        assert_eq!(buffered[0].kind & 1, 0);
+        assert_eq!(buffered[1].kind & 1, 0);
+        assert_eq!(buffered[1].kind & 2, 2);
+        assert!(!open.marked);
+
+        let mut flushed = PoolAcc::<sapling::Node>::new(1, OffloadOutput::Both);
+        flushed.feed(0, &[(leaf, Retention::Marked)], 1);
+        flushed.flush();
+        assert!(flushed.release_mark(0));
+        assert!(flushed.kept.iter().all(|leaf| leaf.kind & 1 == 0));
+        assert!(flushed
+            .kept_runs
+            .iter()
+            .flat_map(|run| &run.leaves)
+            .all(|(_, retention)| !is_marked(retention)));
     }
 
     #[test]

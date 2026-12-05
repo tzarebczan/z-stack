@@ -228,8 +228,35 @@ Unused pools continue deferred retention during catch-up; their first owned note
 invalidates live trees and rebuilds the retained siblings before proving. Used
 pools continue hashing incrementally. Successful rebuild publishes the mask;
 reset, rewind, hydration and failed updates cannot reuse an invalid tree. The
-snapshot format is unchanged, including selective shard scanning compaction of root-covered
-unmarked shards.
+selective shard scanning still compacts root-covered unmarked shards. A snapshot
+with queued deferred outputs is version 5 so an older reader rejects it. Version 5
+without that queue is rejected. An empty queue stays version 4. A deferred block
+has to start at the wallet's note cursors, including the birthday frontier. A
+history-only wallet without that frontier decrypts a large transaction immediately, including a later block in that same batch. A compact block that omits chain metadata stays on that path unless a predecessor or a seeded birthday frontier is already the wallet's note cursor. Equal zeros are not that cursor. A same-height replacement fills that omitted metadata from the predecessor the rewind kept. An unaligned mainnet or testnet birthday is rounded down before the first scan, and that scan still defers large transactions. A catch-up page below the tip keeps its last nullifier-bearing block on the immediate path, because the next page can open with an Orchard or Ironwood action and would decrypt that block at once. The page that reaches the tip still defers that block. After automatic shielding adopts a checkpoint with queued outputs, sync publishes synced again once those outputs are verified.
+The queue stays bounded. One transaction may cross the limit. A later large
+transaction in that same block is decrypted immediately, and so is a later
+block once the queue is full. Shared memo coverage does not advance through a block whose
+receipts are still queued. A checkpoint adopted while memos are being read is
+verified before that lookup runs again, through the configured memo mode.
+A cold sync near the tip refreshes history totals from notes without rebuilding
+commitment trees. Resuming an interrupted deferred drain refreshes those totals
+even when the resumed pass only rejects outputs. A drain that only rejects
+queued outputs still repeats the configured memo lookup. A receipt already known
+before its block stays pending while those outputs are queued. The value a note
+row already holds is not added again, and the still-queued remainder stays pending.
+A Sapling or Ironwood note from a receipt that was not already known is not also
+counted as Orchard. Restoring a checkpoint keeps a known receipt in its original
+pool until that transaction leaves the queue. A drain that consumes a queue
+adopted during the check still repeats the configured memo lookup, including when
+every new output is a miss. A lookup that adopts another checkpoint is repeated
+after that queue is drained, including the last drain of a bounded retry. A shared
+near-tip bucket is read again when a checkpoint is adopted after that read, and
+it stays uncached while that checkpoint still has queued receipts. The save at
+the end of sync is checked again after automatic shielding. A synced listener
+can still cancel before that shielding or key preparation. Auto-sync retries at
+the same tip while the live balance or the saved preview still has unverified
+notes. Sync does not return while that balance is still unverified. A raw preview keeps `verificationPending`
+and the saved totals, so a partially decrypted receipt is not shown as spendable.
 
 Snapshot capture stays on the owning scan worker. IndexedDB commits a unique
 payload and its small preview manifest atomically. Reload can paint the manifest

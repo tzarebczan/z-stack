@@ -473,11 +473,19 @@ impl WebWallet {
         for raw in matched {
             found += self.enhance_raw_tx(&raw)?;
         }
-        let last = blocks.last().expect("nonempty validated range");
-        self.memo_scan = Some(ScanCoverage {
-            height: bundle.end,
-            hash: to_hex(&last.hash),
-        });
+        // A queued receipt is not in `txs` yet. Advancing coverage through its
+        // block would skip the memo after a later decrypt.
+        let unresolved = self
+            .deferred
+            .front()
+            .is_some_and(|item| item.height <= bundle.end);
+        if !unresolved {
+            let last = blocks.last().expect("nonempty validated range");
+            self.memo_scan = Some(ScanCoverage {
+                height: bundle.end,
+                hash: to_hex(&last.hash),
+            });
+        }
         Ok(found)
     }
 
