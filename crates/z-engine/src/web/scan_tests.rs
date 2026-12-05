@@ -1101,6 +1101,9 @@ fn truncated_deferred_ciphertext_does_not_advance_the_scan() {
         ..Default::default()
     };
     let mut deferred = wallet(REGTEST_FAUCET_MNEMONIC);
+    // The note cursor is a seeded frontier. Missing metadata still defers,
+    // and the bad ciphertext has to fail inside that path.
+    deferred.set_trees_ready(true);
     deferred.set_defer_large_outputs(true);
     let err = deferred
         .apply_compact_block(&block.encode_to_vec())
@@ -1142,6 +1145,7 @@ fn malformed_deferred_spend_does_not_advance_the_scan() {
         ..Default::default()
     };
     let mut deferred = wallet(REGTEST_FAUCET_MNEMONIC);
+    deferred.set_trees_ready(true);
     deferred.set_defer_large_outputs(true);
     let err = deferred
         .apply_compact_block(&block.encode_to_vec())
@@ -1156,6 +1160,7 @@ fn malformed_deferred_spend_does_not_advance_the_scan() {
     block.vtx[0].spends.clear();
     block.vtx[0].txid = vec![0x66; 16];
     let mut short_id = wallet(REGTEST_FAUCET_MNEMONIC);
+    short_id.set_trees_ready(true);
     short_id.set_defer_large_outputs(true);
     let err = short_id
         .apply_compact_block(&block.encode_to_vec())
@@ -1202,6 +1207,7 @@ fn deferred_block_rejects_a_malformed_neighbor_spend() {
         ..Default::default()
     };
     let mut deferred = wallet(REGTEST_FAUCET_MNEMONIC);
+    deferred.set_trees_ready(true);
     deferred.set_defer_large_outputs(true);
     let err = deferred
         .apply_compact_block(&block.encode_to_vec())
@@ -1490,6 +1496,122 @@ fn deferred_history_block_without_metadata_stays_immediate() {
     assert!(history.deferred.is_empty());
     assert_eq!(history.scanned_height(), BIRTHDAY + 1);
     assert_eq!(history.notes().len(), (first_count + second_count) as usize);
+}
+
+#[test]
+fn metadata_less_history_block_is_not_deferred() {
+    use zcash_client_backend::proto::compact_formats::{CompactBlock, CompactTx};
+    let owner = wallet(REGTEST_FAUCET_MNEMONIC);
+    let mut actions = Vec::new();
+    for i in 0..=super::deferred_scan::DEFERRED_OUTPUT_LIMIT {
+        actions.push(action(&owner, 2_000, rho_bytes(i as u8), false).0);
+    }
+    let block = CompactBlock {
+        height: u64::from(BIRTHDAY),
+        hash: vec![0x51; 32],
+        prev_hash: vec![0; 32],
+        time: BIRTHDAY,
+        chain_metadata: None,
+        vtx: vec![CompactTx {
+            index: 1,
+            txid: vec![0x52; 32],
+            actions,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut history = wallet(REGTEST_FAUCET_MNEMONIC);
+    assert!(history.prior.is_none());
+    assert!(!history.trees_ready());
+    history.set_defer_large_outputs(true);
+    assert!(!history.should_defer_block(&block));
+    let err = history
+        .apply_compact_block(&block.encode_to_vec())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("note commitment tree size"), "{err}");
+    assert!(history.deferred.is_empty());
+    assert_eq!(history.scanned_height(), BIRTHDAY - 1);
+
+    let mut batch = wallet(REGTEST_FAUCET_MNEMONIC);
+    batch.set_defer_large_outputs(true);
+    batch
+        .apply_compact_blocks_blob(&super::super::encode_delimited([block]))
+        .unwrap();
+    assert!(batch.deferred.is_empty());
+    assert_eq!(batch.scanned_height(), BIRTHDAY);
+    assert!(!batch.notes().is_empty());
+}
+
+#[test]
+fn metadata_less_seeded_frontier_still_defers() {
+    use zcash_client_backend::proto::compact_formats::{CompactBlock, CompactTx};
+    let owner = wallet(REGTEST_FAUCET_MNEMONIC);
+    let mut actions = Vec::new();
+    for i in 0..=super::deferred_scan::DEFERRED_OUTPUT_LIMIT {
+        actions.push(action(&owner, 2_000, rho_bytes(20 + i as u8), false).0);
+    }
+    let count = actions.len();
+    let block = CompactBlock {
+        height: u64::from(BIRTHDAY),
+        hash: vec![0x53; 32],
+        prev_hash: vec![0; 32],
+        time: BIRTHDAY,
+        chain_metadata: None,
+        vtx: vec![CompactTx {
+            index: 1,
+            txid: vec![0x54; 32],
+            actions,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut seeded = wallet(REGTEST_FAUCET_MNEMONIC);
+    assert!(seeded.prior.is_none());
+    seeded.set_append_cursors(0, 4, 0);
+    seeded.set_trees_ready(true);
+    seeded.set_defer_large_outputs(true);
+    assert!(seeded.should_defer_block(&block));
+    seeded.apply_compact_block(&block.encode_to_vec()).unwrap();
+    assert_eq!(seeded.deferred.len(), count);
+    assert_eq!(seeded.deferred.front().unwrap().position, 4);
+}
+
+#[test]
+fn metadata_less_ironwood_keeps_enhance_candidates() {
+    use zcash_client_backend::proto::compact_formats::{CompactBlock, CompactTx};
+    let owner = wallet(REGTEST_FAUCET_MNEMONIC);
+    let mut actions = Vec::new();
+    for i in 0..=super::deferred_scan::DEFERRED_OUTPUT_LIMIT {
+        actions.push(action(&owner, 2_000, rho_bytes(30 + i as u8), true).0);
+    }
+    let count = actions.len();
+    let block = CompactBlock {
+        height: u64::from(BIRTHDAY),
+        hash: vec![0x55; 32],
+        prev_hash: vec![0; 32],
+        time: BIRTHDAY,
+        chain_metadata: None,
+        vtx: vec![CompactTx {
+            index: 1,
+            txid: vec![0x56; 32],
+            ironwood_actions: actions,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut seeded = wallet(REGTEST_FAUCET_MNEMONIC);
+    seeded.set_append_cursors(0, 0, 10);
+    seeded.set_trees_ready(true);
+    seeded.set_defer_large_outputs(true);
+    seeded.apply_compact_block(&block.encode_to_vec()).unwrap();
+    assert_eq!(seeded.deferred.len(), count);
+    assert_eq!(seeded.private_enhance.len(), count);
+    assert_eq!(seeded.private_enhance[0].position(), 10);
+    assert_eq!(
+        seeded.private_enhance.last().unwrap().position(),
+        10 + count as u64 - 1
+    );
 }
 
 #[test]

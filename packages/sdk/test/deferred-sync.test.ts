@@ -99,6 +99,13 @@ function harness(opts: {
   adoptDuringChunk?: number;
   /** After every decrypted chunk, replace the queue and bump the state epoch. */
   adoptDuringEveryChunk?: number;
+  /**
+   * On the drain's periodic save, while outputs are still queued, replace the
+   * queue once and bump the state epoch.
+   */
+  adoptDuringDrainPersist?: number;
+  /** On every such save, replace the queue and bump the state epoch. */
+  adoptDuringEveryDrainPersist?: number;
 }) {
   const ops: string[] = [];
   let queued = opts.initialQueue ?? 0;
@@ -113,6 +120,8 @@ function harness(opts: {
   let memoCalls = 0;
   let memoAdoptsLeft = opts.memoAdopts ?? 0;
   let adoptedDuringChunk = false;
+  let adoptedDuringDrainPersist = false;
+  let selectiveMemoStatus = "scanning";
   // A saved checkpoint is adopted once, when this tab first notices it.
   // Later refreshes see the same revision and must not queue it again.
   let adoptRefreshesLeft = opts.adoptOnRefresh ? 1 : 0;
@@ -244,6 +253,8 @@ function harness(opts: {
       },
     } : {}),
     memoFetch: opts.memoFetch ?? "off",
+    get selectiveMemoStatus() { return selectiveMemoStatus; },
+    set selectiveMemoStatus(value: string) { selectiveMemoStatus = value; },
     transparentScan: "off",
     submissionPolicy: opts.adoptOnRefresh ? "saved-bytes-auto" : "explicit",
     prewarmProvingKey: false,
@@ -262,6 +273,14 @@ function harness(opts: {
     preferWorker: async () => {},
     persist: async () => {
       ops.push("persist");
+      if (opts.adoptDuringEveryDrainPersist && queued > 0) {
+        queued = opts.adoptDuringEveryDrainPersist;
+        epoch.value += 1;
+      } else if (opts.adoptDuringDrainPersist && queued > 0 && !adoptedDuringDrainPersist) {
+        adoptedDuringDrainPersist = true;
+        queued = opts.adoptDuringDrainPersist;
+        epoch.value += 1;
+      }
       if (persistAdopt > 0 && queued === 0) {
         queued = persistAdopt;
         persistAdopt = 0;
@@ -303,7 +322,13 @@ function harness(opts: {
       },
     },
   };
-  return { ops, session, controller: createSyncController(ctx as never), queued: () => queued };
+  return {
+    ops,
+    session,
+    controller: createSyncController(ctx as never),
+    queued: () => queued,
+    memoStatus: () => selectiveMemoStatus,
+  };
 }
 
 serial("a cold near-tip drain refreshes history totals without hashing trees", async () => {
@@ -396,14 +421,17 @@ serial("a late adopted checkpoint reruns shared memo discovery", async () => {
 });
 
 serial("a late adopted checkpoint does not fall back from Enhance PIR to a transaction id", async () => {
-  const { ops, controller } = harness({
+  const { ops, controller, queued, memoStatus } = harness({
     tip: 5,
     nextHeight: 100,
     adoptOnRefresh: 4,
     memoFetch: "pir-only",
   });
-  await assert.rejects(controller.runSync(), /refusing raw txid fallback/);
+  await controller.runSync();
+  assert.equal(queued(), 0);
+  assert.ok(ops.includes("decrypt"));
   assert.equal(ops.includes("txid"), false);
+  assert.equal(memoStatus(), "unsupported");
 });
 
 serial("a late adopted checkpoint still uses raw transaction lookup in auto mode", async () => {
@@ -720,6 +748,28 @@ serial("a checkpoint adopted during a deferred chunk is drained", async () => {
   await controller.runSync();
   assert.equal(queued(), 0);
   assert.ok(ops.filter((op) => op === "decrypt").length >= 2);
+});
+
+serial("a checkpoint adopted during a deferred save is drained", async () => {
+  const { ops, controller, queued } = harness({
+    tip: 5,
+    nextHeight: 100,
+    initialQueue: 260,
+    adoptDuringDrainPersist: 64,
+  });
+  await controller.runSync();
+  assert.equal(queued(), 0);
+  assert.ok(ops.filter((op) => op === "decrypt").length > 8);
+});
+
+serial("a checkpoint replaced on every deferred save does not drain forever", async () => {
+  const { controller } = harness({
+    tip: 5,
+    nextHeight: 100,
+    initialQueue: 288,
+    adoptDuringEveryDrainPersist: 288,
+  });
+  await assert.rejects(controller.runSync(), /sync cannot finish verifying received notes/);
 });
 
 serial("a checkpoint replaced on every deferred chunk does not drain forever", async () => {

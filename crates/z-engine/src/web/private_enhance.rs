@@ -58,6 +58,11 @@ impl CompactEnhanceAction {
     pub(crate) fn height(&self) -> u32 {
         self.height
     }
+
+    #[cfg(test)]
+    pub(crate) fn position(&self) -> u64 {
+        self.position
+    }
 }
 
 /// Captured before I/O. The private fields prevent callers substituting action identities.

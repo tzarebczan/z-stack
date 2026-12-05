@@ -374,11 +374,10 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       }
       if (mode === "pir-only" || mode === "pir-plus-shared-tip") {
         if (!ctx.transport.enhance) {
+          // The earlier pass already skips this transport. Finish the save.
+          // A transaction-id fetch would publish the selection.
           ctx.selectiveMemoStatus = "unsupported";
-          throw new WalletError(
-            "transport",
-            "Enhance PIR is required for pir-only memo retrieval; refusing raw txid fallback.",
-          );
+          return;
         }
         return;
       }
@@ -1689,6 +1688,16 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       if (sincePersist >= 256) {
         if (isCancelled()) throw new Error(cancelMessage);
         await ctx.persist();
+        if (isCancelled()) throw new Error(cancelMessage);
+        // The save can adopt another tab's checkpoint. The count above is the
+        // queue this chunk decrypted, so a larger replacement is not a stall.
+        if (ctx.stateEpoch !== epoch) {
+          restarts += 1;
+          if (restarts > 4) throw new Error("sync cannot finish verifying received notes");
+          remaining = await source.deferredOutputCount();
+          sincePersist = 0;
+          continue;
+        }
         sincePersist = 0;
       }
     }

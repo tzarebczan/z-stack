@@ -116,10 +116,15 @@ pub(super) fn block_continues_at(block: &CompactBlock, sap: u64, orch: u64, iron
 pub(super) fn block_continues_cursors(wallet: &WebWallet, block: &CompactBlock) -> bool {
     let (sap, orch, iron) = wallet.append_cursors();
     if block.chain_metadata.is_none() {
-        // Ingest stamps the prior block's tree size. That continues the note
-        // cursors only when it is those cursors. A history-only prior is the
-        // chain-wide size, so the block stays on the immediate path, which
-        // already scans from that prior.
+        // Ingest stamps the frontier tree size. That continues the note cursors
+        // only when a predecessor or a seeded birthday frontier produced it and
+        // that size is those cursors. A history-only wallet has neither, so
+        // equal zeros are not a frontier: the immediate scanner rejects the
+        // missing tree size instead of inventing one. A history-only prior is
+        // the chain-wide size and fails the comparison below.
+        if wallet.prior.is_none() && !wallet.trees_ready() {
+            return false;
+        }
         let (frontier_sap, frontier_orch, frontier_iron) = wallet.frontier_tree_sizes();
         return sap == u64::from(frontier_sap)
             && orch == u64::from(frontier_orch)

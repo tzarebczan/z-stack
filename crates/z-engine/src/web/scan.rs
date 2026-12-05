@@ -320,6 +320,9 @@ impl WebWallet {
             }
         }
 
+        // The immediate path reads candidates from the block the caller sent.
+        // A deferred block may still be missing tree sizes; those candidates
+        // are collected after ingest fills them.
         let enhance = super::private_enhance::candidates(&block);
         let block_time = block.time;
         let block_txids: Vec<String> = block.vtx.iter().map(|t| to_hex(&t.txid)).collect();
@@ -342,6 +345,17 @@ impl WebWallet {
         }
 
         if self.should_defer_block(&block) {
+            let mut block = block;
+            if block.chain_metadata.is_none() {
+                let (sapling, orchard, ironwood) = self.frontier_tree_sizes();
+                crate::scan::ensure_compact_chain_metadata(
+                    std::slice::from_mut(&mut block),
+                    sapling,
+                    orchard,
+                    ironwood,
+                );
+            }
+            let enhance = super::private_enhance::candidates(&block);
             let ingested = self.ingest_deferred_block(block)?;
             self.note_included(height, block_time, &block_txids);
             self.set_scanned(
@@ -470,6 +484,12 @@ impl WebWallet {
         // `ensure_chain` may have rewound a same-height replacement. Omitted
         // metadata has to describe that predecessor, or a large transaction is
         // deferred against the orphaned tip and then rejected.
+        // Remember which blocks arrived without metadata. Filling them from a
+        // zero frontier is not evidence that the first block continues.
+        let metadata_missing: Vec<bool> = blocks
+            .iter()
+            .map(|block| block.chain_metadata.is_none())
+            .collect();
         let (sap0, orch0, iron0) = self.frontier_tree_sizes();
         crate::scan::ensure_compact_chain_metadata(&mut blocks, sap0, orch0, iron0);
 
@@ -545,10 +565,18 @@ impl WebWallet {
                         txids.push(to_hex(&tx.txid));
                     }
                 }
+                // A metadata-less first block has no predecessor and no seeded
+                // birthday frontier. The zero fill above is not a cursor, so
+                // that block stays immediate. A later block in this batch, a
+                // block that arrived with metadata, or a real frontier still
+                // defers when it continues the note cursors.
+                let omitted_without_frontier =
+                    metadata_missing[i] && i == 0 && self.prior.is_none() && !self.trees_ready();
                 let mut defer = self.defer_large_outputs
                     && queued_outputs < deferred_scan::DEFERRED_QUEUE_LIMIT
                     && deferred_scan::block_should_defer(&block)
-                    && (self.trees_ready() || continues);
+                    && (self.trees_ready() || continues)
+                    && !omitted_without_frontier;
                 if defer
                     && last_reveal
                         .is_some_and(|last| i < last || (self.scan_continues && i == last))
