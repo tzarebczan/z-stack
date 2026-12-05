@@ -1,5 +1,6 @@
 import { expect, test, vi } from "vitest";
-import { createPublicClient, custom, getAddress, type Address, type Hex } from "viem";
+import { createPublicClient, custom, getAddress, toHex, type Address, type Hex } from "viem";
+import { recoverMessageAddress } from "viem/utils";
 import { english, generateMnemonic, mnemonicToAccount } from "viem/accounts";
 import {
   getUserOperationHash,
@@ -167,6 +168,37 @@ test("forwards the existing HD account without extracting a private key", async 
   });
   expect(c.save.mock.calls[0][0].kind).toBe("authorization");
   expect(Object.isFrozen(result.authorization)).toBe(true);
+});
+
+test("normalizes raw byte messages before a custom signer", async () => {
+  const account = mnemonicToAccount(generateMnemonic(english));
+  const raw = new Uint8Array([1, 2, 3, 4]);
+  let seen: unknown;
+  const custom = {
+    address: account.address,
+    publicKey: account.publicKey,
+    sign: (parameters: { hash: Hex }) => account.sign(parameters),
+    signMessage: (parameters: { message: string | { raw: Hex } }) => {
+      seen = parameters.message;
+      if (typeof parameters.message !== "string" && typeof parameters.message.raw !== "string") {
+        throw new Error("expected hex");
+      }
+      return account.signMessage(parameters);
+    },
+    signTypedData: (parameters: Parameters<typeof account.signTypedData>[0]) =>
+      account.signTypedData(parameters),
+    signTransaction: (
+      transaction: Parameters<typeof account.signTransaction>[0],
+      options?: Parameters<typeof account.signTransaction>[1],
+    ) => account.signTransaction(transaction, options),
+    signAuthorization: (parameters: Parameters<typeof account.signAuthorization>[0]) =>
+      account.signAuthorization(parameters),
+  };
+  const signature = await simple7702Owner(custom).signMessage({ message: { raw } });
+  expect(seen).toEqual({ raw: toHex(raw) });
+  expect(getAddress(await recoverMessageAddress({ message: { raw }, signature }))).toBe(
+    account.address,
+  );
 });
 
 test("requires explicit persistent delegation consent before signing", async () => {

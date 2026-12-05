@@ -1,9 +1,15 @@
-import type { Address, Hex } from "viem";
+import { toHex, type Address, type Hex, type SignableMessage } from "viem";
 import type {
   BaseAuthorizationRequest,
   BaseLocalAccount,
   BaseSignedAuthorization,
 } from "../account";
+
+/** Hex form of a raw message. Custom signers strip a `0x` prefix; raw bytes are not that string. */
+function messageForSigner(message: SignableMessage): string | { raw: Hex } {
+  if (typeof message === "string") return message;
+  return { raw: typeof message.raw === "string" ? message.raw : toHex(message.raw) };
+}
 
 /**
  * Owner shape both viem releases pass to `toSimple7702SmartAccount`.
@@ -16,7 +22,7 @@ export interface Base7702Owner {
   readonly type: "local";
   readonly source: "privateKey";
   sign(parameters: any): Promise<Hex>;
-  signMessage(parameters: any): Promise<Hex>;
+  signMessage(parameters: { message: SignableMessage }): Promise<Hex>;
   signTypedData(parameters: any): Promise<Hex>;
   signTransaction(transaction: any, options?: any): Promise<Hex>;
   signAuthorization(parameters: BaseAuthorizationRequest): Promise<BaseSignedAuthorization>;
@@ -34,7 +40,8 @@ export function simple7702Owner(account: BaseLocalAccount): Base7702Owner {
     sign: (parameters: any) => account.sign(parameters),
     signAuthorization: (parameters: BaseAuthorizationRequest) =>
       account.signAuthorization!(parameters),
-    signMessage: (parameters: any) => account.signMessage(parameters),
+    signMessage: (parameters: { message: SignableMessage }) =>
+      account.signMessage({ message: messageForSigner(parameters.message) }),
     signTypedData: (parameters: any) => account.signTypedData(parameters),
     signTransaction: (transaction: any, options?: any) =>
       account.signTransaction(transaction, options),

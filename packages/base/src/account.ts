@@ -6,6 +6,8 @@ import {
   type Hash,
   type Hex,
   type SignedAuthorization,
+  type SignableMessage,
+  type TransactionSerializable,
 } from "viem";
 
 /**
@@ -49,10 +51,20 @@ export interface BaseLocalAccount {
     message: Record<string, unknown>;
   }): Promise<Hex>;
   /**
-   * viem's transaction argument is a version-specific union, so this boundary
-   * accepts the transaction value both signers already sign.
+   * The serializer may return a hex string or a promise of one. viem's generic
+   * serializer does both, and a concrete `(transaction) => Hex` does not.
+   * The transaction still rejects a decimal value.
    */
-  signTransaction(transaction: any, options?: any): Promise<Hex>;
+  signTransaction(
+    transaction: TransactionSerializable,
+    options?:
+      | {
+          serializer?:
+            | ((transaction: TransactionSerializable) => Hex | Promise<Hex>)
+            | undefined;
+        }
+      | undefined,
+  ): Promise<Hex>;
   signAuthorization?:
     | ((parameters: BaseAuthorizationRequest) => Promise<BaseSignedAuthorization>)
     | undefined;
@@ -62,20 +74,26 @@ export interface BaseLocalAccount {
  * Fields `createWalletClient` reads on both supported viem releases.
  * Inputs elsewhere stay `BaseLocalAccount`; this return keeps `type`, `source`,
  * and `getHdKey` so the derived account is still a wallet-client account.
- * The other sign arguments are `any` because those viem unions are not interchangeable.
+ * Sign methods keep the shared hash, message, and transaction types.
  * Authorization keeps the shared request so a delegate address and a contract
  * address cannot both be set.
  */
-export interface BaseDerivedAccount extends BaseLocalAccount {
+export interface BaseDerivedAccount
+  extends Omit<BaseLocalAccount, "signMessage" | "signTypedData"> {
   readonly type: "local";
   readonly source: "hd";
-  sign(parameters: any): Promise<Hex>;
-  signMessage(parameters: any): Promise<Hex>;
-  signTypedData(parameters: any): Promise<Hex>;
-  signTransaction(transaction: any, options?: any): Promise<Hex>;
-  signAuthorization?:
-    | ((parameters: BaseAuthorizationRequest) => Promise<BaseSignedAuthorization>)
-    | undefined;
+  /** Accepts viem's message, including raw bytes. A number is not a message. */
+  signMessage(parameters: { message: SignableMessage }): Promise<Hex>;
+  /**
+   * Wide on purpose. viem's typed-data parameter is a generic conditional, and a
+   * narrower domain type is not that parameter on either supported release.
+   */
+  signTypedData(parameters: {
+    domain?: any;
+    types?: any;
+    primaryType?: any;
+    message?: any;
+  }): Promise<Hex>;
   getHdKey(): BaseHdKey;
 }
 
@@ -106,6 +124,12 @@ type _ContractAuthorization = Expect<
     { chainId: number; nonce: number; contractAddress: Address },
     BaseAuthorizationRequest
   >
+>;
+type _RejectsNumericMessage = Expect<
+  Assignable<number, SignableMessage> extends false ? true : false
+>;
+type _RejectsDecimalTransactionValue = Expect<
+  Assignable<{ value: "0.01" }, TransactionSerializable> extends false ? true : false
 >;
 type _RejectsBothAuthorizationFields = Expect<
   Assignable<

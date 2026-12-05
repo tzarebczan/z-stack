@@ -5,6 +5,8 @@ export type {
   BaseChainDefinition,
   BaseChainPreset,
   BasePresetChain,
+  BaseMainnetChain,
+  BaseSepoliaChain,
   BaseFrozenNetwork,
 } from "./network";
 export { deriveBaseAccount, deriveBaseAddress, formatBaseBalance } from "./account";

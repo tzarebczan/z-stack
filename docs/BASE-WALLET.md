@@ -44,7 +44,9 @@ supported viem releases share. It is not viem's `HDKey` class, so it cannot be
 passed to a helper typed as one release's `HDAccount`. Authorization signing
 accepts either `address` or `contractAddress`, not both. Preset chains expose
 the explorer, multicall address, testnet flag, source chain id, and portal
-address. OP Stack receipt fields such as `l1Fee` stay on viem's own `base` and
+address. The named presets keep chain ids `8453` and `84532`, and Sepolia stays
+`testnet: true`. Account signing rejects a numeric message and a decimal
+transaction value. OP Stack receipt fields such as `l1Fee` stay on viem's own `base` and
 `baseSepolia` chain objects, because those formatter types differ across
 releases. Your existing Zcash recovery phrase can
 produce this Base account, so users need no separate recovery secret. Reusing

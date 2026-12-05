@@ -93,19 +93,29 @@ export interface BaseNetwork {
 
 export type BaseChain = Omit<BaseNetwork, "rpcUrl">;
 
+/** Named mainnet preset. The chain id stays the literal `8453`. */
+export type BaseMainnetChain = BasePresetChain<1> & {
+  readonly id: 8453;
+};
+/** Named Sepolia preset. The chain id stays the literal `84532`, and `testnet` stays `true`. */
+export type BaseSepoliaChain = BasePresetChain<11155111> & {
+  readonly id: 84532;
+  readonly testnet: true;
+};
+
 export const BASE_MAINNET: {
-  readonly chain: BasePresetChain<1>;
+  readonly chain: BaseMainnetChain;
   readonly usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 } = Object.freeze({
   // viem's Chain type is not shared across releases. The built-in objects have this metadata.
-  chain: snapshot(base) as BasePresetChain<1>,
+  chain: snapshot(base) as BaseMainnetChain,
   usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
 });
 export const BASE_SEPOLIA: {
-  readonly chain: BasePresetChain<11155111>;
+  readonly chain: BaseSepoliaChain;
   readonly usdc: "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
 } = Object.freeze({
-  chain: snapshot(baseSepolia) as BasePresetChain<11155111>,
+  chain: snapshot(baseSepolia) as BaseSepoliaChain,
   usdc: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
 });
 
