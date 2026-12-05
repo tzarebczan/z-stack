@@ -250,10 +250,12 @@ pool until that transaction leaves the queue. A drain that consumes a queue
 adopted during the check still repeats the configured memo lookup, including when
 every new output is a miss. A lookup that adopts another checkpoint is repeated
 after that queue is drained, including the last drain of a bounded retry. A shared
-near-tip bucket is read again when a checkpoint is adopted after that read. The
-save at the end of sync is checked again, including after automatic shielding,
-and auto-sync retries at the same tip while received notes are still unverified.
-Sync does not report completion while that balance is still unverified. A raw preview keeps `verificationPending`
+near-tip bucket is read again when a checkpoint is adopted after that read, and
+it stays uncached while that checkpoint still has queued receipts. The save at
+the end of sync is checked again after automatic shielding. A synced listener
+can still cancel before that shielding or key preparation. Auto-sync retries at
+the same tip while the live balance or the saved preview still has unverified
+notes. Sync does not return while that balance is still unverified. A raw preview keeps `verificationPending`
 and the saved totals, so a partially decrypted receipt is not shown as spendable.
 
 Snapshot capture stays on the owning scan worker. IndexedDB commits a unique

@@ -124,6 +124,19 @@ test("auto-sync retries unavailable ranges and selective memos without waiting f
     assert.equal(synced, before + 1, "unsupported servers do not cause retry loops");
     snapshot[feature] = "complete";
   }
+  snapshot.balance = {
+    saplingAvailable: 0, orchardAvailable: 0, ironwoodAvailable: 0, transparentAvailable: 0, totalAvailable: 0,
+    saplingZec: "0", orchardZec: "0", ironwoodZec: "0", transparentZec: "0", totalZec: "0",
+  };
+  await saveWalletSnapshot(new Uint8Array([2]), {
+    network: "regtest", server: "", birthdayHeight: 1, scannedHeight: 10,
+    unifiedAddress: "uregtest-fixture", transparentAddress: null,
+    zip321: "zcash:uregtest-fixture",
+    balance: { ...snapshot.balance, verificationPending: true },
+  } as WalletSnapshot, () => true);
+  const beforeSaved = synced;
+  await runTick();
+  assert.equal(synced, beforeSaved + 1, "a saved preview retries unverified notes at the same chain tip");
 });
 
 // A restore at the mock scan height stays inside the default sync window.

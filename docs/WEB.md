@@ -39,7 +39,8 @@ Rust trial-decrypts compact outputs locally. A transaction with more than eight 
 uses verified subtree roots to avoid hashing completed interior shards with no
 wallet notes. Birthday, marked, tip, and recent spend-anchor boundaries are
 retained. Per-height metadata and chain-link checks remain necessary even for
-empty blocks. Sparse storage must not invent a dense frontier or derive a
+empty blocks. A deferred block uses the header-derived hash and parent when
+that header parses, the same check an immediate block already applies. Sparse storage must not invent a dense frontier or derive a
 checkpoint from a later downloaded root. See [sync invariants](SYNC.md).
 
 Initial catch-up prefetches bounded ranges and reports progress without clearing

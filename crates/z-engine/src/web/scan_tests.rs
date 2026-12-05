@@ -1704,6 +1704,92 @@ fn known_pool_receipt_survives_recompute_while_outputs_are_queued() {
 }
 
 #[test]
+fn deferred_block_keeps_the_header_checkpoint() {
+    use zcash_client_backend::proto::compact_formats::{ChainMetadata, CompactBlock, CompactTx};
+    use zcash_primitives::block::{BlockHash, BlockHeader};
+    let owner = wallet(REGTEST_FAUCET_MNEMONIC);
+    let parent = [0x11u8; 32];
+    let header_for = |prev: [u8; 32]| {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&4i32.to_le_bytes());
+        raw.extend_from_slice(&prev);
+        raw.extend_from_slice(&[9u8; 32]);
+        raw.extend_from_slice(&[0u8; 32]);
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        raw.extend_from_slice(&[3u8; 32]);
+        raw.push(0);
+        let parsed = BlockHeader::read(raw.as_slice()).expect("parseable compact header");
+        (raw, parsed.hash())
+    };
+    let (header, header_hash) = header_for(parent);
+    let block_with = |actions: Vec<CompactOrchardAction>, header: Vec<u8>| {
+        let count = u32::try_from(actions.len()).unwrap();
+        CompactBlock {
+            height: u64::from(BIRTHDAY),
+            hash: vec![0x42; 32],
+            prev_hash: parent.to_vec(),
+            time: BIRTHDAY,
+            header,
+            chain_metadata: Some(ChainMetadata {
+                sapling_commitment_tree_size: 0,
+                orchard_commitment_tree_size: count,
+                ironwood_commitment_tree_size: 0,
+            }),
+            vtx: vec![CompactTx {
+                index: 1,
+                txid: vec![0x43; 32],
+                actions,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    };
+    let mut large = Vec::new();
+    for i in 0..=super::deferred_scan::DEFERRED_OUTPUT_LIMIT {
+        large.push(action(&owner, 2_000, rho_bytes(i as u8), false).0);
+    }
+    let prior = || WebWallet::make_prior(BIRTHDAY - 1, BlockHash(parent), 0, 0, 0);
+    let mut deferred = wallet(REGTEST_FAUCET_MNEMONIC);
+    deferred.set_defer_large_outputs(true);
+    deferred.set_scanned(BIRTHDAY - 1, prior()).unwrap();
+    deferred
+        .apply_compact_block(&block_with(large, header.clone()).encode_to_vec())
+        .unwrap();
+    assert_eq!(
+        deferred.hash_at(BIRTHDAY),
+        Some(to_hex(&header_hash.0).as_str())
+    );
+    assert_ne!(to_hex(&header_hash.0), to_hex(&[0x42u8; 32]));
+
+    let mut immediate = wallet(REGTEST_FAUCET_MNEMONIC);
+    immediate.set_scanned(BIRTHDAY - 1, prior()).unwrap();
+    immediate
+        .apply_compact_block(
+            &block_with(vec![action(&owner, 2_000, rho_bytes(40), false).0], header)
+                .encode_to_vec(),
+        )
+        .unwrap();
+    assert_eq!(immediate.hash_at(BIRTHDAY), deferred.hash_at(BIRTHDAY));
+
+    let (bad_header, _) = header_for([0x22; 32]);
+    let mut rejected = wallet(REGTEST_FAUCET_MNEMONIC);
+    rejected.set_defer_large_outputs(true);
+    rejected.set_scanned(BIRTHDAY - 1, prior()).unwrap();
+    let mut bad_actions = Vec::new();
+    for i in 0..=super::deferred_scan::DEFERRED_OUTPUT_LIMIT {
+        bad_actions.push(action(&owner, 2_000, rho_bytes(50 + i as u8), false).0);
+    }
+    let err = rejected
+        .apply_compact_block(&block_with(bad_actions, bad_header).encode_to_vec())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("parent hash"), "{err}");
+    assert_eq!(rejected.scanned_height(), BIRTHDAY - 1);
+    assert!(rejected.deferred.is_empty());
+}
+
+#[test]
 fn deferred_queue_limit_stops_accepting_more_outputs() {
     use zcash_client_backend::proto::compact_formats::{ChainMetadata, CompactBlock, CompactTx};
     let owner = wallet(REGTEST_FAUCET_MNEMONIC);

@@ -616,6 +616,19 @@ serial("sync does not report synced when the final save stays unverified", async
   assert.equal(ops.includes("synced-queued"), false);
 });
 
+serial("a shared tip bucket applied before queued receipts are verified is read again", async () => {
+  const { ops, controller, queued } = harness({
+    tip: 20,
+    nextHeight: 100,
+    memoFetch: "pir-plus-shared-tip",
+    enhance: true,
+    adoptOnPersist: 4,
+  });
+  await controller.runSync();
+  assert.equal(queued(), 0);
+  assert.equal(ops.filter((op) => op === "bucket").length, 2);
+});
+
 serial("an adopted checkpoint rereads the shared near-tip memo bucket", async () => {
   const { ops, controller, queued } = harness({
     tip: 20,

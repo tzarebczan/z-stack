@@ -442,20 +442,12 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       }
       return after;
     };
-    // Shielding can adopt another tab's checkpoint after verification. Recheck
-    // that queue before reporting synced, and do not emit the event first.
+    // Publish once the pre-shield snapshot is verified, so a listener can cancel
+    // before shielding or key preparation. A shield can still adopt a queue;
+    // decrypt that before this function returns.
     const completeSync = async () => {
       let after = await commitSynced();
       if (cancelled()) throw new Error("sync cancelled");
-      warmProvingKeyAfterSync(after);
-      const shielded = await autoShieldSnapshot(after, signal, current);
-      if (cancelled()) throw new Error("sync cancelled");
-      if (shielded.balance.verificationPending === true) {
-        after = await commitSynced();
-        if (cancelled()) throw new Error("sync cancelled");
-      } else {
-        after = shielded;
-      }
       const scanned = after.scannedHeight ?? await source.scannedHeight();
       if (cancelled()) throw new Error("sync cancelled");
       publish({
@@ -471,6 +463,15 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
         message: "synced",
       });
       if (cancelled()) throw new Error("sync cancelled");
+      warmProvingKeyAfterSync(after);
+      const shielded = await autoShieldSnapshot(after, signal, current);
+      if (cancelled()) throw new Error("sync cancelled");
+      if (shielded.balance.verificationPending === true) {
+        after = await commitSynced();
+        if (cancelled()) throw new Error("sync cancelled");
+      } else {
+        after = shielded;
+      }
       return after;
     };
     if (overlappedTip) {
@@ -1277,7 +1278,12 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
             }
             await source.applyPrivateTxBucket(json);
             await ctx.persist();
-            if (ctx.stateEpoch !== sharedTipEpoch) lastSharedTipBucketEnd = 0;
+            // A checkpoint adopted around this read can still hold receipts the
+            // bucket did not see. Leave it uncached until that queue is empty.
+            const queuedAfterBucket = source.deferredOutputCount
+              ? await source.deferredOutputCount()
+              : 0;
+            if (ctx.stateEpoch !== sharedTipEpoch || queuedAfterBucket > 0) lastSharedTipBucketEnd = 0;
             else lastSharedTipBucketEnd = end;
           }
         }

@@ -750,6 +750,9 @@ impl WebWallet {
                 "compact block hash and prev_hash must be 32 bytes".into(),
             ));
         }
+        // `scan_block` prefers a parseable header over the advertised hashes.
+        // A large transaction has to fail or checkpoint on that same link.
+        let checkpoint_hash = self.deferred_checkpoint_hash(&block)?;
         if block.chain_metadata.is_none() {
             let (sapling, orchard, ironwood) = self.frontier_tree_sizes();
             crate::scan::ensure_compact_chain_metadata(
@@ -972,11 +975,33 @@ impl WebWallet {
         self.deferred.extend(queued);
         Ok(DeferredIngest {
             notes_found,
-            hash: hash32(&block.hash),
+            hash: checkpoint_hash,
             sapling: meta.sapling_commitment_tree_size,
             orchard: meta.orchard_commitment_tree_size,
             ironwood: meta.ironwood_commitment_tree_size,
         })
+    }
+
+    /// Header-derived checkpoint, matching `CompactBlock::hash` and `prev_hash`.
+    /// An unparseable header keeps the advertised hash. The parent is checked
+    /// only when this block extends the saved prior, which is when `scan_block`
+    /// checks it.
+    fn deferred_checkpoint_hash(&self, block: &CompactBlock) -> Result<BlockHash> {
+        if block.header().is_none() {
+            return Ok(hash32(&block.hash));
+        }
+        if let Some(prior) = self.prior_metadata()? {
+            let height = u32::try_from(block.height)
+                .map_err(|_| EngineError::Message("block height overflow".into()))?;
+            if BlockHeight::from_u32(height) == prior.block_height() + 1
+                && block.prev_hash() != prior.block_hash()
+            {
+                return Err(EngineError::Message(format!(
+                    "The parent hash of proposed block does not correspond to the block hash at height {height}."
+                )));
+            }
+        }
+        Ok(block.hash())
     }
 
     fn record_deferred_sapling(

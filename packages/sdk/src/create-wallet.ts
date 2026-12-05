@@ -367,8 +367,10 @@ export async function createWallet(opts: WalletOptions): Promise<Wallet> {
           ? undefined : snapshot.memoFetchStatus ?? snapshot.sharedMemoStatus]
           .some((status) => status === "scanning" || status === "unavailable");
         // A drain can checkpoint the current tip and still leave notes queued.
-        // That balance is work even when no new block has arrived.
-        const unverified = snapshot.balance.verificationPending === true;
+        // The live wallet can already be clear when the last save was cancelled,
+        // so the saved preview is work too. A snapshot without a balance is not.
+        const unverified = snapshot.balance?.verificationPending === true
+          || saved.balance?.verificationPending === true;
         if (behind > 0 || pending || unverified) await wallet.sync();
       } catch {
         console.warn("auto-sync");
