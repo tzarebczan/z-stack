@@ -2710,6 +2710,26 @@ impl WebWallet {
             .collect();
         // Unmined sends/shields: change isn't in `notes` until the compact block is scanned.
         let mut note_txids = None;
+        // Spent notes count here too. The note loop below skips them, so the
+        // receipt must not add that value back while later outputs are queued.
+        let noted_values = if deferred_txids.is_empty() {
+            None
+        } else {
+            let mut noted: HashMap<&str, [u64; 3]> = HashMap::new();
+            for note in &self.notes {
+                if !deferred_txids.contains(note.txid.as_str()) {
+                    continue;
+                }
+                let slot = match note.pool.as_str() {
+                    "sapling" => 0,
+                    "ironwood" => 2,
+                    _ => 1,
+                };
+                let entry = noted.entry(note.txid.as_str()).or_default();
+                entry[slot] = entry[slot].saturating_add(note.value_zat);
+            }
+            Some(noted)
+        };
         for (txid, agg) in &self.txs {
             if conflicts.contains(txid) {
                 continue;
@@ -2730,39 +2750,55 @@ impl WebWallet {
                 continue;
             }
             // A mined receipt normally lives in note rows. While its outputs
-            // are still queued those rows are absent, so an amount already
-            // known from the mempool stays pending. The note check below
-            // drops this receipt once a row exists, so it is not added twice.
-            if agg.mined_height.is_some() && !still_deferred {
-                continue;
+            // are still queued, an amount already known from the mempool stays
+            // pending. A note row subtracts only the value it already holds, so
+            // a still-queued output of the same transaction stays pending.
+            if !still_deferred {
+                if agg.mined_height.is_some() {
+                    continue;
+                }
+                let has_note = if let Some(index) = &self.note_scan_index {
+                    index.outputs.contains_key(txid)
+                } else {
+                    note_txids
+                        .get_or_insert_with(|| {
+                            self.notes
+                                .iter()
+                                .map(|note| note.txid.as_str())
+                                .collect::<HashSet<_>>()
+                        })
+                        .contains(txid.as_str())
+                };
+                if has_note {
+                    continue;
+                }
             }
-            let has_note = if let Some(index) = &self.note_scan_index {
-                index.outputs.contains_key(txid)
+            let [sapling_noted, orchard_noted, ironwood_noted] = if still_deferred {
+                noted_values
+                    .as_ref()
+                    .and_then(|noted| noted.get(txid.as_str()).copied())
+                    .unwrap_or([0; 3])
             } else {
-                note_txids
-                    .get_or_insert_with(|| {
-                        self.notes
-                            .iter()
-                            .map(|note| note.txid.as_str())
-                            .collect::<HashSet<_>>()
-                    })
-                    .contains(txid.as_str())
+                [0; 3]
             };
-            if has_note {
-                continue;
-            }
-            sapling_p = sapling_p.saturating_add(agg.sapling_received);
-            orchard_p = orchard_p.saturating_add(agg.orchard_received);
-            ironwood_p = ironwood_p.saturating_add(agg.ironwood_received);
+            sapling_p =
+                sapling_p.saturating_add(agg.sapling_received.saturating_sub(sapling_noted));
+            ironwood_p =
+                ironwood_p.saturating_add(agg.ironwood_received.saturating_sub(ironwood_noted));
             // Old snapshots did not classify unmined change by pool. Preserve
             // their Orchard fallback only for the still-unclassified amount;
-            // transparent UTXOs have already contributed above.
+            // transparent UTXOs have already contributed above. Combine that
+            // fallback with the Orchard receipt before subtracting note rows,
+            // or a snapshot that only set `received_zat` is counted twice.
             let classified = agg
                 .sapling_received
                 .saturating_add(agg.orchard_received)
                 .saturating_add(agg.ironwood_received)
                 .saturating_add(agg.transparent_received);
-            orchard_p = orchard_p.saturating_add(agg.received_zat.saturating_sub(classified));
+            let orchard_known = agg
+                .orchard_received
+                .saturating_add(agg.received_zat.saturating_sub(classified));
+            orchard_p = orchard_p.saturating_add(orchard_known.saturating_sub(orchard_noted));
         }
         let total_available = sapling
             .saturating_add(orchard)

@@ -1507,6 +1507,9 @@ fn known_mempool_value_stays_pending_until_the_queued_note_exists() {
         agg.received_zat = 15_000;
         agg.orchard_received = 15_000;
         agg.mined_height = Some(BIRTHDAY + 1);
+        // The mempool receipt already recorded this value. Trial decryption
+        // must not add the same note on top of it.
+        agg.receipt_totals_recorded = true;
     }
     assert!(deferred
         .spend_notes
@@ -1520,6 +1523,64 @@ fn known_mempool_value_stays_pending_until_the_queued_note_exists() {
     let partial = deferred.balance();
     assert_eq!(partial.orchard_available, 30_000);
     assert_eq!(partial.orchard_pending, 15_000);
+    assert!(partial.verification_pending);
+}
+
+#[test]
+fn known_mempool_remainder_stays_pending_after_the_first_note() {
+    let blocks = deferred_pair();
+    let tx2 = [0x22u8; 32];
+    let txid = to_hex(&tx2);
+    let mut classified = wallet(REGTEST_FAUCET_MNEMONIC);
+    classified.set_defer_large_outputs(true);
+    apply_deferred_pair(&mut classified, &blocks, 0);
+    {
+        let agg = classified.track_tx(&txid);
+        agg.received_zat = 25_000;
+        agg.orchard_received = 25_000;
+        agg.mined_height = Some(BIRTHDAY + 1);
+        agg.receipt_totals_recorded = true;
+    }
+    let waiting = classified.balance();
+    assert_eq!(waiting.orchard_available, 30_000);
+    assert_eq!(waiting.orchard_pending, 25_000);
+    assert_eq!(classified.decrypt_deferred(1).unwrap(), 1);
+    assert_eq!(
+        classified
+            .notes()
+            .iter()
+            .filter(|note| note.txid == txid && !note.spent)
+            .map(|note| note.value_zat)
+            .sum::<u64>(),
+        15_000
+    );
+    let partial = classified.balance();
+    assert_eq!(partial.orchard_available, 30_000);
+    // 15_000 is already in the note row. The other 10_000 is still queued.
+    assert_eq!(partial.orchard_pending, 25_000);
+    assert!(partial.verification_pending);
+    for note in classified.notes_mut() {
+        if note.txid == txid {
+            note.spent = true;
+        }
+    }
+    assert_eq!(classified.balance().orchard_pending, 10_000);
+
+    // A snapshot that only stored `received_zat` still treats the unclassified
+    // amount as Orchard, and that amount is combined before the note subtracts.
+    let mut unclassified = wallet(REGTEST_FAUCET_MNEMONIC);
+    unclassified.set_defer_large_outputs(true);
+    apply_deferred_pair(&mut unclassified, &blocks, 0);
+    {
+        let agg = unclassified.track_tx(&txid);
+        agg.received_zat = 25_000;
+        agg.mined_height = Some(BIRTHDAY + 1);
+        agg.receipt_totals_recorded = true;
+    }
+    assert_eq!(unclassified.decrypt_deferred(1).unwrap(), 1);
+    let partial = unclassified.balance();
+    assert_eq!(partial.orchard_available, 30_000);
+    assert_eq!(partial.orchard_pending, 25_000);
     assert!(partial.verification_pending);
 }
 

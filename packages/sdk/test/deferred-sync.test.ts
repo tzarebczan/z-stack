@@ -57,12 +57,20 @@ function harness(opts: {
   misses?: boolean;
   startStale?: boolean;
   verifyChainTip?: boolean;
+  /** Adopt this many outputs on the Nth clear that sees an empty queue. */
+  adoptOnEmptyClear?: number;
+  adoptOnNthEmptyClear?: number;
+  /** Put this many outputs back on every clear. Verification then cannot finish. */
+  requeueOnClear?: number;
+  cancelOnClear?: boolean;
 }) {
   const ops: string[] = [];
   let queued = opts.initialQueue ?? 0;
   let historyStale = opts.startStale === true;
   let memoScan = opts.tip;
   let cancelArmed = opts.cancelAfterNote === true;
+  let emptyClears = 0;
+  let armedAdopt = opts.adoptOnEmptyClear ?? 0;
   const session = {
     kind: "local" as const,
     scannedHeight: async () => opts.nextHeight - 1,
@@ -70,7 +78,22 @@ function harness(opts: {
     nextHeight: async () => opts.nextHeight,
     treesReady: async () => true,
     sinsemillaLive: async () => opts.sinsemillaLive ?? false,
-    setDeferLargeOutputs: async () => {},
+    setDeferLargeOutputs: async (enabled: boolean) => {
+      if (enabled) return;
+      ops.push("clear-defer");
+      if (opts.cancelOnClear) interruptWasmSync();
+      if (opts.requeueOnClear) {
+        queued = opts.requeueOnClear;
+        return;
+      }
+      if (queued === 0) {
+        emptyClears += 1;
+        if (armedAdopt > 0 && emptyClears === opts.adoptOnNthEmptyClear) {
+          queued = armedAdopt;
+          armedAdopt = 0;
+        }
+      }
+    },
     deferredOutputCount: async () => queued,
     decryptDeferred: async (count: number) => {
       ops.push("decrypt");
@@ -130,11 +153,14 @@ function harness(opts: {
     memoLock: null,
     stateEpoch: 0,
     maxBlocksPerRequest: 100,
-    onProgress: () => {},
+    onProgress: (update?: { stage?: string }) => {
+      if (update?.stage === "synced" && queued > 0) ops.push("synced-queued");
+    },
     bus: { emit: () => {} },
     preferWorker: async () => {},
     persist: async () => {
       ops.push("persist");
+      if (queued > 0) ops.push("persist-queued");
     },
     assertSource: () => {},
     retireFailedSession: () => {},
@@ -355,4 +381,92 @@ serial("overlap verification drains queued outputs before rebuilding trees", asy
   const decrypt = ops.indexOf("decrypt");
   const recompute = ops.indexOf("recompute");
   assert.ok(decrypt >= 0 && recompute > decrypt);
+});
+
+serial("a queue adopted while clearing deferred outputs is verified before synced", async () => {
+  const { ops, controller, queued } = harness({
+    tip: 5,
+    nextHeight: 100,
+    adoptOnEmptyClear: 4,
+    adoptOnNthEmptyClear: 2,
+  });
+  await controller.runSync();
+  assert.equal(queued(), 0);
+  assert.equal(ops.includes("persist-queued"), false);
+  assert.equal(ops.includes("synced-queued"), false);
+  assert.ok(ops.includes("decrypt"));
+  assert.ok(ops.lastIndexOf("decrypt") < ops.lastIndexOf("persist"));
+});
+
+serial("a queue adopted while clearing deferred outputs on catch-up is verified before synced", async () => {
+  const { ops, controller, queued } = harness({
+    tip: 10,
+    nextHeight: 10,
+    blocks: true,
+    adoptOnEmptyClear: 4,
+    adoptOnNthEmptyClear: 2,
+  });
+  await controller.runSync();
+  assert.equal(queued(), 0);
+  assert.equal(ops.includes("persist-queued"), false);
+  assert.equal(ops.includes("synced-queued"), false);
+  const decrypt = ops.lastIndexOf("decrypt");
+  const persist = ops.lastIndexOf("persist");
+  assert.ok(decrypt >= 0 && persist > decrypt);
+});
+
+serial("sync does not report synced when a deferred queue is adopted again after verification", async () => {
+  const { ops, controller } = harness({
+    tip: 5,
+    nextHeight: 100,
+    requeueOnClear: 4,
+  });
+  await assert.rejects(controller.runSync(), /sync cannot finish verifying received notes/);
+  assert.equal(ops.includes("persist"), false);
+  assert.equal(ops.includes("synced-queued"), false);
+});
+
+serial("sync does not report synced when catch-up verification keeps finding a deferred queue", async () => {
+  const { ops, controller } = harness({
+    tip: 10,
+    nextHeight: 10,
+    blocks: true,
+    requeueOnClear: 4,
+  });
+  await assert.rejects(controller.runSync(), /sync cannot finish verifying received notes/);
+  assert.equal(ops.includes("synced-queued"), false);
+  assert.equal(ops.filter((op) => op === "persist").length, 1);
+  assert.ok(ops.includes("persist-queued"));
+});
+
+serial("cancelling while deferred verification is cleared does not save the catch-up snapshot", async () => {
+  const { ops, controller } = harness({
+    tip: 10,
+    nextHeight: 10,
+    blocks: true,
+    cancelOnClear: true,
+  });
+  await assert.rejects(controller.runSync(), /sync cancelled/);
+  assert.equal(ops.includes("persist"), false);
+});
+
+serial("cancelling while an already-caught-up sync clears deferred verification does not save", async () => {
+  const { ops, controller } = harness({
+    tip: 5,
+    nextHeight: 100,
+    cancelOnClear: true,
+  });
+  await assert.rejects(controller.runSync(), /sync cancelled/);
+  assert.equal(ops.includes("persist"), false);
+});
+
+serial("cancelling while a memo fetch clears deferred verification does not save", async () => {
+  const { ops, controller } = harness({
+    tip: 10,
+    nextHeight: 10,
+    initialQueue: 4,
+    cancelOnClear: true,
+  });
+  await assert.rejects(controller.fetchMemos(), /memo fetch cancelled/);
+  assert.equal(ops.includes("persist"), false);
 });
