@@ -1143,3 +1143,96 @@ fn malformed_deferred_spend_does_not_advance_the_scan() {
     assert!(short_id.deferred.is_empty());
     assert!(short_id.orchard_leaves.is_empty());
 }
+
+#[test]
+fn deferred_block_rejects_a_malformed_neighbor_spend() {
+    use zcash_client_backend::proto::compact_formats::{
+        CompactBlock, CompactSaplingSpend, CompactTx,
+    };
+    let owner = wallet(REGTEST_FAUCET_MNEMONIC);
+    let mut actions = Vec::new();
+    for i in 0..=super::deferred_scan::DEFERRED_OUTPUT_LIMIT {
+        actions.push(action(&owner, 2_000, rho_bytes(50 + i as u8), false).0);
+    }
+    let mut hash = [0u8; 32];
+    hash[..4].copy_from_slice(&BIRTHDAY.to_le_bytes());
+    let block = CompactBlock {
+        height: u64::from(BIRTHDAY),
+        hash: hash.to_vec(),
+        prev_hash: vec![0; 32],
+        time: BIRTHDAY,
+        chain_metadata: None,
+        vtx: vec![
+            CompactTx {
+                index: 0,
+                txid: vec![0x44; 32],
+                spends: vec![CompactSaplingSpend { nf: vec![1, 2, 3] }],
+                ..Default::default()
+            },
+            CompactTx {
+                index: 1,
+                txid: vec![0x55; 32],
+                actions,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let mut deferred = wallet(REGTEST_FAUCET_MNEMONIC);
+    deferred.set_defer_large_outputs(true);
+    let err = deferred
+        .apply_compact_block(&block.encode_to_vec())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("compact output"), "{err}");
+    assert_eq!(deferred.scanned_height(), BIRTHDAY - 1);
+    assert!(deferred.deferred.is_empty());
+    assert!(deferred.orchard_leaves.is_empty());
+    assert!(deferred.sapling_leaves.is_empty());
+}
+
+#[test]
+fn deferred_block_keeps_an_ordinary_receipt_time() {
+    let owner = wallet(REGTEST_FAUCET_MNEMONIC);
+    let stranger =
+        wallet("legal winner thank year wave sausage worth useful legal winner thank yellow");
+    let (small, _) = action(&owner, 4_000, rho_bytes(7), false);
+    let mut actions = Vec::new();
+    for i in 0..=super::deferred_scan::DEFERRED_OUTPUT_LIMIT {
+        actions.push(action(&stranger, 1_000, rho_bytes(80 + i as u8), false).0);
+    }
+    let mut hash = [0u8; 32];
+    hash[..4].copy_from_slice(&BIRTHDAY.to_le_bytes());
+    let small_txid = vec![0x77; 32];
+    let block = CompactBlock {
+        height: u64::from(BIRTHDAY),
+        hash: hash.to_vec(),
+        prev_hash: vec![0; 32],
+        time: 1_700_000_321,
+        chain_metadata: None,
+        vtx: vec![
+            CompactTx {
+                index: 0,
+                txid: small_txid.clone(),
+                actions: vec![small],
+                ..Default::default()
+            },
+            CompactTx {
+                index: 1,
+                txid: vec![0x88; 32],
+                actions,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let mut deferred = wallet(REGTEST_FAUCET_MNEMONIC);
+    deferred.set_defer_large_outputs(true);
+    deferred
+        .apply_compact_blocks_blob(&super::super::encode_delimited([block]))
+        .unwrap();
+    assert_eq!(
+        deferred.txs()[&to_hex(&small_txid)].block_time,
+        Some(1_700_000_321)
+    );
+}

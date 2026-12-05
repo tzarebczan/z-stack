@@ -402,17 +402,17 @@ impl WebWallet {
     /// insert the note as unspent. The queue stays in height order, so this
     /// stops at the first output from `height` or later. The batch is decrypted
     /// before any of those nullifiers are matched.
-    pub(super) fn reveal_deferred_before(&mut self, height: u32) -> Result<()> {
+    pub(super) fn reveal_deferred_before(&mut self, height: u32) -> Result<u32> {
         let count = self
             .deferred
             .iter()
             .take_while(|item| item.height < height)
             .count();
         if count == 0 {
-            return Ok(());
+            return Ok(0);
         }
         let before = self.deferred.len();
-        self.decrypt_deferred(count)?;
+        let found = self.decrypt_deferred(count)?;
         if self.deferred.len() + count != before
             || self
                 .deferred
@@ -421,7 +421,7 @@ impl WebWallet {
         {
             return Err(EngineError::Message("deferred output".into()));
         }
-        Ok(())
+        Ok(found)
     }
 
     /// Trial-decrypt the next `limit` queued outputs. `0` does no work.
@@ -549,10 +549,11 @@ impl WebWallet {
         let mut ironwood_commitments = Vec::new();
         let mut queued = Vec::new();
         let mut notes_found = 0u32;
+        // Spends from a transaction under the output limit are not replayed into
+        // the synthetic scan. Check every transaction before this block can
+        // advance, or a short nullifier in a neighbor is ignored.
         for tx in &block.vtx {
-            if tx_defers(tx) {
-                validate_compact_tx(tx)?;
-            }
+            validate_compact_tx(tx)?;
         }
         for tx in &block.vtx {
             let txid = to_hex(&tx.txid);
@@ -656,6 +657,15 @@ impl WebWallet {
                     orchard_ours.extend(wtx.orchard_outputs().iter().map(|output| output.index()));
                     ironwood_ours
                         .extend(wtx.ironwood_outputs().iter().map(|output| output.index()));
+                }
+                // The batch path only stamps transactions it already tracked.
+                // A receipt created here still needs the mined block time.
+                if block.time != 0 {
+                    if let Some(agg) = self.tracked_tx_mut(&txid) {
+                        if agg.block_time.is_none() {
+                            agg.block_time = Some(block.time);
+                        }
+                    }
                 }
                 sapling_commitments.extend(with_retention(
                     scanned.sapling().commitments(),

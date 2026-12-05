@@ -325,13 +325,20 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
         message: "The balance stays pending until this check finishes",
       });
       let found = 0;
+      // Callers save when the drain finishes. A crash before that checkpoint
+      // retries the same queue. The full snapshot is not written every 32 outputs.
+      let sincePersist = 0;
       while (remaining > 0) {
         if (cancelled()) throw new Error("sync cancelled");
         found += await source.decryptDeferred(Math.min(32, remaining));
-        await ctx.persist();
         const next = await source.deferredOutputCount();
         if (next >= remaining) throw new Error("sync cannot finish verifying received notes");
+        sincePersist += remaining - next;
         remaining = next;
+        if (sincePersist >= 256) {
+          await ctx.persist();
+          sincePersist = 0;
+        }
       }
       await source.setDeferLargeOutputs?.(false);
       return found;
@@ -343,7 +350,9 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       // without them.
       const deferredFound = await drainDeferred();
       notesFound += deferredFound;
-      if (deferredFound > 0 && (await source.sinsemillaLive())) {
+      // Pool totals come from the notes. A cold resume has no live trees yet,
+      // and this path does not enter the catch-up hasher.
+      if (deferredFound > 0) {
         await source.recomputePools();
         if (cancelled()) throw new Error("sync cancelled");
       }

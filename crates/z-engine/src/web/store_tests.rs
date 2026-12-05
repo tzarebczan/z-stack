@@ -469,6 +469,76 @@ fn sparse_deferred_pools_flush_before_first_receipt_rebuild() {
 }
 
 #[test]
+fn deferred_miss_clears_an_offload_buffer_mark() {
+    let mut w = wallet();
+    for pool in ["sapling", "orchard", "ironwood"] {
+        let root = if pool == "sapling" {
+            sapling::Node::empty_root(SAPLING_SHARD_HEIGHT.into()).to_bytes()
+        } else {
+            MerkleHashOrchard::empty_root(ORCHARD_SHARD_HEIGHT.into()).to_bytes()
+        };
+        w.apply_subtree_roots_json(
+            pool,
+            &serde_json::json!({"roots": [{"completingHeight": 1, "rootHash": to_hex(&root)}]})
+                .to_string(),
+        )
+        .unwrap();
+    }
+    w.sapling_next = SHARD_SIZE;
+    w.orchard_next = SHARD_SIZE;
+    w.ironwood_next = SHARD_SIZE;
+    record_test_height(&mut w, 1);
+    w.finalize_scan_trees().unwrap();
+    assert_eq!(w.live_pools, 0);
+    let marked_pos = SHARD_SIZE;
+    let checkpoint_pos = SHARD_SIZE + 1;
+    let orchard = MerkleHashOrchard::empty_leaf();
+    w.append_orchard(
+        2,
+        &[
+            (orchard, Retention::Marked),
+            (
+                orchard,
+                Retention::Checkpoint {
+                    id: BlockHeight::from_u32(2),
+                    marking: Marking::Marked,
+                },
+            ),
+        ],
+    )
+    .unwrap();
+    record_test_height(&mut w, 2);
+    assert!(w.offload.is_some());
+    assert!(w
+        .orchard_leaves
+        .iter()
+        .all(|leaf| leaf.position != marked_pos && leaf.position != checkpoint_pos));
+    let before = w.offload.as_ref().unwrap().orchard.buffer_kept();
+    assert!(before
+        .iter()
+        .any(|leaf| leaf.position == marked_pos && leaf.kind & 1 == 1));
+    assert!(before.iter().any(|leaf| {
+        leaf.position == checkpoint_pos && leaf.kind & 1 == 1 && leaf.kind & 2 == 2
+    }));
+    w.release_temporary_mark("orchard", marked_pos).unwrap();
+    w.release_temporary_mark("orchard", checkpoint_pos).unwrap();
+    let restored = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+    let marked = restored
+        .orchard_leaves
+        .iter()
+        .find(|leaf| leaf.position == marked_pos)
+        .expect("marked leaf");
+    assert_eq!(marked.kind & 1, 0);
+    let checkpoint = restored
+        .orchard_leaves
+        .iter()
+        .find(|leaf| leaf.position == checkpoint_pos)
+        .expect("checkpoint leaf");
+    assert_eq!(checkpoint.kind & 1, 0);
+    assert_eq!(checkpoint.kind & 2, 2);
+}
+
+#[test]
 fn failed_rebuild_never_publishes_live_pool_mask_and_rewind_recovers() {
     let mut w = wallet();
     for pool in ["sapling", "orchard", "ironwood"] {

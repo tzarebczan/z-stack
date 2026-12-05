@@ -156,6 +156,7 @@ impl WebWallet {
             .filter(|a| {
                 !a.done
                     && !a.suspended
+                    && !self.has_deferred_txid(&a.txid)
                     && self
                         .txs()
                         .get(&a.txid)
@@ -203,8 +204,11 @@ impl WebWallet {
         let Some(action) = self.private_enhance.iter().find(|a| **a == request.action) else {
             return Ok(EnhancePirStoreResult::AlreadyResolved);
         };
+        // Trial decryption still owns this transaction. Marking the action done
+        // before its note exists leaves the later decrypt with nothing to reopen.
         if action.done
             || action.suspended
+            || self.has_deferred_txid(&action.txid)
             || !self.txs().get(&action.txid).is_some_and(|tx| {
                 tx.mined_height == Some(action.height) && !tx.enhancement_complete
             })
@@ -636,6 +640,17 @@ mod tests {
         other_height.block_hash = "ee".repeat(32);
         w.retain_enhance_candidates(vec![other_height]);
         assert_eq!(w.private_enhance.len(), 1);
+
+        let owner = w.decode_ufvk().unwrap().encode(&w.network());
+        let action = w.private_enhance[0].clone();
+        w.track_tx(&txid).mined_height = Some(HEIGHT);
+        assert!(w.private_enhance_work().unwrap().is_empty());
+        let applied = w
+            .apply_private_enhance_record(PrivateEnhanceRequest { owner, action }, &[])
+            .unwrap();
+        assert_eq!(applied, EnhancePirStoreResult::AlreadyResolved);
+        assert!(!w.private_enhance[0].done);
+        w.txs_mut().remove(&txid);
 
         w.deferred.clear();
         w.drop_unowned_enhance_candidates();

@@ -4234,23 +4234,26 @@ impl WebWallet {
                 "ironwood" => self.live_pools & IRONWOOD_LIVE != 0,
                 _ => return Err(EngineError::Message("compact output".into())),
             };
-        let (checkpoint, index) = {
+        let found = {
             let leaves = match pool {
                 "sapling" => &self.sapling_leaves,
                 "orchard" => &self.orchard_leaves,
                 "ironwood" => &self.ironwood_leaves,
                 _ => return Err(EngineError::Message("compact output".into())),
             };
-            let Some(index) = leaves
-                .iter()
-                .position(|leaf| leaf.position == position && !leaf.hash.is_empty())
-            else {
-                return Ok(());
-            };
-            if leaves[index].kind & 1 == 0 {
+            retained_nonempty_leaf(leaves, position)
+        };
+        let (checkpoint, index) = match found {
+            RetainedLeaf::Unmarked => return Ok(()),
+            RetainedLeaf::Missing => {
+                // A root-covered pool keeps the open shard in the offload buffer
+                // until the shard completes. The leaf vec does not have it yet.
+                if let Some(offload) = self.offload.as_mut() {
+                    offload.release_mark(pool, position);
+                }
                 return Ok(());
             }
-            (BlockHeight::from_u32(leaves[index].height), index)
+            RetainedLeaf::Marked { checkpoint, index } => (checkpoint, index),
         };
         if live {
             let at = Position::from(position);
@@ -5747,6 +5750,33 @@ fn migrate_legacy_leaf_positions(leaves: &mut [TreeLeaf], base: u64, next: u64) 
         i = i.saturating_add(1);
     }
     base.saturating_add(hashed)
+}
+
+enum RetainedLeaf {
+    Missing,
+    Unmarked,
+    Marked {
+        checkpoint: BlockHeight,
+        index: usize,
+    },
+}
+
+/// First nonempty leaf at `position`. Positions are appended in order.
+fn retained_nonempty_leaf(leaves: &[TreeLeaf], position: u64) -> RetainedLeaf {
+    let mut index = leaves.partition_point(|leaf| leaf.position < position);
+    while index < leaves.len() && leaves[index].position == position {
+        if !leaves[index].hash.is_empty() {
+            if leaves[index].kind & 1 == 0 {
+                return RetainedLeaf::Unmarked;
+            }
+            return RetainedLeaf::Marked {
+                checkpoint: BlockHeight::from_u32(leaves[index].height),
+                index,
+            };
+        }
+        index += 1;
+    }
+    RetainedLeaf::Missing
 }
 
 fn kept_to_tree_leaf(k: KeptLeaf) -> TreeLeaf {

@@ -303,8 +303,9 @@ impl WebWallet {
             });
         };
 
+        let mut revealed = 0u32;
         if deferred_scan::block_can_spend(&block) {
-            self.reveal_deferred_before(height)?;
+            revealed = self.reveal_deferred_before(height)?;
         }
 
         let mut spends_found = 0u32;
@@ -337,7 +338,7 @@ impl WebWallet {
             )?;
             return Ok(ScanDelta {
                 height,
-                notes_found: 0,
+                notes_found: revealed,
                 spends_found,
             });
         }
@@ -358,7 +359,7 @@ impl WebWallet {
             self.retain_enhance_candidates(enhance);
             return Ok(ScanDelta {
                 height,
-                notes_found: ingested.notes_found,
+                notes_found: ingested.notes_found.saturating_add(revealed),
                 spends_found,
             });
         }
@@ -399,7 +400,7 @@ impl WebWallet {
 
         Ok(ScanDelta {
             height,
-            notes_found,
+            notes_found: notes_found.saturating_add(revealed),
             spends_found,
         })
     }
@@ -576,9 +577,11 @@ impl WebWallet {
                 let txids = heads[i].txids.clone();
                 let enhance = heads[i].enhance.clone();
                 let spends = heads[i].spends.clone();
-                if !spends.is_empty() {
-                    self.reveal_deferred_before(height)?;
-                }
+                let revealed = if spends.is_empty() {
+                    0
+                } else {
+                    self.reveal_deferred_before(height)?
+                };
                 let mut spends_found = 0u32;
                 for (txid_bytes, nf_bytes) in &spends {
                     if let Some(note_idx) = self.tracked_note_index(nf_bytes) {
@@ -602,7 +605,7 @@ impl WebWallet {
                 self.retain_enhance_candidates(enhance);
                 out.push(ScanDelta {
                     height,
-                    notes_found: ingested.notes_found,
+                    notes_found: ingested.notes_found.saturating_add(revealed),
                     spends_found,
                 });
                 i += 1;
@@ -610,9 +613,11 @@ impl WebWallet {
             }
             let head = &heads[i];
             let sc = decrypts.take(i)?;
-            if !head.spends.is_empty() {
-                self.reveal_deferred_before(head.height)?;
-            }
+            let revealed = if head.spends.is_empty() {
+                0
+            } else {
+                self.reveal_deferred_before(head.height)?
+            };
             let mut spends_found = 0u32;
             for (txid_bytes, nf_bytes) in &head.spends {
                 if let Some(note_idx) = self.tracked_note_index(nf_bytes) {
@@ -642,7 +647,7 @@ impl WebWallet {
                     self.retain_enhance_candidates(head.enhance.clone());
                     out.push(ScanDelta {
                         height: head.height,
-                        notes_found: 0,
+                        notes_found: revealed,
                         spends_found,
                     });
                 }
@@ -693,7 +698,7 @@ impl WebWallet {
                     self.retain_enhance_candidates(head.enhance.clone());
                     out.push(ScanDelta {
                         height: head.height,
-                        notes_found,
+                        notes_found: notes_found.saturating_add(revealed),
                         spends_found,
                     });
                 }
