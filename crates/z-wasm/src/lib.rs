@@ -457,6 +457,24 @@ impl WasmWallet {
         serde_json::to_string(&d).map_err(js_err)
     }
 
+    #[wasm_bindgen(js_name = setDeferLargeOutputs)]
+    pub fn set_defer_large_outputs(&mut self, enabled: bool) {
+        self.inner.set_defer_large_outputs(enabled);
+    }
+
+    /// Trial-decrypt up to `limit` queued compact outputs. `0` does nothing.
+    #[wasm_bindgen(js_name = decryptDeferred)]
+    pub fn decrypt_deferred(&mut self, limit: u32) -> Result<u32, JsValue> {
+        self.inner
+            .decrypt_deferred(usize::try_from(limit).unwrap_or(usize::MAX))
+            .map_err(js_err)
+    }
+
+    #[wasm_bindgen(js_name = deferredOutputCount)]
+    pub fn deferred_output_count(&self) -> u32 {
+        self.inner.deferred_output_count()
+    }
+
     #[wasm_bindgen(js_name = applyTransparentBlocks)]
     pub fn apply_transparent_blocks(&mut self, blob: &[u8]) -> Result<u32, JsValue> {
         self.inner.apply_transparent_blocks(blob).map_err(js_err)

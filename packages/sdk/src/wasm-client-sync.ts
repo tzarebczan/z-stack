@@ -202,6 +202,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     await ctx.preferWorker();
     if (cancelled()) throw new Error("sync cancelled");
     const source = ctx.session!;
+    await source.setDeferLargeOutputs?.(true);
     let recoveryScanned = await source.scannedHeight();
     let recoveryStart = recoveryScanned;
     let recoveryTip = 0;
@@ -304,6 +305,35 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       percent: 99,
       message: ctx.memoFetch === "on-demand" ? "updating pending transactions" : "decrypting mined transaction memos",
     });
+    const drainDeferred = async () => {
+      if (!source.deferredOutputCount) return;
+      let remaining = await source.deferredOutputCount();
+      if (remaining === 0) {
+        await source.setDeferLargeOutputs?.(false);
+        return;
+      }
+      if (!source.decryptDeferred) throw new Error("sync cannot finish verifying received notes");
+      publish({
+        stage: "scanning",
+        heading: "Verifying received notes",
+        scanned: await source.scannedHeight(),
+        downloaded: tip,
+        tip,
+        notesFound,
+        spendsFound,
+        percent: 96,
+        message: "The balance stays pending until this check finishes",
+      });
+      while (remaining > 0) {
+        if (cancelled()) throw new Error("sync cancelled");
+        await source.decryptDeferred(Math.min(32, remaining));
+        await ctx.persist();
+        const next = await source.deferredOutputCount();
+        if (next >= remaining) throw new Error("sync cannot finish verifying received notes");
+        remaining = next;
+      }
+      await source.setDeferLargeOutputs?.(false);
+    };
     if (start > tip) {
       await seedBirthdayTrees(undefined, recovery, signal);
       publishPostScan(await source.scannedHeight());
@@ -316,6 +346,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       if (ctx.memoFetch === "auto") await enhanceMemos(true);
       if (cancelled()) throw new Error("sync cancelled");
       await rebroadcastPending(source, signal);
+      await drainDeferred();
       await ctx.persist();
       const after = await ctx.snap();
       const scanned = after.scannedHeight ?? await source.scannedHeight();
@@ -650,6 +681,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     }
     await drainCheckpoints();
     if (cancelled()) throw new Error("sync cancelled");
+    await drainDeferred();
     if (!followOn) {
       publish({
         stage: "scanning",

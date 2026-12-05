@@ -217,6 +217,7 @@ impl InputSource for WebWallet {
                     target_height,
                     crate::confirmations_policy(self.network),
                 )
+                && !self.has_deferred_txid(&want)
             {
                 let received = self.to_received(n)?;
                 return Ok(Some(ReceivedNote::from_parts(
@@ -294,6 +295,7 @@ impl InputSource for WebWallet {
                     && sources.contains(&Self::pool_of(n))
                     && Self::confirmations_ok(n, target_height, confirmations_policy)
                     && self.lock_admits(n, &lock_filter)
+                    && !self.has_deferred_txid(&n.txid)
             })
             .collect();
         chosen.sort_by_key(|n| (n.mined_height, n.position));

@@ -109,6 +109,24 @@ pub(crate) struct StoredNote {
     pub spent_in: Option<String>,
 }
 
+/// Ciphertext from a compact output whose trial decryption was postponed.
+/// Commitments for these outputs are already in the note tree. A note from
+/// this transaction stays unspendable until every row for its txid is gone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DeferredOutput {
+    pub pool: String,
+    pub height: u32,
+    pub txid: String,
+    pub index: u32,
+    pub position: u64,
+    pub commitment: String,
+    pub ephemeral_key: String,
+    pub ciphertext: String,
+    /// Empty for Sapling. Orchard and Ironwood compact actions include it.
+    pub nullifier: String,
+}
+
 /// An output reserved by an in-flight proposal (a PCZT waiting on a hardware
 /// signer). Input selection skips it until it expires or its owner unlocks it.
 /// Kept in memory only (see `from_snapshot`).
@@ -637,6 +655,9 @@ struct Snapshot {
     /// broadcast whose outcome was unknown can be resubmitted after a reload.
     #[serde(default)]
     pending_txs: BTreeMap<String, String>,
+    /// Large compact outputs waiting for trial decryption. Absent on older snapshots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    deferred_outputs: Vec<DeferredOutput>,
     /// Hashed trees, saved once finalize has built them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     live_trees: Option<StoredLiveTrees>,
@@ -697,8 +718,14 @@ struct SnapshotRef<'a> {
     version: u32,
     tree_sizes: &'a [TreeSizeMark],
     pending_txs: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    deferred_outputs: &'a [DeferredOutput],
     #[serde(skip_serializing_if = "Option::is_none")]
     live_trees: Option<StoredLiveTrees>,
+}
+
+fn slice_is_empty(items: &&[DeferredOutput]) -> bool {
+    items.is_empty()
 }
 
 struct SnapshotLeaves<'a> {
@@ -1056,6 +1083,11 @@ pub struct WebWallet {
     pub(crate) reorg_probe: Option<(u32, u32)>,
     pub(crate) transparent_scripts: Option<((u32, u32, u32), Vec<(Vec<u8>, String)>)>,
     pub(crate) cached_scan_keys: Option<std::sync::Arc<super::scan::ScanKeys>>,
+    /// When set, a compact transaction with more than
+    /// [`super::scan::deferred_scan::DEFERRED_OUTPUT_LIMIT`] outputs in one
+    /// shielded pool keeps its ciphertext for a later decrypt. Not persisted.
+    pub(crate) defer_large_outputs: bool,
+    pub(crate) deferred: Vec<DeferredOutput>,
 }
 
 impl WebWallet {
@@ -1133,6 +1165,8 @@ impl WebWallet {
             reorg_probe: None,
             cached_scan_keys: None,
             transparent_scripts: None,
+            defer_large_outputs: false,
+            deferred: Vec::new(),
         })
     }
 
@@ -1672,6 +1706,7 @@ impl WebWallet {
                 .retained_signed_txs()
                 .map(|(key, raw)| (key, to_hex(raw)))
                 .collect(),
+            deferred_outputs: &self.deferred,
             live_trees: self.stored_live_trees()?,
         })
     }
@@ -1899,6 +1934,8 @@ impl WebWallet {
             reorg_probe: None,
             cached_scan_keys: None,
             transparent_scripts: None,
+            defer_large_outputs: false,
+            deferred: snap.deferred_outputs,
         };
         w.restore_birthday_hash()?;
         for coverage in [&w.transparent_scan, &w.memo_scan].into_iter().flatten() {
@@ -2557,6 +2594,11 @@ impl WebWallet {
         let mut ironwood_p = 0u64;
         let mut t_p = 0u64;
         let conflicts = self.ineligible_pending_transactions();
+        let deferred_txids: HashSet<&str> = self
+            .deferred
+            .iter()
+            .map(|item| item.txid.as_str())
+            .collect();
         let add = |avail: &mut u64, pend: &mut u64, v: u64, ready: bool| {
             if ready {
                 *avail = avail.saturating_add(v);
@@ -2579,7 +2621,8 @@ impl WebWallet {
             if n.spent || conflicts.contains(&n.txid) {
                 continue;
             }
-            let ready = self.note_ready(n, target, policy);
+            let ready =
+                self.note_ready(n, target, policy) && !deferred_txids.contains(n.txid.as_str());
             match n.pool.as_str() {
                 "sapling" => add(&mut sapling, &mut sapling_p, n.value_zat, ready),
                 "ironwood" => add(&mut ironwood, &mut ironwood_p, n.value_zat, ready),
@@ -2658,6 +2701,7 @@ impl WebWallet {
             ironwood_pending: ironwood_p,
             transparent_pending: t_p,
             total_pending,
+            verification_pending: !self.deferred.is_empty(),
         }
     }
 
@@ -3470,6 +3514,7 @@ impl WebWallet {
         self.note_scan_index = None;
         self.tx_scan_index = None;
         self.notes.retain(|n| n.mined_height <= keep);
+        self.deferred.retain(|item| item.height <= keep);
         for n in &mut self.notes {
             if n.spent_height.is_some_and(|h| h > keep) {
                 n.spent_height = None;

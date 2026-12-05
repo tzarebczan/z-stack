@@ -11,6 +11,7 @@ use orchard::{
     value::NoteValue,
     Note,
 };
+use prost::Message;
 use zcash_note_encryption::Domain;
 
 const BIRTHDAY: u32 = 1_000_001;
@@ -617,4 +618,336 @@ fn public_pir_spend_transfer_then_real_receipt_uses_independent_accounting() {
     };
     assert_history(&w);
     assert_history(&WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap());
+}
+
+#[test]
+fn deferred_output_limit_is_eight() {
+    use zcash_client_backend::proto::compact_formats::{
+        CompactBlock, CompactOrchardAction, CompactTx,
+    };
+    assert_eq!(super::deferred_scan::DEFERRED_OUTPUT_LIMIT, 8);
+    assert_eq!(super::deferred_scan::DEFERRED_DECRYPT_CHUNK, 32);
+    let mut tx = CompactTx::default();
+    tx.actions.resize(
+        super::deferred_scan::DEFERRED_OUTPUT_LIMIT,
+        CompactOrchardAction::default(),
+    );
+    let mut block = CompactBlock::default();
+    block.vtx.push(tx);
+    assert!(!super::deferred_scan::block_should_defer(&block));
+    block.vtx[0].actions.push(CompactOrchardAction::default());
+    assert!(super::deferred_scan::block_should_defer(&block));
+}
+
+fn rho_bytes(tag: u8) -> [u8; 32] {
+    let mut bytes = [0u8; 32];
+    bytes[0] = tag;
+    bytes
+}
+
+fn deferred_pair() -> [CompactBlock; 2] {
+    let owner = wallet(REGTEST_FAUCET_MNEMONIC);
+    let stranger =
+        wallet("legal winner thank year wave sausage worth useful legal winner thank yellow");
+    let (first, spent) = action(&owner, 50_000, rho_bytes(1), false);
+    let (second, _) = action(&owner, 30_000, rho_bytes(2), false);
+    // Orchard recovers an output's rho from that action's revealed nullifier.
+    // This note spends the 50_000 note, so its rho is that nullifier.
+    let (received, _) = action(&owner, 15_000, spent, false);
+    let mut actions = vec![received];
+    for i in 0..super::deferred_scan::DEFERRED_OUTPUT_LIMIT {
+        actions.push(action(&stranger, 1_000, rho_bytes(10 + i as u8), false).0);
+    }
+    let hash1 = {
+        let mut hash = [0u8; 32];
+        hash[..4].copy_from_slice(&BIRTHDAY.to_le_bytes());
+        hash
+    };
+    let hash2 = {
+        let mut hash = [0u8; 32];
+        hash[..4].copy_from_slice(&(BIRTHDAY + 1).to_le_bytes());
+        hash
+    };
+    let tx1 = [0x11u8; 32];
+    let tx2 = [0x22u8; 32];
+    let first_block = CompactBlock {
+        height: u64::from(BIRTHDAY),
+        hash: hash1.to_vec(),
+        prev_hash: vec![0; 32],
+        time: BIRTHDAY,
+        chain_metadata: None,
+        vtx: vec![CompactTx {
+            index: 1,
+            txid: tx1.to_vec(),
+            actions: vec![first, second],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let second_block = CompactBlock {
+        height: u64::from(BIRTHDAY + 1),
+        hash: hash2.to_vec(),
+        prev_hash: hash1.to_vec(),
+        time: BIRTHDAY + 1,
+        chain_metadata: None,
+        vtx: vec![CompactTx {
+            index: 1,
+            txid: tx2.to_vec(),
+            actions,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    [first_block, second_block]
+}
+
+fn apply_deferred_pair(wallet: &mut WebWallet, blocks: &[CompactBlock; 2], mode: u8) {
+    match mode {
+        0 => {
+            let mut first = blocks[0].clone();
+            crate::scan::ensure_compact_chain_metadata(std::slice::from_mut(&mut first), 0, 0, 0);
+            wallet.apply_compact_block(&first.encode_to_vec()).unwrap();
+            wallet
+                .apply_compact_block(&blocks[1].encode_to_vec())
+                .unwrap();
+        }
+        1 => {
+            for block in blocks {
+                wallet
+                    .apply_compact_blocks_blob(&super::super::encode_delimited([block.clone()]))
+                    .unwrap();
+            }
+        }
+        _ => {
+            wallet
+                .apply_compact_blocks_blob(&super::super::encode_delimited(blocks.clone()))
+                .unwrap();
+        }
+    }
+}
+
+fn orchard_spendable(wallet: &WebWallet) -> Vec<u64> {
+    use zcash_client_backend::data_api::wallet::input_selection::{LockFilter, LockedInputPolicy};
+    use zcash_client_backend::data_api::wallet::TargetHeight;
+    use zcash_client_backend::data_api::{InputSource, MaxSpendMode, TargetValue};
+    use zcash_protocol::ShieldedPool;
+    let policy = LockedInputPolicy::Exclude;
+    let notes = wallet
+        .select_spendable_notes(
+            super::super::write::ACCOUNT,
+            TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
+            &[ShieldedPool::Orchard],
+            TargetHeight::from(wallet.scanned_height().saturating_add(100)),
+            crate::confirmations_policy(Network::Regtest),
+            &[],
+            LockFilter::Policy(&policy),
+        )
+        .unwrap();
+    let mut values: Vec<u64> = notes
+        .orchard()
+        .iter()
+        .map(|note| note.note().value().inner())
+        .collect();
+    values.sort_unstable();
+    values
+}
+
+fn note_is_spendable(wallet: &WebWallet, txid: [u8; 32], index: u32) -> bool {
+    use zcash_client_backend::data_api::wallet::input_selection::{LockFilter, LockedInputPolicy};
+    use zcash_client_backend::data_api::wallet::TargetHeight;
+    use zcash_client_backend::data_api::InputSource;
+    use zcash_protocol::{ShieldedPool, TxId};
+    let policy = LockedInputPolicy::Exclude;
+    wallet
+        .get_spendable_note(
+            &TxId::from_bytes(txid),
+            ShieldedPool::Orchard,
+            index,
+            TargetHeight::from(wallet.scanned_height().saturating_add(100)),
+            LockFilter::Policy(&policy),
+        )
+        .unwrap()
+        .is_some()
+}
+
+fn orchard_note(wallet: &WebWallet, value: u64) -> (u64, String, bool) {
+    let note = wallet
+        .spend_notes
+        .iter()
+        .find(|note| note.pool == "orchard" && note.value_zat == value)
+        .unwrap();
+    (note.position, note.nf.clone(), note.spent)
+}
+
+fn orchard_tree_size(wallet: &WebWallet) -> u64 {
+    let value: serde_json::Value = serde_json::from_slice(&wallet.to_snapshot().unwrap()).unwrap();
+    value["orchardNext"].as_u64().unwrap()
+}
+
+fn orchard_leaf(wallet: &WebWallet, position: u64) -> (Option<[u8; 32]>, u8) {
+    let leaf = wallet
+        .orchard_leaves
+        .iter()
+        .find(|leaf| leaf.position == position)
+        .unwrap();
+    (leaf.hash.as_bytes(), leaf.kind)
+}
+
+#[test]
+fn deferred_trial_decrypt_matches_immediate_and_fail_closes() {
+    let blocks = deferred_pair();
+    let tx1 = [0x11u8; 32];
+    let tx2 = [0x22u8; 32];
+    let mut immediate = wallet(REGTEST_FAUCET_MNEMONIC);
+    apply_deferred_pair(&mut immediate, &blocks, 2);
+    assert!(!immediate.balance().verification_pending);
+    assert!(immediate.deferred.is_empty());
+    assert_eq!(orchard_tree_size(&immediate), 11);
+    assert_eq!(orchard_spendable(&immediate), vec![15_000, 30_000]);
+    assert!(note_is_spendable(&immediate, tx2, 0));
+    assert!(orchard_note(&immediate, 50_000).2);
+
+    for mode in [0u8, 1, 2] {
+        let mut deferred = wallet(REGTEST_FAUCET_MNEMONIC);
+        deferred.set_defer_large_outputs(true);
+        apply_deferred_pair(&mut deferred, &blocks, mode);
+        assert!(deferred.balance().verification_pending);
+        assert_eq!(deferred.deferred_output_count(), 9);
+        assert!(deferred
+            .deferred
+            .iter()
+            .all(|item| item.txid == to_hex(&tx2)));
+        assert_eq!(orchard_tree_size(&deferred), orchard_tree_size(&immediate));
+        assert_eq!(orchard_leaf(&deferred, 2), orchard_leaf(&immediate, 2));
+        assert_eq!(orchard_leaf(&deferred, 2).1, 1);
+        assert_eq!(
+            orchard_note(&deferred, 50_000),
+            orchard_note(&immediate, 50_000)
+        );
+        assert_eq!(
+            orchard_note(&deferred, 30_000),
+            orchard_note(&immediate, 30_000)
+        );
+        assert!(deferred
+            .spend_notes
+            .iter()
+            .all(|note| note.value_zat != 15_000));
+        let pending = deferred.balance();
+        assert_eq!(pending.orchard_available, 30_000);
+        assert_eq!(pending.orchard_pending, 0);
+        assert_eq!(orchard_spendable(&deferred), vec![30_000]);
+        assert!(note_is_spendable(&deferred, tx1, 1));
+        assert!(!note_is_spendable(&deferred, tx2, 0));
+
+        let mut corrupt = WebWallet::from_snapshot(&deferred.to_snapshot().unwrap()).unwrap();
+        corrupt.deferred[0].ciphertext = "abcd".into();
+        let err = corrupt.decrypt_deferred(1).unwrap_err().to_string();
+        assert_eq!(err, "deferred output");
+        assert_eq!(corrupt.deferred.len(), 9);
+        assert!(corrupt
+            .spend_notes
+            .iter()
+            .all(|note| note.value_zat != 15_000));
+
+        assert_eq!(deferred.decrypt_deferred(1).unwrap(), 1);
+        assert_eq!(deferred.deferred.len(), 8);
+        assert_eq!(orchard_note(&deferred, 15_000).0, 2);
+        assert!(!note_is_spendable(&deferred, tx2, 0));
+        assert_eq!(orchard_spendable(&deferred), vec![30_000]);
+        let partial = deferred.balance();
+        assert_eq!(partial.orchard_available, 30_000);
+        assert_eq!(partial.orchard_pending, 15_000);
+        assert!(partial.verification_pending);
+        assert_eq!(orchard_tree_size(&deferred), 11);
+
+        let mut restored = WebWallet::from_snapshot(&deferred.to_snapshot().unwrap()).unwrap();
+        let mut binary = WebWallet::from_snapshot(&deferred.to_binary_snapshot().unwrap()).unwrap();
+        for saved in [&restored, &binary] {
+            assert!(!saved.defer_large_outputs);
+            assert_eq!(saved.deferred.len(), 8);
+            assert!(saved.balance().verification_pending);
+            assert_eq!(orchard_spendable(saved), vec![30_000]);
+            assert!(orchard_note(saved, 50_000).2);
+        }
+        assert_eq!(restored.decrypt_deferred(8).unwrap(), 0);
+        assert_eq!(binary.decrypt_deferred(8).unwrap(), 0);
+        assert_eq!(
+            orchard_note(&restored, 15_000),
+            orchard_note(&immediate, 15_000)
+        );
+        assert_eq!(orchard_leaf(&binary, 2), orchard_leaf(&immediate, 2));
+        assert_eq!(orchard_spendable(&restored), vec![15_000, 30_000]);
+        assert!(!restored.balance().verification_pending);
+        assert_eq!(orchard_tree_size(&restored), 11);
+
+        assert_eq!(deferred.decrypt_deferred(0).unwrap(), 0);
+        assert_eq!(deferred.deferred.len(), 8);
+        assert_eq!(deferred.decrypt_deferred(32).unwrap(), 0);
+        assert!(deferred.deferred.is_empty());
+        assert_eq!(
+            orchard_note(&deferred, 15_000),
+            orchard_note(&immediate, 15_000)
+        );
+        assert_eq!(orchard_leaf(&deferred, 2), orchard_leaf(&immediate, 2));
+        assert_eq!(orchard_spendable(&deferred), vec![15_000, 30_000]);
+        assert!(note_is_spendable(&deferred, tx2, 0));
+        let done = deferred.balance();
+        assert_eq!(done.orchard_available, 45_000);
+        assert_eq!(done.total_available, 45_000);
+        assert!(!done.verification_pending);
+        assert_eq!(orchard_tree_size(&deferred), 11);
+
+        let mut rewound = wallet(REGTEST_FAUCET_MNEMONIC);
+        rewound.set_defer_large_outputs(true);
+        apply_deferred_pair(&mut rewound, &blocks, mode);
+        assert_eq!(rewound.decrypt_deferred(1).unwrap(), 1);
+        rewound.rewind_to_height(BIRTHDAY).unwrap();
+        assert!(rewound.deferred.is_empty());
+        assert_eq!(rewound.scanned_height(), BIRTHDAY);
+        assert!(rewound
+            .spend_notes
+            .iter()
+            .all(|note| note.value_zat != 15_000));
+        assert!(!orchard_note(&rewound, 50_000).2);
+        assert!(!rewound.balance().verification_pending);
+        assert_eq!(orchard_spendable(&rewound), vec![30_000, 50_000]);
+    }
+}
+
+#[test]
+fn truncated_deferred_ciphertext_does_not_advance_the_scan() {
+    let owner = wallet(REGTEST_FAUCET_MNEMONIC);
+    let mut actions = Vec::new();
+    for i in 0..=super::deferred_scan::DEFERRED_OUTPUT_LIMIT {
+        actions.push(action(&owner, 2_000, rho_bytes(20 + i as u8), false).0);
+    }
+    actions[3].ciphertext.truncate(8);
+    let mut hash = [0u8; 32];
+    hash[..4].copy_from_slice(&BIRTHDAY.to_le_bytes());
+    let block = CompactBlock {
+        height: u64::from(BIRTHDAY),
+        hash: hash.to_vec(),
+        prev_hash: vec![0; 32],
+        time: BIRTHDAY,
+        chain_metadata: None,
+        vtx: vec![CompactTx {
+            index: 1,
+            txid: vec![0x33; 32],
+            actions,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut deferred = wallet(REGTEST_FAUCET_MNEMONIC);
+    deferred.set_defer_large_outputs(true);
+    let err = deferred
+        .apply_compact_block(&block.encode_to_vec())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("compact output"));
+    assert!(!err.contains(&to_hex(&block.vtx[0].actions[3].ciphertext)));
+    assert_eq!(deferred.scanned_height(), BIRTHDAY - 1);
+    assert!(deferred.deferred.is_empty());
+    assert!(deferred.orchard_leaves.is_empty());
+    assert!(deferred.to_snapshot().is_err());
 }

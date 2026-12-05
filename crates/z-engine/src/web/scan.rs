@@ -22,6 +22,9 @@ use zcash_client_backend::{
 use zcash_primitives::block::BlockHash;
 use zip32::Scope;
 
+#[path = "deferred_scan.rs"]
+mod deferred_scan;
+
 pub(crate) type ScanKeys = ScanningKeys<u32, (u32, Scope)>;
 
 /// First step back when a block does not extend our tip. Consensus rollbacks
@@ -335,6 +338,27 @@ impl WebWallet {
             });
         }
 
+        if self.defer_large_outputs && deferred_scan::block_should_defer(&block) {
+            let ingested = self.ingest_deferred_block(block)?;
+            self.note_included(height, block_time, &block_txids);
+            self.set_scanned(
+                height,
+                Self::make_prior(
+                    height,
+                    ingested.hash,
+                    ingested.sapling,
+                    ingested.orchard,
+                    ingested.ironwood,
+                ),
+            )?;
+            self.retain_enhance_candidates(enhance);
+            return Ok(ScanDelta {
+                height,
+                notes_found: ingested.notes_found,
+                spends_found,
+            });
+        }
+
         let network = self.network();
         let nfs = Nullifiers::empty();
         let prior = self.prior_metadata()?;
@@ -448,6 +472,7 @@ impl WebWallet {
         self.prepare_tx_scan_index();
 
         let mut heads = Vec::with_capacity(n);
+        let mut deferred_blocks: Vec<Option<CompactBlock>> = (0..n).map(|_| None).collect();
         for (i, block) in blocks.into_iter().enumerate() {
             let height = block.height as u32;
             let shielded = compact_has_shielded(&block);
@@ -488,6 +513,7 @@ impl WebWallet {
                         txids.push(to_hex(&tx.txid));
                     }
                 }
+                let defer = self.defer_large_outputs && deferred_scan::block_should_defer(&block);
                 heads.push(Head {
                     height,
                     time: block.time,
@@ -500,7 +526,11 @@ impl WebWallet {
                     spends,
                     enhance,
                 });
-                decrypts.push(self, i, block)?;
+                if defer {
+                    deferred_blocks[i] = Some(block);
+                } else {
+                    decrypts.push(self, i, block)?;
+                }
             } else {
                 let mut txids = Vec::new();
                 for tx in &block.vtx {
@@ -534,6 +564,41 @@ impl WebWallet {
                     i += 1;
                 }
                 self.ingest_empty_run(&heads[start..i], &mut out)?;
+                continue;
+            }
+            if deferred_blocks[i].is_some() {
+                let height = heads[i].height;
+                let time = heads[i].time;
+                let txids = heads[i].txids.clone();
+                let enhance = heads[i].enhance.clone();
+                let spends = heads[i].spends.clone();
+                let mut spends_found = 0u32;
+                for (txid_bytes, nf_bytes) in &spends {
+                    if let Some(note_idx) = self.tracked_note_index(nf_bytes) {
+                        let txid = to_hex(txid_bytes);
+                        spends_found += self.mark_spent_at(note_idx, nf_bytes, &txid, height, time);
+                    }
+                }
+                let block = deferred_blocks[i].take().expect("deferred compact block");
+                let ingested = self.ingest_deferred_block(block)?;
+                self.note_included(height, time, &txids);
+                self.set_scanned(
+                    height,
+                    Self::make_prior(
+                        height,
+                        ingested.hash,
+                        ingested.sapling,
+                        ingested.orchard,
+                        ingested.ironwood,
+                    ),
+                )?;
+                self.retain_enhance_candidates(enhance);
+                out.push(ScanDelta {
+                    height,
+                    notes_found: ingested.notes_found,
+                    spends_found,
+                });
+                i += 1;
                 continue;
             }
             let head = &heads[i];

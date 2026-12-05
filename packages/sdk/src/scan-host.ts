@@ -67,6 +67,10 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
   memoEnhancementTxids: (limit: number) => Promise<string[] | null>;
   rewindTo: (height: number) => Promise<number>;
   rewindToChecked: (height: number) => Promise<number>;
+  /** Absent on a session that predates deferred trial decryption. */
+  setDeferLargeOutputs?: (enabled: boolean) => Promise<void>;
+  decryptDeferred?: (limit: number) => Promise<number>;
+  deferredOutputCount?: () => Promise<number>;
   resetScan: () => Promise<void>;
   rescanFrom: (birthday: number) => Promise<void>;
   recomputePools: (onTick?: (p: { hashed: number; total: number; message: string }) => void) => Promise<void>;
@@ -139,6 +143,9 @@ type WalletHandle = HardwareWalletHandle & {
   memoEnhancementTxids?: (limit: number) => string;
   rewindTo?: (height: number) => number;
   rewindToChecked?: (height: number) => number;
+  setDeferLargeOutputs?: (enabled: boolean) => void;
+  decryptDeferred?: (limit: number) => number;
+  deferredOutputCount?: () => number;
   resetScan?: () => void;
   rescanFrom?: (birthday: number) => void;
   recomputePools?: () => void;
@@ -326,6 +333,9 @@ export function localScanSession(
       return cur.memoEnhancementTxids ? JSON.parse(cur.memoEnhancementTxids(limit)) as string[] : null;
     },
     rewindTo: async (height) => w().rewindTo?.(height) ?? 0,
+    setDeferLargeOutputs: async (enabled) => { w().setDeferLargeOutputs?.(enabled); },
+    decryptDeferred: async (limit) => w().decryptDeferred?.(limit) ?? 0,
+    deferredOutputCount: async () => w().deferredOutputCount?.() ?? 0,
     rewindToChecked: async (height) => {
       if (!Number.isInteger(height) || height < 0 || height > 0xffffffff) throw new Error("invalid rewind height");
       const cur = w();
@@ -947,6 +957,19 @@ export function workerScanSession(): ScanSession | null {
     rewindTo: async (height) => {
       const data = await sessionRpc("rewindTo", { height });
       return Number(data.height) || 0;
+    },
+    setDeferLargeOutputs: async (enabled) => { await sessionRpc("setDeferLargeOutputs", { enabled }); },
+    decryptDeferred: async (limit) => {
+      const data = await sessionRpc("decryptDeferred", { limit });
+      const found = Number(data.found);
+      if (!Number.isInteger(found) || found < 0) throw new Error("invalid deferred decrypt result");
+      return found;
+    },
+    deferredOutputCount: async () => {
+      const data = await sessionRpc("deferredOutputCount");
+      const count = Number(data.count);
+      if (!Number.isInteger(count) || count < 0) throw new Error("invalid deferred output count");
+      return count;
     },
     rewindToChecked: async (height) => {
       if (!Number.isInteger(height) || height < 0 || height > 0xffffffff) throw new Error("invalid rewind height");
