@@ -59,12 +59,19 @@ export interface Base7702Owner {
 }
 
 /**
- * Digest mode never asks `signTypedData` for a domain separator, so that
- * function may require `message`. The default path still requires a signer
- * that accepts the domain-only request.
+ * Digest mode signs only a domain separator with `sign`. Every other request
+ * is forwarded, so `signTypedData` has to accept any message-bearing schema.
+ * It does not have to accept a domain-only request.
  */
 type DigestModeAccount = Omit<BaseLocalAccount, "signTypedData"> & {
-  signTypedData: (parameters: never) => Promise<Hex>;
+  readonly signTypedData: <
+    const typedData extends TypedData | Record<string, unknown>,
+    primaryType extends keyof typedData | "EIP712Domain" = keyof typedData,
+  >(
+    parameters: TypedDataDefinition<typedData, primaryType> & {
+      readonly message: Record<string, unknown>;
+    },
+  ) => Promise<Hex>;
 };
 
 /**
@@ -75,6 +82,10 @@ type DigestModeAccount = Omit<BaseLocalAccount, "signTypedData"> & {
 export function simple7702Owner(
   account: BaseLocalAccount,
   options?: { readonly domainOnly?: "typed-data" | undefined },
+): Base7702Owner;
+export function simple7702Owner(
+  account: BaseLocalAccount,
+  options: { readonly domainOnly: "digest" },
 ): Base7702Owner;
 export function simple7702Owner(
   account: DigestModeAccount,
@@ -156,11 +167,35 @@ function _ownerAcceptsCeloCip64(owner: Base7702Owner, serializer: CeloSerializer
   );
 }
 
-function _digestAcceptsMessageRequired(
+function _digestAcceptsAnyMessage(
   account: Omit<BaseLocalAccount, "signTypedData"> & {
-    signTypedData: (parameters: { message: { to: Address } }) => Promise<Hex>;
+    readonly signTypedData: (parameters: { message: unknown }) => Promise<Hex>;
   },
 ) {
+  return simple7702Owner(account, { domainOnly: "digest" });
+}
+
+function _digestAcceptsLocalAccount(account: BaseLocalAccount) {
+  return simple7702Owner(account, { domainOnly: "digest" });
+}
+
+function _digestRejectsNarrowMessage(
+  account: Omit<BaseLocalAccount, "signTypedData"> & {
+    readonly signTypedData: (parameters: { message: { to: Address } }) => Promise<Hex>;
+  },
+) {
+  // @ts-expect-error digest mode forwards other typed-data schemas to signTypedData
+  return simple7702Owner(account, { domainOnly: "digest" });
+}
+
+function _digestRejectsExtraTypedDataInput(
+  account: Omit<BaseLocalAccount, "signTypedData"> & {
+    readonly signTypedData: (
+      parameters: { message: unknown; approvalId: string },
+    ) => Promise<Hex>;
+  },
+) {
+  // @ts-expect-error digest mode forwards typed data without an approval id
   return simple7702Owner(account, { domainOnly: "digest" });
 }
 
@@ -184,5 +219,8 @@ function _ownerRejectsMismatchedTypedData(owner: Base7702Owner) {
 
 void _ownerAcceptsCeloCip64;
 void _ownerRejectsMismatchedTypedData;
-void _digestAcceptsMessageRequired;
+void _digestAcceptsAnyMessage;
+void _digestAcceptsLocalAccount;
+void _digestRejectsNarrowMessage;
+void _digestRejectsExtraTypedDataInput;
 void _typedDataRejectsMessageRequired;

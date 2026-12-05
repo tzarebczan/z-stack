@@ -34,7 +34,19 @@ type _MainnetDeposit = Expect<
     bigint | undefined
   >
 >;
-type _WithdrawalTargets = [_Mainnet, _Sepolia, _MainnetBridge, _SepoliaOracle, _MainnetDeposit];
+type _MainnetBlockTime = Expect<Assignable<typeof BASE_MAINNET.chain.blockTime, number>>;
+type _MainnetSerializer = Expect<
+  Assignable<ReturnType<typeof BASE_MAINNET.chain.serializers.transaction>, `0x${string}`>
+>;
+type _WithdrawalTargets = [
+  _Mainnet,
+  _Sepolia,
+  _MainnetBridge,
+  _SepoliaOracle,
+  _MainnetDeposit,
+  _MainnetBlockTime,
+  _MainnetSerializer,
+];
 
 const chainLiteral = {
   chain: {

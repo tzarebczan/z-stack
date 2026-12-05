@@ -49,12 +49,17 @@ export interface BaseChainPreset extends BaseChainDefinition {
    * `multicall3` is one address. Portal, standard bridge, dispute game factory,
    * and output oracle are keyed by the L1 source id: Ethereum mainnet for Base,
    * Sepolia for Base Sepolia. The OP Stack predeploys are single addresses.
-   * The transaction formatter keeps a Base deposit typed. Receipt formatters
-   * stay out, so `l1Fee` is not part of this type; a client that needs it uses
-   * viem's `base` or `baseSepolia` object.
+   * The transaction formatter keeps a Base deposit typed. The serializer and
+   * block time stay so a caller can encode an OP Stack transaction and pace
+   * polling. Receipt formatters stay out, so `l1Fee` is not part of this type;
+   * a client that needs it uses viem's `base` or `baseSepolia` object.
    */
+  readonly blockTime: (typeof base)["blockTime"];
   readonly formatters: {
     readonly transaction: (typeof base)["formatters"]["transaction"];
+  };
+  readonly serializers: {
+    readonly transaction: (typeof base)["serializers"]["transaction"];
   };
   readonly contracts: {
     readonly multicall3: BaseSourceContract;
@@ -230,6 +235,14 @@ type DepositTransaction = Extract<
   { type: "deposit" }
 >;
 type _DepositMint = Expect<Assignable<bigint | undefined, DepositTransaction["mint"]>>;
+type _MainnetBlockTime = Expect<Assignable<BaseMainnetChain["blockTime"], number>>;
+type _SepoliaBlockTime = Expect<Assignable<BaseSepoliaChain["blockTime"], number>>;
+type _MainnetSerializer = Expect<
+  Assignable<
+    BaseMainnetChain["serializers"]["transaction"],
+    (typeof base)["serializers"]["transaction"]
+  >
+>;
 type _SepoliaDeposit = Expect<
   Assignable<
     Extract<
@@ -250,6 +263,9 @@ type _WithdrawalTargets = [
   _SepoliaPredeploy,
   _DepositMint,
   _SepoliaDeposit,
+  _MainnetBlockTime,
+  _SepoliaBlockTime,
+  _MainnetSerializer,
 ];
 void 0 as unknown as _WithdrawalTargets;
 

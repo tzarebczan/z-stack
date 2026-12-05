@@ -232,6 +232,47 @@ test("signs a domain-only typed data request without reading message", async () 
   ).toBe(account.address);
 });
 
+test("digest mode signs a message-bearing request with signTypedData", async () => {
+  const account = mnemonicToAccount(generateMnemonic(english));
+  let usedSign = false;
+  let usedTyped = false;
+  const custom = {
+    address: account.address,
+    publicKey: account.publicKey,
+    sign: (parameters: { hash: Hex }) => {
+      usedSign = true;
+      return account.sign(parameters);
+    },
+    signMessage: (parameters: { message: string | { raw: Hex } }) => account.signMessage(parameters),
+    signTypedData: (parameters: { message?: unknown }) => {
+      usedTyped = true;
+      return account.signTypedData(parameters as Parameters<typeof account.signTypedData>[0]);
+    },
+    signTransaction: (
+      transaction: Parameters<typeof account.signTransaction>[0],
+      options?: Parameters<typeof account.signTransaction>[1],
+    ) => account.signTransaction(transaction, options),
+    signAuthorization: (parameters: Parameters<typeof account.signAuthorization>[0]) =>
+      account.signAuthorization(parameters),
+  };
+  const domain = { name: "Test", version: "1", chainId: 84532 } as const;
+  const types = { Mail: [{ name: "to", type: "address" }] } as const;
+  const message = { to: account.address };
+  const signature = await simple7702Owner(custom, { domainOnly: "digest" }).signTypedData({
+    domain,
+    types,
+    primaryType: "Mail",
+    message,
+  });
+  expect(usedSign).toBe(false);
+  expect(usedTyped).toBe(true);
+  expect(
+    getAddress(
+      await recoverTypedDataAddress({ domain, types, primaryType: "Mail", message, signature }),
+    ),
+  ).toBe(account.address);
+});
+
 test("domain-only typed data stays on the signer typed-data path", async () => {
   const account = mnemonicToAccount(generateMnemonic(english));
   let blindSigned = false;
