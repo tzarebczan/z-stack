@@ -1,5 +1,5 @@
 import { BaseError } from "./errors";
-import { getAddress, isAddress, zeroAddress, type Address, type Chain } from "viem";
+import { getAddress, isAddress, zeroAddress, type Address, type Chain, type PublicClient, type Transport } from "viem";
 import { base, baseSepolia } from "viem/chains";
 import type {
   FinalizeWithdrawalParameters,
@@ -49,9 +49,13 @@ export interface BaseChainPreset extends BaseChainDefinition {
    * `multicall3` is one address. Portal, standard bridge, dispute game factory,
    * and output oracle are keyed by the L1 source id: Ethereum mainnet for Base,
    * Sepolia for Base Sepolia. The OP Stack predeploys are single addresses.
-   * Receipt formatters are not in this type. A client that needs `l1Fee` uses
+   * The transaction formatter keeps a Base deposit typed. Receipt formatters
+   * stay out, so `l1Fee` is not part of this type; a client that needs it uses
    * viem's `base` or `baseSepolia` object.
    */
+  readonly formatters: {
+    readonly transaction: (typeof base)["formatters"]["transaction"];
+  };
   readonly contracts: {
     readonly multicall3: BaseSourceContract;
     readonly portal: BaseSourceContracts;
@@ -221,6 +225,20 @@ type _MainnetPredeploy = Expect<
 type _SepoliaPredeploy = Expect<
   Assignable<BaseSepoliaChain["contracts"]["gasPriceOracle"], { readonly address: Address }>
 >;
+type DepositTransaction = Extract<
+  Awaited<ReturnType<PublicClient<Transport, BaseMainnetChain>["getTransaction"]>>,
+  { type: "deposit" }
+>;
+type _DepositMint = Expect<Assignable<bigint | undefined, DepositTransaction["mint"]>>;
+type _SepoliaDeposit = Expect<
+  Assignable<
+    Extract<
+      Awaited<ReturnType<PublicClient<Transport, BaseSepoliaChain>["getTransaction"]>>,
+      { type: "deposit" }
+    >["mint"],
+    bigint | undefined
+  >
+>;
 type _WithdrawalTargets = [
   _MainnetWithdrawal,
   _SepoliaWithdrawal,
@@ -230,6 +248,8 @@ type _WithdrawalTargets = [
   _SepoliaFinalize,
   _MainnetPredeploy,
   _SepoliaPredeploy,
+  _DepositMint,
+  _SepoliaDeposit,
 ];
 void 0 as unknown as _WithdrawalTargets;
 

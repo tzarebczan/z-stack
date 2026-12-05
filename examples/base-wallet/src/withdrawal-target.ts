@@ -1,4 +1,4 @@
-import type { Chain } from "viem";
+import type { Chain, PublicClient, Transport } from "viem";
 import type { FinalizeWithdrawalParameters } from "viem/op-stack";
 import {
   BASE_MAINNET,
@@ -25,7 +25,16 @@ type _MainnetBridge = Expect<
 type _SepoliaOracle = Expect<
   Assignable<typeof BASE_SEPOLIA.chain.contracts.gasPriceOracle, { readonly address: `0x${string}` }>
 >;
-type _WithdrawalTargets = [_Mainnet, _Sepolia, _MainnetBridge, _SepoliaOracle];
+type _MainnetDeposit = Expect<
+  Assignable<
+    Extract<
+      Awaited<ReturnType<PublicClient<Transport, typeof BASE_MAINNET.chain>["getTransaction"]>>,
+      { type: "deposit" }
+    >["mint"],
+    bigint | undefined
+  >
+>;
+type _WithdrawalTargets = [_Mainnet, _Sepolia, _MainnetBridge, _SepoliaOracle, _MainnetDeposit];
 
 const chainLiteral = {
   chain: {

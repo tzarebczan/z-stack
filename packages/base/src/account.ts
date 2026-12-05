@@ -41,7 +41,10 @@ export type BaseSignedAuthorization = SignedAuthorization;
 export interface BaseLocalAccount {
   readonly address: Address;
   readonly publicKey: Hex;
-  sign(parameters: { hash: Hash }): Promise<Hex>;
+  // A property, not a method: method parameters are bivariant, so a signer
+  // whose `sign` requires an approval id would otherwise type-check and then
+  // throw when this wallet passes only `{ hash }`.
+  readonly sign: (parameters: { hash: Hash }) => Promise<Hex>;
   // A property, not a method: method parameters are bivariant, so a signer
   // that accepts only `{ raw }` would otherwise type-check and then throw
   // when this wallet passes a text message.
@@ -124,6 +127,17 @@ type _ContractAuthorization = Expect<
 >;
 type _RejectsNumericMessage = Expect<
   Assignable<number, SignableMessage> extends false ? true : false
+>;
+type _RejectsExtraSignInput = Expect<
+  Assignable<
+    (parameters: { hash: Hash; approvalId: string }) => Promise<Hex>,
+    BaseLocalAccount["sign"]
+  > extends false
+    ? true
+    : false
+>;
+type _AcceptsHashSign = Expect<
+  Assignable<(parameters: { hash: Hash }) => Promise<Hex>, BaseLocalAccount["sign"]>
 >;
 type _RejectsRawOnlyMessage = Expect<
   Assignable<

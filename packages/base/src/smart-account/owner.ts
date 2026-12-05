@@ -59,12 +59,29 @@ export interface Base7702Owner {
 }
 
 /**
+ * Digest mode never asks `signTypedData` for a domain separator, so that
+ * function may require `message`. The default path still requires a signer
+ * that accepts the domain-only request.
+ */
+type DigestModeAccount = Omit<BaseLocalAccount, "signTypedData"> & {
+  signTypedData: (parameters: never) => Promise<Hex>;
+};
+
+/**
  * Forward the existing signer. Never extract its key.
  * A domain separator stays on `signTypedData`. `domainOnly: "digest"` signs
  * the domain hash instead, for a signer that rejects a request with no message.
  */
 export function simple7702Owner(
   account: BaseLocalAccount,
+  options?: { readonly domainOnly?: "typed-data" | undefined },
+): Base7702Owner;
+export function simple7702Owner(
+  account: DigestModeAccount,
+  options: { readonly domainOnly: "digest" },
+): Base7702Owner;
+export function simple7702Owner(
+  account: BaseLocalAccount | DigestModeAccount,
   options?: { readonly domainOnly?: "typed-data" | "digest" | undefined },
 ): Base7702Owner {
   if (!account.signAuthorization)
@@ -91,7 +108,7 @@ export function simple7702Owner(
       ) {
         return account.sign({ hash: hashTypedData(parameters) });
       }
-      return account.signTypedData(parameters);
+      return (account as BaseLocalAccount).signTypedData(parameters);
     },
     signTransaction<
       serializer extends SerializeTransactionFn<TransactionSerializable> =
@@ -139,6 +156,23 @@ function _ownerAcceptsCeloCip64(owner: Base7702Owner, serializer: CeloSerializer
   );
 }
 
+function _digestAcceptsMessageRequired(
+  account: Omit<BaseLocalAccount, "signTypedData"> & {
+    signTypedData: (parameters: { message: { to: Address } }) => Promise<Hex>;
+  },
+) {
+  return simple7702Owner(account, { domainOnly: "digest" });
+}
+
+function _typedDataRejectsMessageRequired(
+  account: Omit<BaseLocalAccount, "signTypedData"> & {
+    signTypedData: (parameters: { message: { to: Address } }) => Promise<Hex>;
+  },
+) {
+  // @ts-expect-error the default path still sends a domain-only request to signTypedData
+  return simple7702Owner(account);
+}
+
 function _ownerRejectsMismatchedTypedData(owner: Base7702Owner) {
   return owner.signTypedData({
     types: { Mail: [{ name: "to", type: "address" }] },
@@ -150,3 +184,5 @@ function _ownerRejectsMismatchedTypedData(owner: Base7702Owner) {
 
 void _ownerAcceptsCeloCip64;
 void _ownerRejectsMismatchedTypedData;
+void _digestAcceptsMessageRequired;
+void _typedDataRejectsMessageRequired;
