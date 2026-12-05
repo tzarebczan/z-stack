@@ -4,10 +4,18 @@ export type {
   BaseChain,
   BaseChainDefinition,
   BaseChainPreset,
+  BasePresetChain,
   BaseFrozenNetwork,
 } from "./network";
 export { deriveBaseAccount, deriveBaseAddress, formatBaseBalance } from "./account";
-export type { BaseBalance, BaseLocalAccount, BaseDerivedAccount, BaseHdKey } from "./account";
+export type {
+  BaseBalance,
+  BaseLocalAccount,
+  BaseDerivedAccount,
+  BaseHdKey,
+  BaseAuthorizationRequest,
+  BaseSignedAuthorization,
+} from "./account";
 export { createBaseWallet, BaseSubmissionUnknownError, BaseSubmissionNotSentError } from "./wallet";
 export type {
   BaseWallet,

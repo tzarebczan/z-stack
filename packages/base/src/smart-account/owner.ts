@@ -1,5 +1,9 @@
 import type { Address, Hex } from "viem";
-import type { BaseLocalAccount } from "../account";
+import type {
+  BaseAuthorizationRequest,
+  BaseLocalAccount,
+  BaseSignedAuthorization,
+} from "../account";
 
 /**
  * Owner shape both viem releases pass to `toSimple7702SmartAccount`.
@@ -15,7 +19,7 @@ export interface Base7702Owner {
   signMessage(parameters: any): Promise<Hex>;
   signTypedData(parameters: any): Promise<Hex>;
   signTransaction(transaction: any, options?: any): Promise<Hex>;
-  signAuthorization(parameters: any): Promise<any>;
+  signAuthorization(parameters: BaseAuthorizationRequest): Promise<BaseSignedAuthorization>;
 }
 
 /** Forward the existing signer. Never extract its key. */
@@ -28,7 +32,8 @@ export function simple7702Owner(account: BaseLocalAccount): Base7702Owner {
     source: "privateKey",
     type: "local",
     sign: (parameters: any) => account.sign(parameters),
-    signAuthorization: (parameters: any) => account.signAuthorization!(parameters),
+    signAuthorization: (parameters: BaseAuthorizationRequest) =>
+      account.signAuthorization!(parameters),
     signMessage: (parameters: any) => account.signMessage(parameters),
     signTypedData: (parameters: any) => account.signTypedData(parameters),
     signTransaction: (transaction: any, options?: any) =>

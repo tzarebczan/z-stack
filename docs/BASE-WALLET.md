@@ -38,7 +38,15 @@ make no network requests. A wallet holds its address and configuration, never
 a phrase, key, passkey or signer. Do not put privileged provider credentials in
 browser configuration. Supply a server endpoint where credentials are needed.
 
-The account path is `m/44'/60'/0'/0/0`. Your existing Zcash recovery phrase can
+The account path is `m/44'/60'/0'/0/0`. `deriveBaseAccount(...).getHdKey()` returns
+`publicKey`, `privateKey`, `derive`, and `deriveChild`. That is the shape both
+supported viem releases share. It is not viem's `HDKey` class, so it cannot be
+passed to a helper typed as one release's `HDAccount`. Authorization signing
+accepts either `address` or `contractAddress`, not both. Preset chains expose
+the explorer, multicall address, testnet flag, source chain id, and portal
+address. OP Stack receipt fields such as `l1Fee` stay on viem's own `base` and
+`baseSepolia` chain objects, because those formatter types differ across
+releases. Your existing Zcash recovery phrase can
 produce this Base account, so users need no separate recovery secret. Reusing
 one phrase also means compromise affects both wallets. EVM addresses, balances
 and transfers are public; swaps can connect a shielded-wallet interaction with

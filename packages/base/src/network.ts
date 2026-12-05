@@ -41,17 +41,41 @@ export interface BaseChainPreset extends BaseChainDefinition {
     };
   };
   /**
-   * `multicall3` is the shared address. Other entries are source-id maps and are
-   * not part of this portable type, so the preset still assigns to `Chain`.
+   * `multicall3` is one address. `portal` is keyed by the L1 source id:
+   * Ethereum mainnet for Base, Sepolia for Base Sepolia. OP Stack receipt
+   * formatters are not in this type. A client that needs `l1Fee` uses viem's
+   * `base` or `baseSepolia` object.
    */
   readonly contracts: {
     readonly multicall3: {
       readonly address: Address;
       readonly blockCreated?: number | undefined;
     };
+    readonly portal: {
+      readonly [sourceId: number]:
+        | {
+            readonly address: Address;
+            readonly blockCreated?: number | undefined;
+          }
+        | undefined;
+    };
   };
+  readonly sourceId: number;
   readonly testnet?: boolean | undefined;
 }
+
+/** Preset whose portal entry for `Id` is present. */
+export type BasePresetChain<Id extends number> = BaseChainPreset & {
+  readonly sourceId: Id;
+  readonly contracts: BaseChainPreset["contracts"] & {
+    readonly portal: {
+      readonly [Key in Id]: {
+        readonly address: Address;
+        readonly blockCreated?: number | undefined;
+      };
+    };
+  };
+};
 
 /** Library-owned chain output. Inputs stay `BaseChainDefinition`. */
 export interface BaseFrozenNetwork extends BaseNetwork {
@@ -70,18 +94,18 @@ export interface BaseNetwork {
 export type BaseChain = Omit<BaseNetwork, "rpcUrl">;
 
 export const BASE_MAINNET: {
-  readonly chain: BaseChainPreset;
+  readonly chain: BasePresetChain<1>;
   readonly usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 } = Object.freeze({
   // viem's Chain type is not shared across releases. The built-in objects have this metadata.
-  chain: snapshot(base) as BaseChainPreset,
+  chain: snapshot(base) as BasePresetChain<1>,
   usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
 });
 export const BASE_SEPOLIA: {
-  readonly chain: BaseChainPreset;
+  readonly chain: BasePresetChain<11155111>;
   readonly usdc: "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
 } = Object.freeze({
-  chain: snapshot(baseSepolia) as BaseChainPreset,
+  chain: snapshot(baseSepolia) as BasePresetChain<11155111>,
   usdc: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
 });
 
