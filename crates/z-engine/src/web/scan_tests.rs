@@ -1584,6 +1584,82 @@ fn known_mempool_remainder_stays_pending_after_the_first_note() {
     assert!(partial.verification_pending);
 }
 
+fn tracked(pool: &str, txid: &str, value: u64) -> super::super::store::TrackedNote {
+    super::super::store::TrackedNote {
+        pool: pool.into(),
+        txid: txid.into(),
+        output_index: 0,
+        value_zat: value,
+        nf: "aa".into(),
+        is_change: false,
+        spent: false,
+        spent_in: None,
+        spent_height: None,
+        mined_height: BIRTHDAY + 1,
+    }
+}
+
+#[test]
+fn partial_shielded_note_is_not_counted_again_as_orchard() {
+    let blocks = deferred_pair();
+    let txid = to_hex(&[0x22u8; 32]);
+    let mut wallet = wallet(REGTEST_FAUCET_MNEMONIC);
+    wallet.set_defer_large_outputs(true);
+    apply_deferred_pair(&mut wallet, &blocks, 0);
+    {
+        let agg = wallet.track_tx(&txid);
+        // Trial decryption of a not-yet-known receipt records the note in
+        // `received_zat` only. Later outputs of the same transaction are queued.
+        agg.received_zat = 12_000;
+        agg.mined_height = Some(BIRTHDAY + 1);
+    }
+    wallet.append_tracked_note(tracked("sapling", &txid, 8_000));
+    let mut ironwood = tracked("ironwood", &txid, 4_000);
+    ironwood.output_index = 1;
+    ironwood.nf = "bb".into();
+    wallet.append_tracked_note(ironwood);
+    let partial = wallet.balance();
+    let sapling = partial.sapling_available + partial.sapling_pending;
+    let ironwood = partial.ironwood_available + partial.ironwood_pending;
+    assert_eq!(sapling, 8_000);
+    assert_eq!(ironwood, 4_000);
+    assert_eq!(partial.orchard_available, 30_000);
+    assert_eq!(partial.orchard_pending, 0);
+    assert!(partial.verification_pending);
+}
+
+#[test]
+fn known_pool_receipt_survives_recompute_while_outputs_are_queued() {
+    let blocks = deferred_pair();
+    let txid = to_hex(&[0x22u8; 32]);
+    let mut wallet = wallet(REGTEST_FAUCET_MNEMONIC);
+    wallet.set_defer_large_outputs(true);
+    apply_deferred_pair(&mut wallet, &blocks, 0);
+    {
+        let agg = wallet.track_tx(&txid);
+        agg.received_zat = 34_000;
+        agg.sapling_received = 25_000;
+        agg.ironwood_received = 9_000;
+        agg.mined_height = Some(BIRTHDAY + 1);
+        agg.receipt_totals_recorded = true;
+    }
+    wallet.append_tracked_note(tracked("sapling", &txid, 15_000));
+    let mut ironwood = tracked("ironwood", &txid, 2_000);
+    ironwood.output_index = 1;
+    ironwood.nf = "cc".into();
+    wallet.append_tracked_note(ironwood);
+    wallet.recompute_pool_fields();
+    let agg = wallet.txs().get(&txid).unwrap();
+    assert_eq!(agg.sapling_received, 25_000);
+    assert_eq!(agg.ironwood_received, 9_000);
+    let partial = wallet.balance();
+    assert_eq!(partial.sapling_available + partial.sapling_pending, 25_000);
+    assert_eq!(partial.ironwood_available + partial.ironwood_pending, 9_000);
+    assert_eq!(partial.orchard_available, 30_000);
+    assert_eq!(partial.orchard_pending, 0);
+    assert!(partial.verification_pending);
+}
+
 #[test]
 fn deferred_queue_limit_stops_accepting_more_outputs() {
     use zcash_client_backend::proto::compact_formats::{ChainMetadata, CompactBlock, CompactTx};

@@ -63,6 +63,13 @@ function harness(opts: {
   /** Put this many outputs back on every clear. Verification then cannot finish. */
   requeueOnClear?: number;
   cancelOnClear?: boolean;
+  /**
+   * On this zero-queue count, adopt `adoptAfterZeroQueue` outputs before the
+   * count is returned. Used when the drain's own read must see a queue that
+   * the caller's earlier read missed.
+   */
+  adoptAfterZeroReads?: number;
+  adoptAfterZeroQueue?: number;
 }) {
   const ops: string[] = [];
   let queued = opts.initialQueue ?? 0;
@@ -70,6 +77,7 @@ function harness(opts: {
   let memoScan = opts.tip;
   let cancelArmed = opts.cancelAfterNote === true;
   let emptyClears = 0;
+  let zeroReads = 0;
   let armedAdopt = opts.adoptOnEmptyClear ?? 0;
   const session = {
     kind: "local" as const,
@@ -94,7 +102,13 @@ function harness(opts: {
         }
       }
     },
-    deferredOutputCount: async () => queued,
+    deferredOutputCount: async () => {
+      if (queued === 0 && opts.adoptAfterZeroReads) {
+        zeroReads += 1;
+        if (zeroReads === opts.adoptAfterZeroReads) queued = opts.adoptAfterZeroQueue ?? 0;
+      }
+      return queued;
+    },
     decryptDeferred: async (count: number) => {
       ops.push("decrypt");
       const take = Math.min(count, queued);
@@ -458,6 +472,36 @@ serial("cancelling while an already-caught-up sync clears deferred verification 
   });
   await assert.rejects(controller.runSync(), /sync cancelled/);
   assert.equal(ops.includes("persist"), false);
+});
+
+serial("a drain that consumes a queue adopted after the outer count still looks up memos", async () => {
+  const { ops, controller, queued } = harness({
+    tip: 5,
+    nextHeight: 100,
+    memoFetch: "auto",
+    adoptAfterZeroReads: 5,
+    adoptAfterZeroQueue: 4,
+  });
+  await controller.runSync();
+  assert.equal(queued(), 0);
+  const decrypt = ops.indexOf("decrypt");
+  const memo = ops.lastIndexOf("memo");
+  assert.ok(decrypt >= 0 && memo > decrypt);
+});
+
+serial("memo fetch retries lookup after a miss-only drain of an adopted checkpoint", async () => {
+  const { ops, controller, queued } = harness({
+    tip: 10,
+    nextHeight: 10,
+    adoptOnMemo: 4,
+    misses: true,
+    memoFetch: "auto",
+  });
+  await controller.fetchMemos();
+  assert.equal(queued(), 0);
+  const decrypt = ops.indexOf("decrypt");
+  const memoAfter = ops.indexOf("memo", decrypt + 1);
+  assert.ok(decrypt >= 0 && memoAfter > decrypt);
 });
 
 serial("cancelling while a memo fetch clears deferred verification does not save", async () => {

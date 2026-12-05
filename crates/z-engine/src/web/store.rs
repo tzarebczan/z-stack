@@ -1352,6 +1352,18 @@ impl WebWallet {
             .filter(|(_, a)| a.mined_height.is_none() && a.receipt_totals_recorded)
             .map(|(k, _)| k.clone())
             .collect();
+        // A checkpoint can be saved after the full receipt is known and before
+        // every output is decrypted. Rebuilding those pool totals from the
+        // notes found so far would move the remainder into Orchard on restore.
+        let preserve_known: std::collections::HashSet<String> = {
+            let queued: std::collections::HashSet<&str> =
+                self.deferred.iter().map(|row| row.txid.as_str()).collect();
+            self.txs
+                .iter()
+                .filter(|(txid, agg)| agg.receipt_totals_recorded && queued.contains(txid.as_str()))
+                .map(|(txid, _)| txid.clone())
+                .collect()
+        };
         let note_txids: std::collections::HashSet<_> =
             self.notes.iter().map(|note| note.txid.as_str()).collect();
         for (txid, agg) in self.txs.iter_mut() {
@@ -1368,7 +1380,7 @@ impl WebWallet {
             let pending_receipt = agg.mined_height.is_none()
                 && agg.enhancement_complete
                 && !note_txids.contains(txid.as_str());
-            if !pending_receipt {
+            if !pending_receipt && !preserve_known.contains(txid) {
                 agg.sapling_received = 0;
                 agg.orchard_received = 0;
                 agg.ironwood_received = 0;
@@ -1404,7 +1416,11 @@ impl WebWallet {
             if agg.mined_height.is_none() && n.mined_height > 0 {
                 agg.mined_height = Some(n.mined_height);
             }
-            bump_recv(agg, &n.pool, n.value_zat);
+            // The preserved receipt already includes this note. Adding it
+            // again would count the same zat in the pool total and the row.
+            if !preserve_known.contains(&n.txid) {
+                bump_recv(agg, &n.pool, n.value_zat);
+            }
             if n.spent {
                 if let Some(spent_in) = n.spent_in.as_ref() {
                     if skip_pending.contains(spent_in) {
@@ -2795,10 +2811,20 @@ impl WebWallet {
                 .saturating_add(agg.orchard_received)
                 .saturating_add(agg.ironwood_received)
                 .saturating_add(agg.transparent_received);
-            let orchard_known = agg
-                .orchard_received
-                .saturating_add(agg.received_zat.saturating_sub(classified));
-            orchard_p = orchard_p.saturating_add(orchard_known.saturating_sub(orchard_noted));
+            // `push_note` adds a Sapling or Ironwood output to `received_zat`
+            // without filling that pool. The note row already holds it, so the
+            // unclassified remainder must not count it again as Orchard.
+            let notes_outside_pools = sapling_noted
+                .saturating_sub(agg.sapling_received)
+                .saturating_add(orchard_noted.saturating_sub(agg.orchard_received))
+                .saturating_add(ironwood_noted.saturating_sub(agg.ironwood_received));
+            let unclassified = agg
+                .received_zat
+                .saturating_sub(classified)
+                .saturating_sub(notes_outside_pools);
+            orchard_p = orchard_p
+                .saturating_add(agg.orchard_received.saturating_sub(orchard_noted))
+                .saturating_add(unclassified);
         }
         let total_available = sapling
             .saturating_add(orchard)

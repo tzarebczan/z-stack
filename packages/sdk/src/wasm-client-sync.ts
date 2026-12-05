@@ -310,11 +310,11 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       message: ctx.memoFetch === "on-demand" ? "updating pending transactions" : "decrypting mined transaction memos",
     });
     const drainDeferred = async () => {
-      if (!source.deferredOutputCount) return 0;
+      if (!source.deferredOutputCount) return { found: 0, processed: false };
       const remaining = await source.deferredOutputCount();
       if (remaining === 0) {
         await source.setDeferLargeOutputs?.(false);
-        return 0;
+        return { found: 0, processed: false };
       }
       if (!source.decryptDeferred) throw new Error("sync cannot finish verifying received notes");
       publish({
@@ -328,15 +328,18 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
         percent: 96,
         message: "The balance stays pending until this check finishes",
       });
-      return drainDeferredQueue(source, cancelled, "sync cancelled");
+      return {
+        found: await drainDeferredQueue(source, cancelled, "sync cancelled"),
+        processed: true,
+      };
     };
     // Memo refresh and rebroadcast adopt another tab's checkpoint without
     // failing the sync. A queue in that checkpoint has to be decrypted again
     // before this tab saves or reports synced.
     const recordDeferred = async () => {
       const queuedBefore = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
-      const found = await drainDeferred();
-      notesFound += found;
+      const drained = await drainDeferred();
+      notesFound += drained.found;
       // Cancellation during the last clear returns from the drain. Do not
       // refresh history or report the queue after that.
       if (cancelled()) throw new Error("sync cancelled");
@@ -344,16 +347,17 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       // The next pass may only reject the remaining outputs, so `found` is 0
       // while the receipt totals are still the ones from before that note.
       const stale = (await source.historyTotalsStale?.()) === true;
-      if (found > 0 || stale) {
+      if (drained.found > 0 || stale) {
         await refreshHistoryTotals(source);
         if (cancelled()) throw new Error("sync cancelled");
       }
       // A checkpoint adopted during the drain is not in `queuedBefore`.
-      // A queue of misses still unblocks memo lookup for a note that was
-      // already known. Callers retry from either, not from `found`.
+      // If that drain consumes the queue, `queuedAfter` is empty too.
+      // `processed` is the drain's own count, so a queue of misses still
+      // repeats memo lookup for a note the checkpoint already held.
       const queuedAfter = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
       if (cancelled()) throw new Error("sync cancelled");
-      return queuedBefore > 0 || queuedAfter > 0;
+      return queuedBefore > 0 || queuedAfter > 0 || drained.processed;
     };
     // A checkpoint adopted after the memo phase has to be read with the mode
     // this sync was configured for. Shared coverage and Enhance PIR must not
@@ -757,8 +761,8 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     }
     await drainCheckpoints();
     if (cancelled()) throw new Error("sync cancelled");
-    const deferredFound = await drainDeferred();
-    notesFound += deferredFound;
+    const deferredDrain = await drainDeferred();
+    notesFound += deferredDrain.found;
     if (!followOn) {
       publish({
         stage: "scanning",
@@ -1708,18 +1712,19 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
         await persistMemo();
         ctx.assertSource(operation, source);
         if (epoch !== runtime.runtimeState.wasmSyncEpoch) throw new Error("memo fetch cancelled");
-        if (adoptedFound > 0) {
-          await discoverMemos();
-          const again = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
-          if (again > 0) {
-            const more = await drainDeferredQueue(source, () => {
-              return epoch !== runtime.runtimeState.wasmSyncEpoch || operation.signal.aborted;
-            }, "memo fetch cancelled");
-            await refreshDeferredHistory(more);
-            await persistMemo();
-            ctx.assertSource(operation, source);
-            if (epoch !== runtime.runtimeState.wasmSyncEpoch) throw new Error("memo fetch cancelled");
-          }
+        // The remaining outputs can all be misses while the checkpoint
+        // already holds an owned receipt. Look the memos up whenever this
+        // drain clears a queue, not only when it decrypted a new note.
+        await discoverMemos();
+        const again = source.deferredOutputCount ? await source.deferredOutputCount() : 0;
+        if (again > 0) {
+          const more = await drainDeferredQueue(source, () => {
+            return epoch !== runtime.runtimeState.wasmSyncEpoch || operation.signal.aborted;
+          }, "memo fetch cancelled");
+          await refreshDeferredHistory(more);
+          await persistMemo();
+          ctx.assertSource(operation, source);
+          if (epoch !== runtime.runtimeState.wasmSyncEpoch) throw new Error("memo fetch cancelled");
         }
       }
       if (walletStorageAvailable() && await readWalletGeneration(operation.signal) !== ctx.storageGeneration) {

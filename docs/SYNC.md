@@ -242,7 +242,12 @@ commitment trees. Resuming an interrupted deferred drain refreshes those totals
 even when the resumed pass only rejects outputs. A drain that only rejects
 queued outputs still repeats the configured memo lookup. A receipt already known
 before its block stays pending while those outputs are queued. The value a note
-row already holds is not added again, and the still-queued remainder stays pending. A raw preview keeps `verificationPending`
+row already holds is not added again, and the still-queued remainder stays pending.
+A Sapling or Ironwood note from a receipt that was not already known is not also
+counted as Orchard. Restoring a checkpoint keeps a known receipt in its original
+pool until that transaction leaves the queue. A drain that consumes a queue
+adopted during the check still repeats the configured memo lookup, including when
+every new output is a miss. A raw preview keeps `verificationPending`
 and the saved totals, so a partially decrypted receipt is not shown as spendable.
 
 Snapshot capture stays on the owning scan worker. IndexedDB commits a unique
