@@ -2725,7 +2725,15 @@ impl WebWallet {
                     }
                 }
             }
-            if agg.mined_height.is_some() || agg.received_zat == 0 || self.expired_unmined(agg) {
+            let still_deferred = deferred_txids.contains(txid.as_str());
+            if agg.received_zat == 0 || self.expired_unmined(agg) {
+                continue;
+            }
+            // A mined receipt normally lives in note rows. While its outputs
+            // are still queued those rows are absent, so an amount already
+            // known from the mempool stays pending. The note check below
+            // drops this receipt once a row exists, so it is not added twice.
+            if agg.mined_height.is_some() && !still_deferred {
                 continue;
             }
             let has_note = if let Some(index) = &self.note_scan_index {

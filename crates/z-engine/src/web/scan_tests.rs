@@ -1493,6 +1493,37 @@ fn deferred_history_block_without_metadata_stays_immediate() {
 }
 
 #[test]
+fn known_mempool_value_stays_pending_until_the_queued_note_exists() {
+    let blocks = deferred_pair();
+    let tx2 = [0x22u8; 32];
+    let mut deferred = wallet(REGTEST_FAUCET_MNEMONIC);
+    deferred.set_defer_large_outputs(true);
+    apply_deferred_pair(&mut deferred, &blocks, 0);
+    let txid = to_hex(&tx2);
+    {
+        // The compact block marks a mempool receipt mined before trial
+        // decryption creates its note row. The known amount has to stay pending.
+        let agg = deferred.track_tx(&txid);
+        agg.received_zat = 15_000;
+        agg.orchard_received = 15_000;
+        agg.mined_height = Some(BIRTHDAY + 1);
+    }
+    assert!(deferred
+        .spend_notes
+        .iter()
+        .all(|note| note.value_zat != 15_000));
+    let waiting = deferred.balance();
+    assert!(waiting.verification_pending);
+    assert_eq!(waiting.orchard_available, 30_000);
+    assert_eq!(waiting.orchard_pending, 15_000);
+    assert_eq!(deferred.decrypt_deferred(1).unwrap(), 1);
+    let partial = deferred.balance();
+    assert_eq!(partial.orchard_available, 30_000);
+    assert_eq!(partial.orchard_pending, 15_000);
+    assert!(partial.verification_pending);
+}
+
+#[test]
 fn deferred_queue_limit_stops_accepting_more_outputs() {
     use zcash_client_backend::proto::compact_formats::{ChainMetadata, CompactBlock, CompactTx};
     let owner = wallet(REGTEST_FAUCET_MNEMONIC);

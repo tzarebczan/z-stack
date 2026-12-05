@@ -239,7 +239,10 @@ receipts are still queued. A checkpoint adopted while memos are being read is
 verified before that lookup runs again, through the configured memo mode.
 A cold sync near the tip refreshes history totals from notes without rebuilding
 commitment trees. Resuming an interrupted deferred drain refreshes those totals
-even when the resumed pass only rejects outputs. A raw preview keeps `verificationPending`
+even when the resumed pass only rejects outputs. A drain that only rejects
+queued outputs still repeats the configured memo lookup. A receipt already known
+before its block stays pending while those outputs are queued, and that amount
+is not added again once the note exists. A raw preview keeps `verificationPending`
 and the saved totals, so a partially decrypted receipt is not shown as spendable.
 
 Snapshot capture stays on the owning scan worker. IndexedDB commits a unique

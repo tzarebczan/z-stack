@@ -1,6 +1,36 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createSyncController } from "../src/wasm-client-sync.ts";
+import { interruptWasmSync } from "../src/wasm-client-runtime.ts";
+
+// Cancellation bumps the process-wide sync epoch. Keep this file's syncs in
+// order so one test cannot abort another.
+let queuedTests = Promise.resolve();
+function serial(name: string, body: () => Promise<void>): void {
+  const previous = queuedTests;
+  let release: () => void = () => {};
+  queuedTests = new Promise<void>((resolve) => { release = resolve; });
+  test(name, async () => {
+    await previous;
+    try {
+      await body();
+    } finally {
+      release();
+    }
+  });
+}
+
+function compactBlock(height: number): Uint8Array {
+  const body = new Uint8Array(2 + 2 + 32);
+  body[0] = 0x10;
+  body[1] = height;
+  body[2] = 0x1a;
+  body[3] = 32;
+  const out = new Uint8Array(4 + body.length);
+  new DataView(out.buffer).setUint32(0, body.length);
+  out.set(body, 4);
+  return out;
+}
 
 const balance = {
   totalAvailable: 0,
@@ -23,10 +53,14 @@ function harness(opts: {
   applySpends?: number;
   memoFetch?: "off" | "auto" | "shared" | "pir-only";
   cancelAfterNote?: boolean;
+  cancelAfterReturn?: boolean;
+  misses?: boolean;
+  startStale?: boolean;
+  verifyChainTip?: boolean;
 }) {
   const ops: string[] = [];
   let queued = opts.initialQueue ?? 0;
-  let historyStale = false;
+  let historyStale = opts.startStale === true;
   let memoScan = opts.tip;
   let cancelArmed = opts.cancelAfterNote === true;
   const session = {
@@ -42,12 +76,14 @@ function harness(opts: {
       ops.push("decrypt");
       const take = Math.min(count, queued);
       queued = queued - take;
+      if (opts.cancelAfterReturn && take > 0) interruptWasmSync();
       if (cancelArmed && take > 0) {
         cancelArmed = false;
         historyStale = true;
         throw new Error("sync cancelled");
       }
       if (opts.memoFetch === "shared") memoScan = 0;
+      if (opts.misses) return 0;
       return take > 0 ? 1 : 0;
     },
     recomputePools: async () => {
@@ -84,7 +120,7 @@ function harness(opts: {
     currentSession: () => session,
     rootsChecked: { source: session, at: Date.now() },
     network: "regtest" as const,
-    opts: { requireBirthdayTreeState: false, verifyChainTip: false, autoShield: false },
+    opts: { requireBirthdayTreeState: false, verifyChainTip: opts.verifyChainTip === true, autoShield: false },
     memoFetch: opts.memoFetch ?? "off",
     transparentScan: "off",
     submissionPolicy: opts.adoptOnRefresh ? "saved-bytes-auto" : "explicit",
@@ -111,7 +147,7 @@ function harness(opts: {
     snap: async () => ({ viewOnly: true, scannedHeight: opts.tip, balance }),
     transport: {
       tip: async () => opts.tip,
-      blocks: async () => new Uint8Array([1]),
+      blocks: async () => opts.verifyChainTip ? compactBlock(opts.tip) : new Uint8Array([1]),
       submit: async () => "0x",
       tx: async () => {
         ops.push("txid");
@@ -123,7 +159,7 @@ function harness(opts: {
   return { ops, session, controller: createSyncController(ctx as never), queued: () => queued };
 }
 
-test("a cold near-tip drain refreshes history totals without hashing trees", async () => {
+serial("a cold near-tip drain refreshes history totals without hashing trees", async () => {
   const { ops, controller, queued } = harness({
     tip: 10,
     nextHeight: 10,
@@ -138,7 +174,7 @@ test("a cold near-tip drain refreshes history totals without hashing trees", asy
   assert.equal(ops.filter((op) => op === "recompute").length, 0);
 });
 
-test("sync drains a queue adopted from another tab before reporting synced", async () => {
+serial("sync drains a queue adopted from another tab before reporting synced", async () => {
   const { ops, controller, queued } = harness({
     tip: 5,
     nextHeight: 100,
@@ -153,7 +189,7 @@ test("sync drains a queue adopted from another tab before reporting synced", asy
   assert.ok(adopt >= 0 && decrypt > adopt && history > decrypt && syncedPersist > history);
 });
 
-test("memo fetch drains a queue adopted after the first verification", async () => {
+serial("memo fetch drains a queue adopted after the first verification", async () => {
   const { ops, controller, queued } = harness({
     tip: 10,
     nextHeight: 10,
@@ -168,7 +204,7 @@ test("memo fetch drains a queue adopted after the first verification", async () 
   assert.ok(ops.includes("history"));
 });
 
-test("a cold near-tip apply refreshes history when the saved queue is already empty", async () => {
+serial("a cold near-tip apply refreshes history when the saved queue is already empty", async () => {
   const { ops, controller } = harness({
     tip: 10,
     nextHeight: 10,
@@ -182,7 +218,7 @@ test("a cold near-tip apply refreshes history when the saved queue is already em
   assert.equal(ops.filter((op) => op === "recompute").length, 0);
 });
 
-test("resuming a cancelled deferred drain refreshes history after a miss-only pass", async () => {
+serial("resuming a cancelled deferred drain refreshes history after a miss-only pass", async () => {
   const { ops, controller, queued } = harness({
     tip: 5,
     nextHeight: 100,
@@ -197,7 +233,7 @@ test("resuming a cancelled deferred drain refreshes history after a miss-only pa
   assert.equal(ops.includes("recompute"), false);
 });
 
-test("a late adopted checkpoint reruns shared memo discovery", async () => {
+serial("a late adopted checkpoint reruns shared memo discovery", async () => {
   const { ops, controller, queued } = harness({
     tip: 5,
     nextHeight: 100,
@@ -212,7 +248,7 @@ test("a late adopted checkpoint reruns shared memo discovery", async () => {
   assert.equal(ops.includes("txid"), false);
 });
 
-test("a late adopted checkpoint does not fall back from Enhance PIR to a transaction id", async () => {
+serial("a late adopted checkpoint does not fall back from Enhance PIR to a transaction id", async () => {
   const { ops, controller } = harness({
     tip: 5,
     nextHeight: 100,
@@ -223,7 +259,7 @@ test("a late adopted checkpoint does not fall back from Enhance PIR to a transac
   assert.equal(ops.includes("txid"), false);
 });
 
-test("a late adopted checkpoint still uses raw transaction lookup in auto mode", async () => {
+serial("a late adopted checkpoint still uses raw transaction lookup in auto mode", async () => {
   const { ops, controller } = harness({
     tip: 5,
     nextHeight: 100,
@@ -237,4 +273,86 @@ test("a late adopted checkpoint still uses raw transaction lookup in auto mode",
   const decrypt = ops.indexOf("decrypt");
   const memo = ops.lastIndexOf("memo");
   assert.ok(decrypt >= 0 && memo > decrypt);
+});
+
+serial("a miss-only adopted drain still repeats automatic memo lookup", async () => {
+  const { ops, controller, queued } = harness({
+    tip: 5,
+    nextHeight: 100,
+    adoptOnRefresh: 4,
+    memoFetch: "auto",
+    misses: true,
+  });
+  await controller.runSync();
+  assert.equal(queued(), 0);
+  const decrypt = ops.indexOf("decrypt");
+  const memo = ops.lastIndexOf("memo");
+  assert.ok(decrypt >= 0 && memo > decrypt);
+});
+
+serial("a miss-only adopted drain on catch-up still repeats automatic memo lookup", async () => {
+  const { ops, controller, queued } = harness({
+    tip: 10,
+    nextHeight: 10,
+    adoptOnRefresh: 4,
+    memoFetch: "auto",
+    misses: true,
+  });
+  await controller.runSync();
+  assert.equal(queued(), 0);
+  const decrypt = ops.indexOf("decrypt");
+  const memo = ops.lastIndexOf("memo");
+  assert.ok(decrypt >= 0 && memo > decrypt);
+});
+
+serial("a cancelled deferred chunk does not start a snapshot save", async () => {
+  const { ops, controller } = harness({
+    tip: 5,
+    nextHeight: 100,
+    initialQueue: 4,
+    cancelAfterReturn: true,
+  });
+  await assert.rejects(controller.runSync(), /sync cancelled/);
+  assert.equal(ops.includes("persist"), false);
+});
+
+serial("memo fetch refreshes history after a miss-only drain", async () => {
+  const { ops, controller, queued } = harness({
+    tip: 10,
+    nextHeight: 10,
+    initialQueue: 4,
+    misses: true,
+    startStale: true,
+  });
+  await controller.fetchMemos();
+  assert.equal(queued(), 0);
+  assert.ok(ops.includes("decrypt"));
+  assert.ok(ops.includes("history"));
+});
+
+serial("memo fetch refreshes history when the deferred queue is already empty", async () => {
+  const { ops, controller } = harness({
+    tip: 10,
+    nextHeight: 10,
+    startStale: true,
+  });
+  await controller.fetchMemos();
+  assert.equal(ops.includes("decrypt"), false);
+  assert.ok(ops.includes("history"));
+  assert.ok(ops.includes("persist"));
+  assert.ok(ops.indexOf("history") < ops.indexOf("persist"));
+});
+
+serial("overlap verification drains queued outputs before rebuilding trees", async () => {
+  const { ops, controller, queued } = harness({
+    tip: 5,
+    nextHeight: 6,
+    initialQueue: 4,
+    verifyChainTip: true,
+  });
+  await controller.runSync();
+  assert.equal(queued(), 0);
+  const decrypt = ops.indexOf("decrypt");
+  const recompute = ops.indexOf("recompute");
+  assert.ok(decrypt >= 0 && recompute > decrypt);
 });
