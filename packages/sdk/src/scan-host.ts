@@ -50,7 +50,11 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
   fromSnapshot: (bytes: Uint8Array) => Promise<void>;
   /** Hardware-wallet engine calls (see `hardware-ops`). */
   hardware: (action: HardwareAction, args?: HardwareArgs) => Promise<HardwareResult>;
-  applyBlob: (blob: Uint8Array, transparent?: boolean) => Promise<ApplySummary>;
+  /**
+   * `scanContinues` is true when another compact-block page follows. The last
+   * nullifier-bearing block of this page then stays on the immediate path.
+   */
+  applyBlob: (blob: Uint8Array, transparent?: boolean, scanContinues?: boolean) => Promise<ApplySummary>;
   applyTreeState: (json: string) => Promise<void>;
   applySubtreeRoots: (protocol: string, json: string) => Promise<number>;
   applyUtxos: (json: string) => Promise<number>;
@@ -148,6 +152,7 @@ type WalletHandle = HardwareWalletHandle & {
   rewindTo?: (height: number) => number;
   rewindToChecked?: (height: number) => number;
   setDeferLargeOutputs?: (enabled: boolean) => void;
+  setScanContinues?: (continues: boolean) => void;
   decryptDeferred?: (limit: number) => number;
   deferredOutputCount?: () => number;
   resetScan?: () => void;
@@ -239,20 +244,22 @@ export function localScanSession(
       current?.free?.();
       current = next;
     },
-    applyBlob: async (blob, transparent = false) => {
+    applyBlob: async (blob, transparent = false, scanContinues = false) => {
+      const wallet = w();
       try {
-        if (transparent && !w().applyTransparentBlocks) throw new Error("WASM needs a public-data upgrade");
+        wallet.setScanContinues?.(scanContinues);
+        if (transparent && !wallet.applyTransparentBlocks) throw new Error("WASM needs a public-data upgrade");
         let notesFound = 0;
         let spendsFound = 0;
-        if (typeof w().applyCompactBlocksSummary === "function") {
-          const s = JSON.parse(w().applyCompactBlocksSummary!(blob)) as {
+        if (typeof wallet.applyCompactBlocksSummary === "function") {
+          const s = JSON.parse(wallet.applyCompactBlocksSummary!(blob)) as {
             notesFound?: number;
             spendsFound?: number;
           };
           notesFound = s.notesFound ?? 0;
           spendsFound = s.spendsFound ?? 0;
         } else {
-          const deltas = JSON.parse(w().applyCompactBlocks(blob)) as Array<{
+          const deltas = JSON.parse(wallet.applyCompactBlocks(blob)) as Array<{
             notesFound?: number;
             spendsFound?: number;
           }>;
@@ -262,13 +269,14 @@ export function localScanSession(
           }
         }
         if (transparent) {
-          const wallet = w();
           if (!wallet.applyTransparentBlocks) throw new Error("WASM needs a public-data upgrade");
           wallet.applyTransparentBlocks(blob);
         }
-        return { notesFound, spendsFound, scanned: w().scannedHeight() };
+        return { notesFound, spendsFound, scanned: wallet.scannedHeight() };
       } catch (e) {
         throw new Error(formatScanWorkerError(e instanceof Error ? e.message : String(e)));
+      } finally {
+        wallet.setScanContinues?.(false);
       }
     },
     applyTreeState: async (json) => {
@@ -897,12 +905,12 @@ export function workerScanSession(): ScanSession | null {
       // this worker; only a later explicit wallet load may restore saved bytes.
       await sessionRpc("fromSnapshot", { snapshot: copy.buffer }, [copy.buffer], 180_000);
     },
-    applyBlob: async (blob, transparent = false) => {
+    applyBlob: async (blob, transparent = false, scanContinues = false) => {
       const buf =
         blob.byteOffset === 0 && blob.byteLength === blob.buffer.byteLength
           ? blob.buffer
           : blob.slice().buffer;
-      const data = await sessionRpc("applyBlob", { blob: buf, transparent }, [buf], 0);
+      const data = await sessionRpc("applyBlob", { blob: buf, transparent, scanContinues }, [buf], 0);
       return {
         notesFound: Number(data.notesFound) || 0,
         spendsFound: Number(data.spendsFound) || 0,

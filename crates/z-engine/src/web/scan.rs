@@ -486,6 +486,9 @@ impl WebWallet {
         // matched. Leaving the preceding block on the Rayon path avoids a
         // serial replay of a transaction this batch is about to reveal.
         // One reverse scan: every block before the last spender stays immediate.
+        // When another page follows, the last spender stays immediate too.
+        // That page can open with an Orchard or Ironwood action and would
+        // decrypt the queued block at once.
         let last_reveal = blocks.iter().rposition(deferred_scan::block_can_spend);
         let mut queued_outputs = self.deferred.len();
         // Metadata for the whole batch is already filled from the cursors at
@@ -546,7 +549,10 @@ impl WebWallet {
                     && queued_outputs < deferred_scan::DEFERRED_QUEUE_LIMIT
                     && deferred_scan::block_should_defer(&block)
                     && (self.trees_ready() || continues);
-                if defer && last_reveal.is_some_and(|last| i < last) {
+                if defer
+                    && last_reveal
+                        .is_some_and(|last| i < last || (self.scan_continues && i == last))
+                {
                     defer = false;
                 }
                 if defer {

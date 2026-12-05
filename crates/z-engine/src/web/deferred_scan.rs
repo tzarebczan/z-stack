@@ -617,6 +617,11 @@ impl WebWallet {
         self.defer_large_outputs = enabled;
     }
 
+    /// The caller has another compact-block page after this one. Not persisted.
+    pub fn set_scan_continues(&mut self, continues: bool) {
+        self.scan_continues = continues;
+    }
+
     /// Large outputs wait only when this wallet can record their positions.
     /// A history-only restore has no birthday frontier: its cursors stay at
     /// zero while the chain reports the real tree size, and the immediate

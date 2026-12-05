@@ -444,12 +444,12 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       return after;
     };
     // Publish once the pre-shield snapshot is verified, so a listener can cancel
-    // before shielding or key preparation. A shield can still adopt a queue;
-    // decrypt that before this function returns.
-    const completeSync = async () => {
-      let after = await commitSynced();
+    // before shielding or key preparation. A shield can still adopt a queue.
+    // The drain that verifies it reports scanning; publish synced again after
+    // that drain, or an event-driven client stays on the scanning stage.
+    const publishSynced = async (snapshot: WalletSnapshot) => {
       if (cancelled()) throw new Error("sync cancelled");
-      const scanned = after.scannedHeight ?? await source.scannedHeight();
+      const scanned = snapshot.scannedHeight ?? await source.scannedHeight();
       if (cancelled()) throw new Error("sync cancelled");
       publish({
         stage: "synced",
@@ -463,6 +463,10 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
         remainingHuman: "done",
         message: "synced",
       });
+    };
+    const completeSync = async () => {
+      let after = await commitSynced();
+      await publishSynced(after);
       if (cancelled()) throw new Error("sync cancelled");
       warmProvingKeyAfterSync(after);
       const shielded = await autoShieldSnapshot(after, signal, current);
@@ -470,6 +474,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       if (shielded.balance.verificationPending === true) {
         after = await commitSynced();
         if (cancelled()) throw new Error("sync cancelled");
+        await publishSynced(after);
       } else {
         after = shielded;
       }
@@ -673,7 +678,10 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       tick(Math.max(start, end - batch), end, fetching, "apply");
       if (combinedTransparent) assertCombinedTransparentCurrent();
       try {
-        const s = await source.applyBlob(blob, combinedTransparent);
+        // Another page can open with an Orchard or Ironwood action. That action
+        // would immediately decrypt a nullifier-bearing block this page queued,
+        // so the engine keeps that block on the immediate path.
+        const s = await source.applyBlob(blob, combinedTransparent, end < tip);
         if (cancelled()) throw new Error("sync cancelled");
         notesFound += s.notesFound;
         spendsFound += s.spendsFound;
@@ -1657,12 +1665,24 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     // Callers save when the drain finishes. A crash before that checkpoint
     // retries the same queue. The full snapshot is not written every 32 outputs.
     let sincePersist = 0;
+    // A checkpoint adopted during a chunk replaces the queue. Its count is not
+    // progress on the queue just decrypted. Restart on that epoch, and stop if
+    // a peer keeps replacing the wallet.
+    let restarts = 0;
     while (remaining > 0) {
       if (isCancelled()) throw new Error(cancelMessage);
+      const epoch = ctx.stateEpoch;
       found += await source.decryptDeferred(Math.min(32, remaining));
       // Cancellation during the worker call must not start a new save.
       if (isCancelled()) throw new Error(cancelMessage);
       const next = await source.deferredOutputCount();
+      if (ctx.stateEpoch !== epoch) {
+        restarts += 1;
+        if (restarts > 4) throw new Error("sync cannot finish verifying received notes");
+        remaining = next;
+        sincePersist = 0;
+        continue;
+      }
       if (next >= remaining) throw new Error("sync cannot finish verifying received notes");
       sincePersist += remaining - next;
       remaining = next;

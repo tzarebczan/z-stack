@@ -462,6 +462,13 @@ impl WasmWallet {
         self.inner.set_defer_large_outputs(enabled);
     }
 
+    /// Another compact-block page follows the next apply. Cleared by the caller
+    /// after that apply. Older generated bindings omit this method.
+    #[wasm_bindgen(js_name = setScanContinues)]
+    pub fn set_scan_continues(&mut self, continues: bool) {
+        self.inner.set_scan_continues(continues);
+    }
+
     /// Trial-decrypt up to `limit` queued compact outputs. `0` does nothing.
     #[wasm_bindgen(js_name = decryptDeferred)]
     pub fn decrypt_deferred(&mut self, limit: u32) -> Result<u32, JsValue> {

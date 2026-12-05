@@ -95,6 +95,10 @@ function harness(opts: {
   /** Run automatic shielding and adopt this many outputs from that call. */
   autoShield?: boolean;
   shieldAdopts?: number;
+  /** After the first decrypted chunk, replace the queue and bump the state epoch. */
+  adoptDuringChunk?: number;
+  /** After every decrypted chunk, replace the queue and bump the state epoch. */
+  adoptDuringEveryChunk?: number;
 }) {
   const ops: string[] = [];
   let queued = opts.initialQueue ?? 0;
@@ -108,6 +112,7 @@ function harness(opts: {
   let holdAdopted = false;
   let memoCalls = 0;
   let memoAdoptsLeft = opts.memoAdopts ?? 0;
+  let adoptedDuringChunk = false;
   // A saved checkpoint is adopted once, when this tab first notices it.
   // Later refreshes see the same revision and must not queue it again.
   let adoptRefreshesLeft = opts.adoptOnRefresh ? 1 : 0;
@@ -153,6 +158,14 @@ function harness(opts: {
       if (holdAdopted) return 0;
       const take = Math.min(count, queued);
       queued = queued - take;
+      if (opts.adoptDuringChunk && !adoptedDuringChunk) {
+        adoptedDuringChunk = true;
+        queued = opts.adoptDuringChunk;
+        epoch.value += 1;
+      } else if (opts.adoptDuringEveryChunk) {
+        queued = opts.adoptDuringEveryChunk;
+        epoch.value += 1;
+      }
       if (opts.cancelAfterReturn && take > 0) interruptWasmSync();
       if (cancelArmed && take > 0) {
         cancelArmed = false;
@@ -181,8 +194,8 @@ function harness(opts: {
       memoScan = JSON.parse(json).end;
       return 1;
     },
-    applyBlob: async () => {
-      ops.push("apply");
+    applyBlob: async (_blob?: Uint8Array, _transparent?: boolean, scanContinues?: boolean) => {
+      ops.push(scanContinues ? "apply-open" : "apply");
       return { notesFound: opts.applyNotes ?? 0, spendsFound: opts.applySpends ?? 0, scanned: opts.tip };
     },
     memoEnhancementTxids: async () => {
@@ -242,6 +255,7 @@ function harness(opts: {
     maxBlocksPerRequest: 100,
     maxSharedMemoBlocksPerRequest: 10,
     onProgress: (update?: { stage?: string }) => {
+      if (update?.stage) ops.push(`stage:${update.stage}`);
       if (update?.stage === "synced" && queued > 0) ops.push("synced-queued");
     },
     bus: { emit: () => {} },
@@ -681,7 +695,41 @@ serial("automatic shielding rechecks a checkpoint adopted during the shield", as
   const shield = ops.indexOf("shield");
   const decrypt = ops.lastIndexOf("decrypt");
   assert.ok(shield >= 0 && decrypt > shield);
+  assert.ok(ops.lastIndexOf("stage:synced") > decrypt);
   assert.equal(ops.includes("synced-queued"), false);
+});
+
+serial("a catch-up page below the tip marks the batch as open", async () => {
+  const { ops, controller } = harness({
+    tip: 250,
+    nextHeight: 1,
+    blocks: true,
+  });
+  await controller.runSync();
+  assert.ok(ops.includes("apply-open"));
+  assert.ok(ops.lastIndexOf("apply") > ops.lastIndexOf("apply-open"));
+});
+
+serial("a checkpoint adopted during a deferred chunk is drained", async () => {
+  const { ops, controller, queued } = harness({
+    tip: 5,
+    nextHeight: 100,
+    initialQueue: 4,
+    adoptDuringChunk: 8,
+  });
+  await controller.runSync();
+  assert.equal(queued(), 0);
+  assert.ok(ops.filter((op) => op === "decrypt").length >= 2);
+});
+
+serial("a checkpoint replaced on every deferred chunk does not drain forever", async () => {
+  const { controller } = harness({
+    tip: 5,
+    nextHeight: 100,
+    initialQueue: 4,
+    adoptDuringEveryChunk: 8,
+  });
+  await assert.rejects(controller.runSync(), /sync cannot finish verifying received notes/);
 });
 
 serial("the last drain of a bounded memo retry still looks up memos", async () => {

@@ -2028,3 +2028,91 @@ fn deferred_block_before_a_nullifier_stays_on_the_parallel_path() {
     assert_eq!(batched.deferred.front().unwrap().position, u64::from(count));
     assert!(batched.txs().contains_key(&to_hex(&first_txid)));
 }
+
+#[test]
+fn open_batch_keeps_the_last_spender_on_the_parallel_path() {
+    use zcash_client_backend::proto::compact_formats::{ChainMetadata, CompactBlock, CompactTx};
+    let owner = wallet(REGTEST_FAUCET_MNEMONIC);
+    let mut first_actions = Vec::new();
+    let mut second_actions = Vec::new();
+    let mut third_actions = Vec::new();
+    for i in 0..=super::deferred_scan::DEFERRED_OUTPUT_LIMIT {
+        first_actions.push(action(&owner, 2_000, rho_bytes(i as u8), false).0);
+        second_actions.push(action(&owner, 3_000, rho_bytes(80 + i as u8), false).0);
+        third_actions.push(action(&owner, 4_000, rho_bytes(160 + i as u8), false).0);
+    }
+    let count = u32::try_from(first_actions.len()).unwrap();
+    let mut first_hash = [0u8; 32];
+    first_hash[..4].copy_from_slice(&BIRTHDAY.to_le_bytes());
+    let mut second_hash = [0u8; 32];
+    second_hash[..4].copy_from_slice(&(BIRTHDAY + 1).to_le_bytes());
+    let mut third_hash = [0u8; 32];
+    third_hash[..4].copy_from_slice(&(BIRTHDAY + 2).to_le_bytes());
+    let first = CompactBlock {
+        height: u64::from(BIRTHDAY),
+        hash: first_hash.to_vec(),
+        prev_hash: vec![0; 32],
+        time: BIRTHDAY,
+        chain_metadata: Some(ChainMetadata {
+            sapling_commitment_tree_size: 0,
+            orchard_commitment_tree_size: count,
+            ironwood_commitment_tree_size: 0,
+        }),
+        vtx: vec![CompactTx {
+            index: 1,
+            txid: vec![0x51; 32],
+            actions: first_actions,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let second = CompactBlock {
+        height: u64::from(BIRTHDAY + 1),
+        hash: second_hash.to_vec(),
+        prev_hash: first_hash.to_vec(),
+        time: BIRTHDAY + 1,
+        chain_metadata: Some(ChainMetadata {
+            sapling_commitment_tree_size: 0,
+            orchard_commitment_tree_size: count * 2,
+            ironwood_commitment_tree_size: 0,
+        }),
+        vtx: vec![CompactTx {
+            index: 1,
+            txid: vec![0x52; 32],
+            actions: second_actions,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let third = CompactBlock {
+        height: u64::from(BIRTHDAY + 2),
+        hash: third_hash.to_vec(),
+        prev_hash: second_hash.to_vec(),
+        time: BIRTHDAY + 2,
+        chain_metadata: Some(ChainMetadata {
+            sapling_commitment_tree_size: 0,
+            orchard_commitment_tree_size: count * 3,
+            ironwood_commitment_tree_size: 0,
+        }),
+        vtx: vec![CompactTx {
+            index: 1,
+            txid: vec![0x53; 32],
+            actions: third_actions,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut open = wallet(REGTEST_FAUCET_MNEMONIC);
+    open.set_defer_large_outputs(true);
+    open.set_scan_continues(true);
+    open.apply_compact_blocks_blob(&super::super::encode_delimited([first, second]))
+        .unwrap();
+    assert_eq!(open.deferred.len(), 0);
+    assert!(open.notes().iter().any(|note| note.value_zat == 2_000));
+    assert!(open.notes().iter().any(|note| note.value_zat == 3_000));
+    open.set_scan_continues(false);
+    open.apply_compact_blocks_blob(&super::super::encode_delimited([third]))
+        .unwrap();
+    assert_eq!(open.deferred.len(), count as usize);
+    assert!(open.notes().iter().all(|note| note.value_zat != 4_000));
+}

@@ -1108,6 +1108,10 @@ pub struct WebWallet {
     /// [`super::scan::deferred_scan::DEFERRED_OUTPUT_LIMIT`] outputs in one
     /// shielded pool keeps its ciphertext for a later decrypt. Not persisted.
     pub(crate) defer_large_outputs: bool,
+    /// Another compact-block page follows this one. The last nullifier-bearing
+    /// block stays on the immediate path, because the next page's first
+    /// Orchard or Ironwood action would decrypt it at once. Not persisted.
+    pub(crate) scan_continues: bool,
     pub(crate) deferred: VecDeque<DeferredOutput>,
     /// A deferred note was recorded and history totals still come from the
     /// previous note set. Not persisted; a resumed session in this process
@@ -1191,6 +1195,7 @@ impl WebWallet {
             cached_scan_keys: None,
             transparent_scripts: None,
             defer_large_outputs: false,
+            scan_continues: false,
             deferred: VecDeque::new(),
             history_totals_stale: false,
         })
@@ -2024,6 +2029,7 @@ impl WebWallet {
             cached_scan_keys: None,
             transparent_scripts: None,
             defer_large_outputs: false,
+            scan_continues: false,
             deferred: VecDeque::from(snap.deferred_outputs),
             history_totals_stale: false,
         };
