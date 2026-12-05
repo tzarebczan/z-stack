@@ -35,7 +35,7 @@ The browser speaks binary gRPC-Web to a CORS-enabled light server, or uses a
 configured HTTP block pipe. It cannot speak native HTTP/2 gRPC directly. Native
 desktop clients use the engine's native transport instead.
 
-Rust trial-decrypts compact outputs locally. A transaction with more than eight compact outputs in one shielded pool can wait for that trial decryption. Commitments and nullifiers are still applied. Notes from that transaction stay unspendable, and the balance reports `verificationPending`, until every output of that transaction has been decrypted. The queue is part of the snapshot. The SDK turns this on for sync and finishes the queue before sync returns. Embedders that never drain the queue should leave it off. The shared selective-shard scanner
+Rust trial-decrypts compact outputs locally. A transaction with more than eight compact outputs in one shielded pool can wait for that trial decryption. Commitments and nullifiers are still applied. Notes from that transaction stay unspendable, and the balance reports `verificationPending`, until every output of that transaction has been decrypted. A later block that reveals nullifiers decrypts older queued outputs before those nullifiers are matched, so a spend of a queued note is not lost. Resetting the scan drops the queue. The queue is part of the snapshot. The SDK turns this on for sync and finishes the queue before sync returns. Embedders that never drain the queue should leave it off. The shared selective-shard scanner
 uses verified subtree roots to avoid hashing completed interior shards with no
 wallet notes. Birthday, marked, tip, and recent spend-anchor boundaries are
 retained. Per-height metadata and chain-link checks remain necessary even for

@@ -967,6 +967,9 @@ export function workerScanSession(): ScanSession | null {
     },
     deferredOutputCount: async () => {
       const data = await sessionRpc("deferredOutputCount");
+      // A worker that does not report a count has nothing queued. A present
+      // value that is not a count is a broken engine, not an empty queue.
+      if (data.count == null) return 0;
       const count = Number(data.count);
       if (!Number.isInteger(count) || count < 0) throw new Error("invalid deferred output count");
       return count;

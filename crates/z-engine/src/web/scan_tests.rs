@@ -914,6 +914,117 @@ fn deferred_trial_decrypt_matches_immediate_and_fail_closes() {
     }
 }
 
+fn received_note_nullifier() -> [u8; 32] {
+    let owner = wallet(REGTEST_FAUCET_MNEMONIC);
+    let (_, spent) = action(&owner, 50_000, rho_bytes(1), false);
+    action(&owner, 15_000, spent, false).1
+}
+
+fn apply_blocks(wallet: &mut WebWallet, blocks: &[CompactBlock], mode: u8) {
+    match mode {
+        0 => {
+            let mut first = blocks[0].clone();
+            crate::scan::ensure_compact_chain_metadata(std::slice::from_mut(&mut first), 0, 0, 0);
+            wallet.apply_compact_block(&first.encode_to_vec()).unwrap();
+            for block in &blocks[1..] {
+                wallet.apply_compact_block(&block.encode_to_vec()).unwrap();
+            }
+        }
+        1 => {
+            for block in blocks {
+                wallet
+                    .apply_compact_blocks_blob(&super::super::encode_delimited([block.clone()]))
+                    .unwrap();
+            }
+        }
+        _ => {
+            wallet
+                .apply_compact_blocks_blob(&super::super::encode_delimited(blocks.to_vec()))
+                .unwrap();
+        }
+    }
+}
+
+/// A spend mined after a deferred receipt has to mark that note spent once it
+/// is decrypted. Draining only after the tip used to insert it as spendable.
+#[test]
+fn deferred_note_spent_in_a_later_block_stays_spent() {
+    let pair = deferred_pair();
+    let spend = {
+        let stranger =
+            wallet("legal winner thank year wave sausage worth useful legal winner thank yellow");
+        let (spent_action, _) = action(&stranger, 1_000, received_note_nullifier(), false);
+        let mut hash = [0u8; 32];
+        hash[..4].copy_from_slice(&(BIRTHDAY + 2).to_le_bytes());
+        CompactBlock {
+            height: u64::from(BIRTHDAY + 2),
+            hash: hash.to_vec(),
+            prev_hash: pair[1].hash.clone(),
+            time: BIRTHDAY + 2,
+            chain_metadata: None,
+            vtx: vec![CompactTx {
+                index: 1,
+                txid: vec![0x44; 32],
+                actions: vec![spent_action],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    };
+    let blocks = [pair[0].clone(), pair[1].clone(), spend];
+    let mut immediate = wallet(REGTEST_FAUCET_MNEMONIC);
+    apply_blocks(&mut immediate, &blocks, 2);
+    assert!(orchard_note(&immediate, 15_000).2);
+    assert_eq!(orchard_spendable(&immediate), vec![30_000]);
+
+    for mode in [0u8, 1, 2] {
+        let mut deferred = wallet(REGTEST_FAUCET_MNEMONIC);
+        deferred.set_defer_large_outputs(true);
+        apply_blocks(&mut deferred, &blocks, mode);
+        assert!(deferred.deferred.is_empty());
+        assert!(!deferred.balance().verification_pending);
+        assert!(orchard_note(&deferred, 15_000).2);
+        assert_eq!(
+            orchard_note(&deferred, 15_000).1,
+            orchard_note(&immediate, 15_000).1
+        );
+        assert_eq!(orchard_spendable(&deferred), vec![30_000]);
+        assert!(!note_is_spendable(&deferred, [0x22; 32], 0));
+        assert_eq!(deferred.balance().orchard_available, 30_000);
+        assert_eq!(orchard_tree_size(&deferred), orchard_tree_size(&immediate));
+        let restored = WebWallet::from_snapshot(&deferred.to_snapshot().unwrap()).unwrap();
+        assert!(restored.deferred.is_empty());
+        assert!(orchard_note(&restored, 15_000).2);
+        assert_eq!(orchard_spendable(&restored), vec![30_000]);
+    }
+}
+
+#[test]
+fn reset_scan_drops_the_deferred_queue() {
+    let blocks = deferred_pair();
+    let mut deferred = wallet(REGTEST_FAUCET_MNEMONIC);
+    deferred.set_defer_large_outputs(true);
+    apply_deferred_pair(&mut deferred, &blocks, 2);
+    assert_eq!(deferred.deferred_output_count(), 9);
+    deferred.reset_scan();
+    assert_eq!(deferred.deferred_output_count(), 0);
+    assert_eq!(deferred.scanned_height(), BIRTHDAY - 1);
+    let restored = WebWallet::from_snapshot(&deferred.to_snapshot().unwrap()).unwrap();
+    assert!(restored.deferred.is_empty());
+    apply_deferred_pair(&mut deferred, &blocks, 0);
+    assert_eq!(deferred.deferred_output_count(), 9);
+    assert_eq!(deferred.decrypt_deferred(32).unwrap(), 1);
+    assert!(deferred.deferred.is_empty());
+    assert_eq!(
+        deferred
+            .spend_notes
+            .iter()
+            .filter(|note| note.value_zat == 15_000)
+            .count(),
+        1
+    );
+}
+
 #[test]
 fn truncated_deferred_ciphertext_does_not_advance_the_scan() {
     let owner = wallet(REGTEST_FAUCET_MNEMONIC);

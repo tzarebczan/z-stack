@@ -303,6 +303,10 @@ impl WebWallet {
             });
         };
 
+        if deferred_scan::block_can_spend(&block) {
+            self.reveal_deferred_before(height)?;
+        }
+
         let mut spends_found = 0u32;
         for tx in &block.vtx {
             let txid = to_hex(&tx.txid);
@@ -572,6 +576,9 @@ impl WebWallet {
                 let txids = heads[i].txids.clone();
                 let enhance = heads[i].enhance.clone();
                 let spends = heads[i].spends.clone();
+                if !spends.is_empty() {
+                    self.reveal_deferred_before(height)?;
+                }
                 let mut spends_found = 0u32;
                 for (txid_bytes, nf_bytes) in &spends {
                     if let Some(note_idx) = self.tracked_note_index(nf_bytes) {
@@ -603,6 +610,9 @@ impl WebWallet {
             }
             let head = &heads[i];
             let sc = decrypts.take(i)?;
+            if !head.spends.is_empty() {
+                self.reveal_deferred_before(head.height)?;
+            }
             let mut spends_found = 0u32;
             for (txid_bytes, nf_bytes) in &head.spends {
                 if let Some(note_idx) = self.tracked_note_index(nf_bytes) {

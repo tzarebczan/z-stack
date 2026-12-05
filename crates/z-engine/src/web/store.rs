@@ -3656,6 +3656,7 @@ impl WebWallet {
         self.scanned_height = self.birthday.saturating_sub(1);
         self.prior = None;
         self.notes.clear();
+        self.deferred.clear();
         self.txs.clear();
         self.legacy_history_keys = false;
         self.note_scan_index = None;

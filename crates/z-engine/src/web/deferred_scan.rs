@@ -10,7 +10,9 @@
 //! know which outputs it owns, and an ephemeral leaf can be pruned before the
 //! later decrypt. Extra marks cost memory. They do not create spendable notes.
 //! Notes from a deferred transaction stay unspendable until every output of
-//! that transaction has been decrypted.
+//! that transaction has been decrypted. A later block that reveals nullifiers
+//! decrypts older queued outputs first, so a spend of one of those notes is
+//! applied instead of being inserted later as unspent.
 
 use std::collections::HashSet;
 
@@ -50,6 +52,20 @@ pub(super) struct DeferredIngest {
 
 pub(super) fn block_should_defer(block: &CompactBlock) -> bool {
     block.vtx.iter().any(tx_defers)
+}
+
+/// A compact block can spend a note when it reveals a nullifier. Empty blocks
+/// and output-only Sapling transactions cannot, so they leave the queue for the
+/// explicit drain.
+pub(super) fn block_can_spend(block: &CompactBlock) -> bool {
+    block.vtx.iter().any(|tx| {
+        tx.spends.iter().any(|spend| !spend.nf.is_empty())
+            || tx.actions.iter().any(|action| !action.nullifier.is_empty())
+            || tx
+                .ironwood_actions
+                .iter()
+                .any(|action| !action.nullifier.is_empty())
+    })
 }
 
 fn tx_defers(tx: &CompactTx) -> bool {
@@ -195,6 +211,27 @@ impl WebWallet {
     /// Queued compact outputs still waiting for trial decryption.
     pub fn deferred_output_count(&self) -> u32 {
         u32::try_from(self.deferred.len()).unwrap_or(u32::MAX)
+    }
+
+    /// Trial-decrypt queued outputs from blocks before `height`.
+    ///
+    /// The queue does not yet know those notes' nullifiers. Applying a later
+    /// block's nullifiers first would drop a spend, and the later decrypt would
+    /// insert the note as unspent. The queue stays in height order, so this
+    /// stops at the first output from `height` or later.
+    pub(super) fn reveal_deferred_before(&mut self, height: u32) -> Result<()> {
+        while self
+            .deferred
+            .first()
+            .is_some_and(|item| item.height < height)
+        {
+            let before = self.deferred.len();
+            self.decrypt_deferred(1)?;
+            if self.deferred.len() >= before {
+                return Err(EngineError::Message("deferred output".into()));
+            }
+        }
+        Ok(())
     }
 
     /// Trial-decrypt the next `limit` queued outputs. `0` does no work.

@@ -7,6 +7,9 @@ const READS = new Set<keyof ScanSession>([
   "scannedHeight", "birthday", "nextHeight", "treesReady", "sinsemillaLive",
   "subtreeRootCounts", "subtreeRootsStart", "transparentAddress",
   "supportsPrivateTransparentCheckpoints", "privateTransparentSnapshot", "supportsTransparentBlocks", "supportsTransparentSend", "memoEnhancementTxids", "warmProvingKey",
+  // The defer flag is process memory and is not stored in a snapshot. The count
+  // only reads the queue. Trial decryption itself stays a mutation.
+  "setDeferLargeOutputs", "deferredOutputCount",
 ]);
 
 /** A revision is usable only when every possible mutation has settled. */
