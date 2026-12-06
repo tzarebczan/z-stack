@@ -1,0 +1,38 @@
+{
+  "name": "@z-stack/accounts",
+  "version": "0.1.0-alpha.14",
+  "private": true,
+  "description": "Open a wallet with any k of n holders: this device, a passkey, a security key, the app's server, recovery words. Chain-neutral.",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "@z-stack/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --conditions=@z-stack/source --import tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.4.0",
+    "@scure/bip39": "2.4.0",
+    "shamir-secret-sharing": "0.0.4"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tzarebczan/z-stack.git",
+    "directory": "packages/accounts"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  }
+}
