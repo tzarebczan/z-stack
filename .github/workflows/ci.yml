@@ -261,6 +261,7 @@ jobs:
           pnpm check:gift-cards
           pnpm check:solana
           pnpm check:swaps
+          pnpm check:accounts
           pnpm test
           pnpm check:docs
           pnpm docs:api
