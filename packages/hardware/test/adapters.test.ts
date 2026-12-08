@@ -63,6 +63,7 @@ test("Trezor is fed the decoded transaction and its signatures gain the sighash 
     },
   });
   assert.equal(await trezor.fingerprint(), "73c5da0a");
+  assert.equal(await trezor.xpub("m/84h/1h/0h", "testnet"), `xpub:${parsePath("m/84'/1'/0'")}`);
   assert.deepEqual(await trezor.signPsbt(request), { signatures: [{ inputIndex: 0, publicKey: "02cd", signature: "304401" }] });
   assert.deepEqual(sent, [
     {
@@ -150,10 +151,10 @@ test("Ledger and Trezor return the same r || s for a message whatever recovery b
   });
   const expected = Array.from(rs, (b) => b.toString(16).padStart(2, "0")).join("");
   assert.equal(await ledger.signMessage("m/84'/1'/0'/0/0", "hello", "testnet"), expected);
-  assert.equal(await trezor.signMessage("m/84'/1'/0'/0/0", "hello", "testnet"), expected);
+  assert.equal(await trezor.signMessage("m/84h/1h/0h/0/0", "hello", "testnet"), expected);
   assert.deepEqual(seen, [
     ["hello", "m/84'/1'/0'/0/0"],
-    { path: "m/84'/1'/0'/0/0", message: "hello", coin: "test" },
+    { path: [0x8000_0054, 0x8000_0001, 0x8000_0000, 0, 0], message: "hello", coin: "test" },
   ]);
   const short = trezorSigner({
     getPublicKey: async () => ({ success: true, payload: { xpub: "", fingerprint: 0, publicKey: "", depth: 0 } }),

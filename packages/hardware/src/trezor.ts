@@ -24,10 +24,10 @@ type Response<T> = { success: true; payload: T } | { success: false; payload: { 
 
 /** The parts of `@trezor/connect` this adapter calls. */
 export type TrezorConnectLike = {
-  getPublicKey(params: { path: string; coin?: string; showOnTrezor?: boolean }): Promise<
+  getPublicKey(params: { path: number[]; coin?: string; showOnTrezor?: boolean }): Promise<
     Response<{ xpub: string; fingerprint: number; publicKey: string; depth: number }>
   >;
-  signMessage(params: { path: string; message: string; coin: string }): Promise<Response<{ address: string; signature: string }>>;
+  signMessage(params: { path: number[]; message: string; coin: string }): Promise<Response<{ address: string; signature: string }>>;
   signTransaction(params: {
     coin: string;
     inputs: unknown[];
@@ -60,12 +60,12 @@ export function trezorSigner(connect: TrezorConnectLike): BitcoinSigner {
     // Any hardened child's xpub carries the master fingerprint as its parent fingerprint. No coin is
     // named: with one, Connect refuses a path shorter than three components.
     fingerprint: async () => {
-      const child = unwrap(await connect.getPublicKey({ path: "m/0'" }));
+      const child = unwrap(await connect.getPublicKey({ path: parsePath("m/0'") }));
       return (child.fingerprint >>> 0).toString(16).padStart(8, "0");
     },
-    xpub: async (path, network) => unwrap(await connect.getPublicKey({ path, coin: COIN[network] })).xpub,
+    xpub: async (path, network) => unwrap(await connect.getPublicKey({ path: parsePath(path), coin: COIN[network] })).xpub,
     signMessage: async (path, message, network) =>
-      compactSignature(unwrap(await connect.signMessage({ path, message, coin: COIN[network] })).signature),
+      compactSignature(unwrap(await connect.signMessage({ path: parsePath(path), message, coin: COIN[network] })).signature),
     signPsbt: async (request: SignPsbtRequest) => {
       const tx = request.tx;
       if (!tx) throw new HardwareError("hardware_unsupported", "a Trezor needs the decoded transaction");
