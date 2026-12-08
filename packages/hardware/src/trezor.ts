@@ -121,7 +121,7 @@ export function trezorSigner(connect: TrezorConnectLike): BitcoinSigner {
       }
       const signatures: InputSignature[] = [];
       for (const [inputIndex, input] of tx.inputs.entries()) {
-        const key = unwrap(await connect.getPublicKey({ path: input.path, coin: request.coin ?? COIN[request.network] }));
+        const key = unwrap(await connect.getPublicKey({ path: parsePath(input.path), coin: request.coin ?? COIN[request.network] }));
         // Trezor returns bare DER; every input here signs SIGHASH_ALL.
         signatures.push({ inputIndex, publicKey: key.publicKey, signature: `${signed.signatures[inputIndex]!}01` });
       }
