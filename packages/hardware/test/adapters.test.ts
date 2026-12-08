@@ -1,0 +1,97 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { HardwareError, keystoneSigner, ledgerSigner, parsePath, trezorSigner, type SignPsbtRequest } from "../src/index";
+
+const request: SignPsbtRequest = {
+  network: "testnet",
+  psbt: Uint8Array.of(0x70, 0x73, 0x62, 0x74, 0xff),
+  account: { fingerprint: "73c5da0a", path: "m/84h/1h/0h", xpub: "tpubACCOUNT" },
+  tx: {
+    version: 2,
+    locktime: 7,
+    inputs: [{ txid: "11".repeat(32), vout: 1, amount: "100000", sequence: 0xffff_fffd, path: "m/84'/1'/0'/0/3", scriptType: "p2wpkh" }],
+    outputs: [
+      { amount: "60000", address: "tb1qdest" },
+      { amount: "39000", changePath: "m/84'/1'/0'/1/0" },
+      { amount: "0", opReturn: "beef" },
+    ],
+  },
+};
+
+test("parses BIP32 paths", () => {
+  assert.deepEqual(parsePath("m/84'/1h/0H/0/3"), [0x8000_0054, 0x8000_0001, 0x8000_0000, 0, 3]);
+  assert.deepEqual(parsePath("m"), []);
+  for (const bad of ["m/x", "m/-1", "m/2147483648", "m/1.5"]) assert.throws(() => parsePath(bad), HardwareError);
+});
+
+test("Ledger signs under the standard policy of the account and returns the signatures", async () => {
+  const calls: unknown[] = [];
+  const ledger = ledgerSigner(
+    {
+      getMasterFingerprint: async () => "73c5da0a",
+      getExtendedPubkey: async (path) => `xpub:${path}`,
+      signPsbt: async (psbt, policy, hmac) => {
+        calls.push([psbt, policy, hmac]);
+        return [[0, { pubkey: Uint8Array.of(2, 0xab), signature: Uint8Array.of(0x30, 0x01) }]];
+      },
+    },
+    (template, key) => ({ template, key }),
+  );
+  assert.deepEqual(await ledger.signPsbt(request), { signatures: [{ inputIndex: 0, publicKey: "02ab", signature: "3001" }] });
+  assert.deepEqual(calls, [["cHNidP8=", { template: "wpkh(@0/**)", key: "[73c5da0a/84'/1'/0']tpubACCOUNT" }, null]]);
+});
+
+test("Ledger maps a rejection on the device", async () => {
+  const ledger = ledgerSigner(
+    {
+      getMasterFingerprint: async () => "",
+      getExtendedPubkey: async () => "",
+      signPsbt: async () => Promise.reject(Object.assign(new Error("denied"), { statusCode: 0x6985 })),
+    },
+    () => null,
+  );
+  await assert.rejects(ledger.signPsbt(request), (e: unknown) => e instanceof HardwareError && e.code === "hardware_cancelled");
+});
+
+test("Trezor is fed the decoded transaction and its signatures gain the sighash byte", async () => {
+  const sent: unknown[] = [];
+  const trezor = trezorSigner({
+    getPublicKey: async ({ path }) => ({ success: true, payload: { xpub: `xpub:${path}`, fingerprint: 0x73c5da0a, publicKey: "02cd", depth: 5 } }),
+    signTransaction: async (params) => {
+      sent.push(params);
+      return { success: true, payload: { signatures: ["3044"], serializedTx: "00" } };
+    },
+  });
+  assert.equal(await trezor.fingerprint(), "73c5da0a");
+  assert.deepEqual(await trezor.signPsbt(request), { signatures: [{ inputIndex: 0, publicKey: "02cd", signature: "304401" }] });
+  assert.deepEqual(sent, [
+    {
+      coin: "test",
+      inputs: [{ address_n: parsePath("m/84'/1'/0'/0/3"), prev_hash: "11".repeat(32), prev_index: 1, amount: "100000", sequence: 0xffff_fffd, script_type: "SPENDWITNESS" }],
+      outputs: [
+        { address: "tb1qdest", amount: "60000", script_type: "PAYTOADDRESS" },
+        { address_n: parsePath("m/84'/1'/0'/1/0"), amount: "39000", script_type: "PAYTOWITNESS" },
+        { op_return_data: "beef", amount: "0", script_type: "PAYTOOPRETURN" },
+      ],
+      locktime: 7,
+      version: 2,
+      push: false,
+      serialize: true,
+    },
+  ]);
+});
+
+test("Trezor reports a cancelled review", async () => {
+  const trezor = trezorSigner({
+    getPublicKey: async () => ({ success: false, payload: { error: "no" } }),
+    signTransaction: async () => ({ success: false, payload: { error: "Cancelled", code: "Failure_ActionCancelled" } }),
+  });
+  await assert.rejects(trezor.signPsbt(request), (e: unknown) => e instanceof HardwareError && e.code === "hardware_cancelled");
+});
+
+test("Keystone hands the PSBT to the app's QR flow", async () => {
+  const keystone = keystoneSigner({ account: request.account!, sign: async (psbt) => Uint8Array.of(...psbt, 1) });
+  assert.equal(await keystone.xpub("m/84h/1h/0h", "testnet"), "tpubACCOUNT");
+  await assert.rejects(keystone.xpub("m/86h/1h/0h", "testnet"), /scan the Keystone account/);
+  assert.deepEqual(await keystone.signPsbt(request), { psbt: Uint8Array.of(0x70, 0x73, 0x62, 0x74, 0xff, 1) });
+});

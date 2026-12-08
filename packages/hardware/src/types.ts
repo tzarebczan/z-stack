@@ -1,0 +1,117 @@
+export type BitcoinDevice = "ledger" | "trezor" | "jade" | "keystone";
+
+export type BitcoinNetwork = "mainnet" | "testnet" | "regtest";
+
+/** One input of the transaction a PSBT describes, for devices that do not read PSBTs. */
+export type TxInputView = {
+  /** Big-endian txid hex, as block explorers show it. */
+  txid: string;
+  vout: number;
+  /** Satoshis, as a decimal string. */
+  amount: string;
+  sequence: number;
+  /** BIP32 path of the signing key, e.g. `m/84'/0'/0'/0/3`. */
+  path: string;
+  scriptType: "p2wpkh" | "p2wsh";
+  /** `p2wsh` only: the script the signature commits to (the BIP143 script code), hex. */
+  witnessScript?: string;
+};
+
+export type TxOutputView = {
+  /** Satoshis, as a decimal string. */
+  amount: string;
+  /** Absent for an `OP_RETURN` output. */
+  address?: string;
+  /** Set on a change output the device can derive itself. */
+  changePath?: string;
+  /** Payload of an `OP_RETURN` output, hex. */
+  opReturn?: string;
+};
+
+export type TxView = {
+  version: number;
+  locktime: number;
+  inputs: TxInputView[];
+  outputs: TxOutputView[];
+};
+
+/** The account a PSBT spends from. Ledger needs it to name its wallet policy. */
+export type AccountView = {
+  /** Master key fingerprint, 8 hex. */
+  fingerprint: string;
+  /** Account path, e.g. `m/84'/0'/0'`. */
+  path: string;
+  xpub: string;
+};
+
+export type SignPsbtRequest = {
+  network: BitcoinNetwork;
+  psbt: Uint8Array;
+  /** The same transaction, decoded by the wallet engine. Trezor signs from this. */
+  tx?: TxView;
+  account?: AccountView;
+  /** Trezor coin name when it is not Bitcoin, Testnet or Regtest. */
+  coin?: string;
+};
+
+export type InputSignature = {
+  inputIndex: number;
+  /** Compressed public key, hex. */
+  publicKey: string;
+  /** DER signature followed by the sighash byte, hex. */
+  signature: string;
+};
+
+/**
+ * What a device hands back: the PSBT with its signatures added, or the bare
+ * signatures. Verify either against the transaction in the wallet engine
+ * before using it.
+ */
+export type SignPsbtResult = { psbt: Uint8Array } | { signatures: InputSignature[] };
+
+export type BitcoinSigner = {
+  readonly device: BitcoinDevice;
+  /** Master key fingerprint, 8 hex. */
+  fingerprint(): Promise<string>;
+  xpub(path: string, network: BitcoinNetwork): Promise<string>;
+  signPsbt(request: SignPsbtRequest): Promise<SignPsbtResult>;
+};
+
+export type HardwareErrorCode =
+  | "hardware_cancelled"
+  | "hardware_locked"
+  | "hardware_unsupported"
+  | "hardware_transport"
+  | "hardware_rejected";
+
+export class HardwareError extends Error {
+  readonly code: HardwareErrorCode;
+  constructor(code: HardwareErrorCode, message: string, options?: { cause?: unknown }) {
+    super(`${code}: ${message}`, options);
+    this.name = "HardwareError";
+    this.code = code;
+  }
+}
+
+const HARDENED = 0x8000_0000;
+
+/** `m/84'/0'/0'/0/3` to its child numbers. */
+export function parsePath(path: string): number[] {
+  const parts = path.split("/").filter((p) => p !== "" && p !== "m");
+  return parts.map((part) => {
+    const hardened = /['hH]$/.test(part);
+    const digits = hardened ? part.slice(0, -1) : part;
+    const index = /^\d+$/.test(digits) ? Number(digits) : NaN;
+    if (!Number.isInteger(index) || index >= HARDENED) {
+      throw new HardwareError("hardware_unsupported", `not a BIP32 path: ${path}`);
+    }
+    return hardened ? index + HARDENED : index;
+  });
+}
+
+export const toHex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+
+export function fromHex(hex: string): Uint8Array {
+  if (hex.length % 2 !== 0 || /[^0-9a-fA-F]/.test(hex)) throw new HardwareError("hardware_transport", "not hex");
+  return new Uint8Array((hex.match(/../g) ?? []).map((h) => parseInt(h, 16)));
+}

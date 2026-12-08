@@ -238,6 +238,7 @@ jobs:
         run: |
           pnpm --filter @z-stack/core build
           pnpm --filter @z-stack/passkey build
+          pnpm --filter @z-stack/hardware build
           pnpm --filter @z-stack/sdk build
           pnpm --filter @z-stack/base build
           pnpm build:gift-cards
@@ -256,6 +257,7 @@ jobs:
         run: |
           pnpm --filter @z-stack/core typecheck
           pnpm --filter @z-stack/passkey typecheck
+          pnpm --filter @z-stack/hardware typecheck
           pnpm --filter @z-stack/sdk typecheck
           pnpm --filter @z-stack/base typecheck
           pnpm check:gift-cards
