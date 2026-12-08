@@ -15,18 +15,14 @@
     }
   },
   "files": [
+    "src",
     "dist",
-    "README.md",
-    "LICENSE",
-    "NOTICE",
-    "THIRD_PARTY_LICENSES.txt",
-    "THIRD_PARTY_DEPENDENCIES.json"
+    "README.md"
   ],
   "scripts": {
     "build": "node ../../scripts/build-package.mjs hardware",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --import tsx --test test/*.test.ts",
-    "prepack": "node ../../scripts/check-package.mjs hardware"
+    "test": "node --import tsx --test test/*.test.ts"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

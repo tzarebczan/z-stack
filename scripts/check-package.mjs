@@ -14,7 +14,7 @@ import { assertWasmVariant } from "./wasm-build-variant.mjs";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 assertReleaseVersions(root);
 const name = process.argv[2];
-assert.ok(["core", "passkey", "hardware", "sdk", "base", "gift-cards", "solana", "swaps"].includes(name), "expected core, passkey, sdk, base or gift-cards");
+assert.ok(["core", "passkey", "sdk", "base", "gift-cards", "solana", "swaps"].includes(name), "expected core, passkey, sdk, base or gift-cards");
 const dir = join(root, "packages", name);
 const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
 for (const entry of Object.values(pkg.publishConfig.exports)) {

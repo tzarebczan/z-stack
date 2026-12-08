@@ -8,6 +8,16 @@ signature in your wallet engine.
 This package is separate from the Zcash hardware support in `@z-stack/sdk`,
 which signs shielded PCZTs on Ledger and Keystone.
 
+## Install
+
+The package is not in the preview archives yet. Until it is, depend on a pinned
+commit and resolve its TypeScript source with the `@z-stack/source` condition
+(`resolve.conditions` in Vite, `customConditions` in `tsconfig.json`):
+
+```json
+"@z-stack/hardware": "github:tzarebczan/z-stack#<commit>&path:/packages/hardware"
+```
+
 ## Signers
 
 | Device | Transport | You supply | Returns |
