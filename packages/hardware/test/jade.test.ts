@@ -85,3 +85,10 @@ test("rejects a reply to a different request", async () => {
   const jade = jadeSigner(device, { network: "mainnet" });
   await assert.rejects(jade.xpub("m/84'/0'/0'", "mainnet"), /different request/);
 });
+
+test("an xpub with a wrong checksum is refused", async () => {
+  const { decodeXpub } = await import("../src/index");
+  const good = await decodeXpub(CHILD_XPUB);
+  assert.equal(Buffer.from(good.publicKey).toString("hex"), "035a784662a4a20a65bf6aab9ae98a6c068a81c52e4b032c0fb5400c706cfccc56");
+  await assert.rejects(decodeXpub(`${CHILD_XPUB.slice(0, -1)}x`), /malformed xpub/);
+});

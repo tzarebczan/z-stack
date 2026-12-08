@@ -115,3 +115,37 @@ export function fromHex(hex: string): Uint8Array {
   if (hex.length % 2 !== 0 || /[^0-9a-fA-F]/.test(hex)) throw new HardwareError("hardware_transport", "not hex");
   return new Uint8Array((hex.match(/../g) ?? []).map((h) => parseInt(h, 16)));
 }
+
+const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+function base58Decode(value: string): Uint8Array {
+  let n = 0n;
+  for (const ch of value) {
+    const digit = B58.indexOf(ch);
+    if (digit < 0) throw new HardwareError("hardware_transport", "the device returned a malformed xpub");
+    n = n * 58n + BigInt(digit);
+  }
+  const bytes: number[] = [];
+  for (; n > 0n; n >>= 8n) bytes.unshift(Number(n & 0xffn));
+  for (const ch of value) {
+    if (ch !== "1") break;
+    bytes.unshift(0);
+  }
+  return Uint8Array.from(bytes);
+}
+
+/**
+ * The fields of a BIP-32 extended public key. Rejects a string whose checksum
+ * is wrong, so a corrupted reply cannot become a key that funds are sent to.
+ */
+export async function decodeXpub(xpub: string): Promise<{ parentFingerprint: Uint8Array; publicKey: Uint8Array }> {
+  const raw = base58Decode(xpub);
+  const bad = () => new HardwareError("hardware_transport", "the device returned a malformed xpub");
+  if (raw.length !== 82) throw bad();
+  const sha256 = async (data: Uint8Array) => new Uint8Array(await crypto.subtle.digest("SHA-256", data as BufferSource));
+  const check = await sha256(await sha256(raw.slice(0, 78)));
+  if (!raw.slice(78).every((b, i) => b === check[i])) throw bad();
+  const publicKey = raw.slice(45, 78);
+  if (publicKey[0] !== 2 && publicKey[0] !== 3) throw bad();
+  return { parentFingerprint: raw.slice(5, 9), publicKey };
+}

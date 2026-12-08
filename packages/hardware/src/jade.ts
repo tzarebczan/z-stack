@@ -18,6 +18,8 @@ import {
   type BitcoinSigner,
   type SignPsbtRequest,
   type SignPsbtResult,
+  decodeXpub,
+  toHex,
 } from "./types";
 
 /** A byte pipe to the device. `read` resolves with the next bytes to arrive, or an empty array at end of stream. */
@@ -188,24 +190,6 @@ export function jadeClient(transport: JadeTransport, http: (request: JadeHttpReq
   return { call, callBytes, close: async () => transport.close?.() };
 }
 
-const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-
-function base58Decode(value: string): Uint8Array {
-  let n = 0n;
-  for (const ch of value) {
-    const digit = B58.indexOf(ch);
-    if (digit < 0) throw new HardwareError("hardware_transport", "the device returned a malformed xpub");
-    n = n * 58n + BigInt(digit);
-  }
-  const bytes: number[] = [];
-  for (; n > 0n; n >>= 8n) bytes.unshift(Number(n & 0xffn));
-  for (const ch of value) {
-    if (ch !== "1") break;
-    bytes.unshift(0);
-  }
-  return Uint8Array.from(bytes);
-}
-
 /** A Jade signer. Unlocks the device (PIN entry on the unit) on first use. */
 export function jadeSigner(transport: JadeTransport, options: JadeOptions): BitcoinSigner & { close(): Promise<void> } {
   const client = jadeClient(transport, options.http);
@@ -234,9 +218,7 @@ export function jadeSigner(transport: JadeTransport, options: JadeOptions): Bitc
     xpub,
     // Jade has no fingerprint call: a child xpub carries its parent's fingerprint.
     fingerprint: async () => {
-      const child = base58Decode(await xpub("m/0'", options.network));
-      if (child.length !== 82) throw new HardwareError("hardware_transport", "the device returned a malformed xpub");
-      return Array.from(child.slice(5, 9), (b) => b.toString(16).padStart(2, "0")).join("");
+      return toHex((await decodeXpub(await xpub("m/0'", options.network))).parentFingerprint);
     },
     signPsbt: async (request: SignPsbtRequest): Promise<SignPsbtResult> => {
       await unlock();
