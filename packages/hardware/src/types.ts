@@ -13,8 +13,13 @@ export type TxInputView = {
   /** BIP32 path of the signing key, e.g. `m/84'/0'/0'/0/3`. */
   path: string;
   scriptType: "p2wpkh" | "p2wsh";
-  /** `p2wsh` only: the script the signature commits to (the BIP143 script code), hex. */
-  witnessScript?: string;
+  /**
+   * `p2wsh` only: the scriptPubKey the input spends, hex. A PQSB lock, whose ordinary key at `path` signs
+   * the script after its last `OP_CODESEPARATOR`. A Trezor needs firmware built to sign it.
+   */
+  scriptPubkey?: string;
+  /** The key at `path`, compressed hex, when the wallet already knows it: saves asking the device. */
+  publicKey?: string;
 };
 
 export type TxOutputView = {

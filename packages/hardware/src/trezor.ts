@@ -139,8 +139,8 @@ export function trezorSigner(connect: TrezorConnectLike): BitcoinSigner {
         amount: input.amount,
         sequence: input.sequence,
         script_type: "SPENDWITNESS",
-        // Read only by firmware built with single-key P2WSH signing; stock firmware ignores it.
-        ...(input.scriptType === "p2wsh" ? { witness_script: input.witnessScript } : {}),
+        // A PQSB lock. Firmware built to sign one reads it; stock firmware refuses the input.
+        ...(input.scriptType === "p2wsh" ? { script_pubkey: input.scriptPubkey } : {}),
       }));
       const outputs = tx.outputs.map((output) => {
         if (output.opReturn !== undefined) return { op_return_data: output.opReturn, amount: "0", script_type: "PAYTOOPRETURN" };
@@ -183,7 +183,12 @@ export function trezorSigner(connect: TrezorConnectLike): BitcoinSigner {
       }
       // The signed transaction already names each input's key. Asking the device would be a second
       // request, and Connect in a browser opens a window per request, which a popup blocker stops.
-      let publicKeys = signed.serializedTx === undefined ? null : witnessPublicKeys(signed.serializedTx, tx.inputs.length);
+      const known = tx.inputs.map((input) => input.publicKey);
+      let publicKeys: (string | undefined)[] | null = known.every((key) => key !== undefined)
+        ? known
+        : signed.serializedTx === undefined
+          ? null
+          : witnessPublicKeys(signed.serializedTx, tx.inputs.length);
       if (publicKeys === null) {
         const coin = request.coin ?? COIN[request.network];
         const keys = unwrap(await connect.getPublicKey({ bundle: tx.inputs.map((input) => ({ path: parsePath(input.path), coin })) }));

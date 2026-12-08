@@ -90,6 +90,27 @@ test("Trezor is fed the decoded transaction and its signatures gain the sighash 
   ]);
 });
 
+test("Trezor is told a PQSB lock's scriptPubKey and is not asked for a key the wallet knows", async () => {
+  const sent: { inputs: unknown[]; serialize: boolean }[] = [];
+  const trezor = trezorSigner({
+    getPublicKey: async () => {
+      throw new Error("the key was already known");
+    },
+    signTransaction: async (params) => {
+      sent.push(params);
+      return { success: true, payload: { signatures: ["3044"] } };
+    },
+  });
+  const lock = { ...request.tx!.inputs[0]!, path: "m/48'/1'/0'/2'/88/0", scriptType: "p2wsh" as const, scriptPubkey: `0020${"ab".repeat(32)}`, publicKey: "03ee" };
+  assert.deepEqual(await trezor.signPsbt({ ...request, tx: { ...request.tx!, inputs: [lock] } }), {
+    signatures: [{ inputIndex: 0, publicKey: "03ee", signature: "304401" }],
+  });
+  assert.deepEqual(sent[0]!.inputs, [
+    { address_n: parsePath("m/48'/1'/0'/2'/88/0"), prev_hash: "11".repeat(32), prev_index: 1, amount: "100000", sequence: 0xffff_fffd, script_type: "SPENDWITNESS", script_pubkey: `0020${"ab".repeat(32)}` },
+  ]);
+  assert.equal(sent[0]!.serialize, false);
+});
+
 test("Trezor is handed the previous transactions, so its host needs no backend for the network", async () => {
   const sent: { refTxs?: unknown }[] = [];
   const trezor = trezorSigner({
