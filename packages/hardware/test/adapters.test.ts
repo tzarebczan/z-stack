@@ -111,6 +111,12 @@ test("Trezor is told a PQSB lock's scriptPubKey and is not asked for a key the w
   assert.equal(sent[0]!.serialize, false);
 });
 
+test("a Trezor failure with no payload, as when its window is closed, is a cancellation", async () => {
+  const closed = { success: false } as unknown as { success: false; payload: { error: string } };
+  const trezor = trezorSigner({ getPublicKey: async () => closed, signTransaction: async () => closed, signMessage: async () => closed });
+  await assert.rejects(trezor.fingerprint(), (e: unknown) => e instanceof HardwareError && e.code === "hardware_cancelled");
+});
+
 test("Trezor is handed the previous transactions, so its host needs no backend for the network", async () => {
   const sent: { refTxs?: unknown }[] = [];
   const trezor = trezorSigner({

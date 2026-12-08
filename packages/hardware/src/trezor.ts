@@ -49,7 +49,10 @@ const COIN: Record<BitcoinNetwork, string> = { mainnet: "btc", testnet: "test", 
 
 function unwrap<T>(response: Response<T>): T {
   if (response.success) return response.payload;
-  const { error, code } = response.payload;
+  // Closing the Suite window can leave a failure with no payload at all.
+  const payload = response.payload as { error?: string; code?: string } | undefined;
+  if (payload === undefined) throw new HardwareError("hardware_cancelled", "the Trezor window was closed");
+  const { error = "the Trezor request failed", code } = payload;
   if (code === "Failure_ActionCancelled" || code === "Method_Cancel" || code === "Method_Interrupted") {
     throw new HardwareError("hardware_cancelled", error);
   }
