@@ -92,3 +92,22 @@ test("an xpub with a wrong checksum is refused", async () => {
   assert.equal(Buffer.from(good.publicKey).toString("hex"), "035a784662a4a20a65bf6aab9ae98a6c068a81c52e4b032c0fb5400c706cfccc56");
   await assert.rejects(decodeXpub(`${CHILD_XPUB.slice(0, -1)}x`), /malformed xpub/);
 });
+
+test("unlocks again when the unit locked itself between calls", async () => {
+  let locked = false;
+  const device = fakeJade(({ id, method }) => {
+    if (method === "auth_user") {
+      locked = false;
+      return [{ id, result: true }];
+    }
+    return locked ? [{ id, error: { code: -32002, message: "locked" } }] : [{ id, result: CHILD_XPUB }];
+  });
+  const jade = jadeSigner(device, { network: "mainnet" });
+  await jade.xpub("m/84'/0'/0'", "mainnet");
+  locked = true;
+  assert.equal(await jade.xpub("m/84'/0'/0'", "mainnet"), CHILD_XPUB);
+  assert.deepEqual(
+    device.seen.map((r) => r.method),
+    ["auth_user", "get_xpub", "get_xpub", "auth_user", "get_xpub"],
+  );
+});

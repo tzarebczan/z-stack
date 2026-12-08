@@ -21,7 +21,7 @@ export type LedgerBitcoinApp<Policy> = {
     psbt: string,
     policy: Policy,
     hmac: Uint8Array | null,
-  ): Promise<[number, { pubkey: Uint8Array; signature: Uint8Array }][]>;
+  ): Promise<[number, { pubkey: Uint8Array; signature: Uint8Array; tapleafHash?: Uint8Array }][]>;
 };
 
 export type LedgerPolicyOptions<Policy> = {
@@ -82,6 +82,7 @@ export function ledgerSigner<Policy>(
           inputIndex,
           publicKey: toHex(sig.pubkey),
           signature: toHex(sig.signature),
+          ...(sig.tapleafHash ? { leafHash: toHex(sig.tapleafHash) } : {}),
         }));
         return { signatures };
       } catch (e) {

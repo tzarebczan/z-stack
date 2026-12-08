@@ -60,6 +60,8 @@ export type InputSignature = {
   publicKey: string;
   /** DER signature followed by the sighash byte, hex. */
   signature: string;
+  /** Taproot script-path signatures only: the leaf this signature is for, hex. */
+  leafHash?: string;
 };
 
 /**

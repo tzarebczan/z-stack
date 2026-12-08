@@ -23,7 +23,7 @@ type Response<T> = { success: true; payload: T } | { success: false; payload: { 
 
 /** The parts of `@trezor/connect` this adapter calls. */
 export type TrezorConnectLike = {
-  getPublicKey(params: { path: string; coin: string; showOnTrezor?: boolean }): Promise<
+  getPublicKey(params: { path: string; coin?: string; showOnTrezor?: boolean }): Promise<
     Response<{ xpub: string; fingerprint: number; publicKey: string; depth: number }>
   >;
   signTransaction(params: {
@@ -54,9 +54,10 @@ function unwrap<T>(response: Response<T>): T {
 export function trezorSigner(connect: TrezorConnectLike): BitcoinSigner {
   return {
     device: "trezor",
-    // Any hardened child's xpub carries the master fingerprint as its parent fingerprint.
+    // Any hardened child's xpub carries the master fingerprint as its parent fingerprint. No coin is
+    // named: with one, Connect refuses a path shorter than three components.
     fingerprint: async () => {
-      const child = unwrap(await connect.getPublicKey({ path: "m/0'", coin: "btc" }));
+      const child = unwrap(await connect.getPublicKey({ path: "m/0'" }));
       return (child.fingerprint >>> 0).toString(16).padStart(8, "0");
     },
     xpub: async (path, network) => unwrap(await connect.getPublicKey({ path, coin: COIN[network] })).xpub,

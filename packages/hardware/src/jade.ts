@@ -90,11 +90,16 @@ const isRecord = (v: CborValue | undefined): v is { [key: string]: CborValue } =
   typeof v === "object" && v !== null && !Array.isArray(v) && !(v instanceof Uint8Array);
 
 async function defaultHttp(request: JadeHttpRequest): Promise<CborValue> {
-  const url = request.urls.find((u) => !new URL(u).hostname.endsWith(".onion"));
+  // The device names the URL, so it is held to HTTPS and never sent this page's cookies.
+  const url = request.urls.find((u) => {
+    const parsed = new URL(u);
+    return parsed.protocol === "https:" && !parsed.hostname.endsWith(".onion");
+  });
   if (!url) throw new HardwareError("hardware_transport", "the device offered no reachable PIN server");
   const json = request.accept === "json" || request.accept === "application/json";
   const response = await fetch(url, {
     method: request.method,
+    credentials: "omit",
     ...(request.method === "POST" ? { body: json ? JSON.stringify(request.data) : String(request.data) } : {}),
   });
   if (!response.ok) throw new HardwareError("hardware_transport", `PIN server answered ${response.status}`);
@@ -206,9 +211,21 @@ export function jadeSigner(transport: JadeTransport, options: JadeOptions): Bitc
       throw e;
     }));
 
-  const xpub = async (path: string, network: BitcoinNetwork) => {
+  // A unit that locked itself since the last call (timeout, on-device logout) is unlocked again, once.
+  const unlockedCall = async <T>(run: () => Promise<T>): Promise<T> => {
     await unlock();
-    const result = await client.call("get_xpub", { network: JADE_NETWORK[network], path: parsePath(path) });
+    try {
+      return await run();
+    } catch (e) {
+      if (!(e instanceof HardwareError) || e.code !== "hardware_locked") throw e;
+      unlocked = null;
+      await unlock();
+      return run();
+    }
+  };
+
+  const xpub = async (path: string, network: BitcoinNetwork) => {
+    const result = await unlockedCall(() => client.call("get_xpub", { network: JADE_NETWORK[network], path: parsePath(path) }));
     if (typeof result !== "string") throw new HardwareError("hardware_transport", "the Jade did not return an xpub");
     return result;
   };
@@ -221,8 +238,8 @@ export function jadeSigner(transport: JadeTransport, options: JadeOptions): Bitc
       return toHex((await decodeXpub(await xpub("m/0'", options.network))).parentFingerprint);
     },
     signPsbt: async (request: SignPsbtRequest): Promise<SignPsbtResult> => {
-      await unlock();
-      return { psbt: await client.callBytes("sign_psbt", { network: JADE_NETWORK[request.network], psbt: request.psbt }) };
+      const psbt = await unlockedCall(() => client.callBytes("sign_psbt", { network: JADE_NETWORK[request.network], psbt: request.psbt }));
+      return { psbt };
     },
     close: client.close,
   };
