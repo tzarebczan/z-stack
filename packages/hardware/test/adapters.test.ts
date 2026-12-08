@@ -123,3 +123,42 @@ test("Keystone hands the PSBT to the app's QR flow", async () => {
   await assert.rejects(keystone.xpub("m/86h/1h/0h", "testnet"), /scan the Keystone account/);
   assert.deepEqual(await keystone.signPsbt(request), { psbt: Uint8Array.of(0x70, 0x73, 0x62, 0x74, 0xff, 1) });
 });
+
+test("Ledger and Trezor return the same r || s for a message whatever recovery byte the device prepends", async () => {
+  const rs = Uint8Array.from({ length: 64 }, (_, i) => i);
+  const base64 = (header: number) => btoa(String.fromCharCode(header, ...rs));
+  const seen: unknown[] = [];
+  const ledger = ledgerSigner(
+    {
+      getMasterFingerprint: async () => "73c5da0a",
+      getExtendedPubkey: async () => "xpub",
+      signPsbt: async () => [],
+      signMessage: async (message, path) => {
+        seen.push([new TextDecoder().decode(message), path]);
+        return base64(0x20);
+      },
+    },
+    (template, key) => ({ template, key }),
+  );
+  const trezor = trezorSigner({
+    getPublicKey: async () => ({ success: true, payload: { xpub: "", fingerprint: 0, publicKey: "", depth: 0 } }),
+    signTransaction: async () => ({ success: true, payload: { signatures: [] } }),
+    signMessage: async (params) => {
+      seen.push(params);
+      return { success: true, payload: { address: "tb1q", signature: base64(0x28) } };
+    },
+  });
+  const expected = Array.from(rs, (b) => b.toString(16).padStart(2, "0")).join("");
+  assert.equal(await ledger.signMessage("m/84'/1'/0'/0/0", "hello", "testnet"), expected);
+  assert.equal(await trezor.signMessage("m/84'/1'/0'/0/0", "hello", "testnet"), expected);
+  assert.deepEqual(seen, [
+    ["hello", "m/84'/1'/0'/0/0"],
+    { path: "m/84'/1'/0'/0/0", message: "hello", coin: "test" },
+  ]);
+  const short = trezorSigner({
+    getPublicKey: async () => ({ success: true, payload: { xpub: "", fingerprint: 0, publicKey: "", depth: 0 } }),
+    signTransaction: async () => ({ success: true, payload: { signatures: [] } }),
+    signMessage: async () => ({ success: true, payload: { address: "", signature: btoa("short") } }),
+  });
+  await assert.rejects(short.signMessage("m/0", "hello", "testnet"), HardwareError);
+});

@@ -11,7 +11,7 @@
  * ```
  */
 
-import { HardwareError, toHex, type BitcoinSigner, type InputSignature, type SignPsbtRequest } from "./types";
+import { compactSignature, HardwareError, toHex, type BitcoinSigner, type InputSignature, type SignPsbtRequest } from "./types";
 
 /** The parts of `ledger-bitcoin`'s `AppClient` this adapter calls. */
 export type LedgerBitcoinApp<Policy> = {
@@ -22,6 +22,8 @@ export type LedgerBitcoinApp<Policy> = {
     policy: Policy,
     hmac: Uint8Array | null,
   ): Promise<[number, { pubkey: Uint8Array; signature: Uint8Array; tapleafHash?: Uint8Array }][]>;
+  /** Base64 of the 65-byte recoverable signature. `ledger-bitcoin` takes the message as a `Buffer`. */
+  signMessage(message: Uint8Array, path: string): Promise<string>;
 };
 
 export type LedgerPolicyOptions<Policy> = {
@@ -74,6 +76,8 @@ export function ledgerSigner<Policy>(
     device: "ledger",
     fingerprint: () => app.getMasterFingerprint().catch((e: unknown) => Promise.reject(failure(e))),
     xpub: (path) => app.getExtendedPubkey(path, false).catch((e: unknown) => Promise.reject(failure(e))),
+    signMessage: (path, message) =>
+      app.signMessage(new TextEncoder().encode(message), path).then(compactSignature, (e: unknown) => Promise.reject(failure(e))),
     signPsbt: async (request) => {
       const { policy, hmac } = (options.policy ?? standard)(request);
       try {

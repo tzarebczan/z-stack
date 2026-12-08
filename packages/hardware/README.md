@@ -35,6 +35,8 @@ type BitcoinSigner = {
   fingerprint(): Promise<string>;
   xpub(path: string, network: BitcoinNetwork): Promise<string>;
   signPsbt(request: SignPsbtRequest): Promise<{ psbt: Uint8Array } | { signatures: InputSignature[] }>;
+  // Bitcoin signed message; returns r || s as hex. Not available on Keystone.
+  signMessage(path: string, message: string, network: BitcoinNetwork): Promise<string>;
 };
 ```
 

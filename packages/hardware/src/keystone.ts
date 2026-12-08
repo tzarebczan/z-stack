@@ -23,6 +23,9 @@ export function keystoneSigner(flow: KeystoneFlow): BitcoinSigner {
       }
       return flow.account.xpub;
     },
+    signMessage: async () => {
+      throw new HardwareError("hardware_unsupported", "message signing over QR is not wired up for Keystone");
+    },
     signPsbt: async (request) => ({ psbt: await flow.sign(request.psbt, request) }),
   };
 }

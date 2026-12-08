@@ -35,12 +35,17 @@ function tcpJade(host: string, port: number): Promise<JadeTransport> {
   });
 }
 
-test("Jade emulator: fingerprint, xpub and PSBT signing", { skip: !target }, async () => {
+test("Jade emulator: fingerprint, xpub, message and PSBT signing", { skip: !target }, async () => {
   const [host, port] = target!.split(":");
   const jade = jadeSigner(await tcpJade(host!, Number(port)), { network: "testnet" });
   try {
     assert.match(await jade.fingerprint(), /^[0-9a-f]{8}$/);
     assert.match(await jade.xpub("m/84'/1'/0'", "testnet"), /^tpub/);
+    const path = "m/84'/1'/0'/0/0";
+    const first = await jade.signMessage(path, "one seed, one signature", "testnet");
+    assert.match(first, /^[0-9a-f]{128}$/);
+    assert.equal(await jade.signMessage(path, "one seed, one signature", "testnet"), first);
+    console.log(`MESSAGE_SIGNATURE=${first}`);
     if (process.env.JADE_PSBT) {
       const signed = await jade.signPsbt({ network: "testnet", psbt: fromHex(process.env.JADE_PSBT) });
       assert.ok("psbt" in signed);

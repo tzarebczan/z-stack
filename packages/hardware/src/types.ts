@@ -91,7 +91,25 @@ export type BitcoinSigner = {
   fingerprint(): Promise<string>;
   xpub(path: string, network: BitcoinNetwork): Promise<string>;
   signPsbt(request: SignPsbtRequest): Promise<SignPsbtResult>;
+  /**
+   * Signs `message` (UTF-8) as a Bitcoin signed message with the key at `path` and returns the 64-byte
+   * `r || s` as hex, without the recovery byte. Ledger, Trezor and Jade derive the nonce per RFC 6979, so
+   * one seed gives one signature on all three.
+   */
+  signMessage(path: string, message: string, network: BitcoinNetwork): Promise<string>;
 };
+
+/** `r || s` hex from the base64 recoverable signature the devices return. */
+export function compactSignature(base64: string): string {
+  let bytes: Uint8Array;
+  try {
+    bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  } catch {
+    throw new HardwareError("hardware_transport", "the device returned a malformed signature");
+  }
+  if (bytes.length !== 65) throw new HardwareError("hardware_transport", "the device returned a malformed signature");
+  return toHex(bytes.subarray(1));
+}
 
 export type HardwareErrorCode =
   | "hardware_cancelled"

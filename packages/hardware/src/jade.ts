@@ -12,6 +12,7 @@
 
 import { decodeCborPrefix, encodeCbor, type CborValue } from "./cbor";
 import {
+  compactSignature,
   HardwareError,
   parsePath,
   type BitcoinNetwork,
@@ -236,6 +237,12 @@ export function jadeSigner(transport: JadeTransport, options: JadeOptions): Bitc
     // Jade has no fingerprint call: a child xpub carries its parent's fingerprint.
     fingerprint: async () => {
       return toHex((await decodeXpub(await xpub("m/0'", options.network))).parentFingerprint);
+    },
+    // No anti-exfil commitment is sent, so the Jade signs with the RFC 6979 nonce.
+    signMessage: async (path, message) => {
+      const result = await unlockedCall(() => client.call("sign_message", { path: parsePath(path), message }));
+      if (typeof result !== "string") throw new HardwareError("hardware_transport", "the Jade did not return a signature");
+      return compactSignature(result);
     },
     signPsbt: async (request: SignPsbtRequest): Promise<SignPsbtResult> => {
       const psbt = await unlockedCall(() => client.callBytes("sign_psbt", { network: JADE_NETWORK[request.network], psbt: request.psbt }));

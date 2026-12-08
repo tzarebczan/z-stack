@@ -11,6 +11,7 @@
  */
 
 import {
+  compactSignature,
   HardwareError,
   parsePath,
   type BitcoinNetwork,
@@ -26,6 +27,7 @@ export type TrezorConnectLike = {
   getPublicKey(params: { path: string; coin?: string; showOnTrezor?: boolean }): Promise<
     Response<{ xpub: string; fingerprint: number; publicKey: string; depth: number }>
   >;
+  signMessage(params: { path: string; message: string; coin: string }): Promise<Response<{ address: string; signature: string }>>;
   signTransaction(params: {
     coin: string;
     inputs: unknown[];
@@ -62,6 +64,8 @@ export function trezorSigner(connect: TrezorConnectLike): BitcoinSigner {
       return (child.fingerprint >>> 0).toString(16).padStart(8, "0");
     },
     xpub: async (path, network) => unwrap(await connect.getPublicKey({ path, coin: COIN[network] })).xpub,
+    signMessage: async (path, message, network) =>
+      compactSignature(unwrap(await connect.signMessage({ path, message, coin: COIN[network] })).signature),
     signPsbt: async (request: SignPsbtRequest) => {
       const tx = request.tx;
       if (!tx) throw new HardwareError("hardware_unsupported", "a Trezor needs the decoded transaction");
