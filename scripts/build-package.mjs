@@ -2,7 +2,7 @@
 // Build a package's dist/: JS + .d.ts from src/ with tsc. For the SDK, also
 // copy the WASM artifacts and point worker URLs at the emitted .js files.
 //
-//   node scripts/build-package.mjs <core|passkey|sdk|base|gift-cards|solana|swaps>
+//   node scripts/build-package.mjs <core|passkey|hardware|sdk|base|gift-cards|solana|swaps>
 import { basePackageInputs } from "./base-package-inputs.mjs";
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -12,8 +12,8 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const name = process.argv[2];
-if (!["core", "passkey", "sdk", "base", "gift-cards", "solana", "swaps"].includes(name ?? "")) {
-  console.error("usage: node scripts/build-package.mjs <core|passkey|sdk|base|gift-cards|solana|swaps>");
+if (!["core", "passkey", "hardware", "sdk", "base", "gift-cards", "solana", "swaps"].includes(name ?? "")) {
+  console.error("usage: node scripts/build-package.mjs <core|passkey|hardware|sdk|base|gift-cards|solana|swaps>");
   process.exit(2);
 }
 const pkg = join(root, "packages", name);

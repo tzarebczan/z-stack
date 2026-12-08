@@ -1,0 +1,51 @@
+{
+  "name": "@z-stack/hardware",
+  "version": "0.1.0-alpha.14",
+  "private": true,
+  "description": "One signer interface for Bitcoin-family PSBTs on Ledger, Trezor, Jade and Keystone. Moves bytes only; no dependencies.",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "@z-stack/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "src",
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/build-package.mjs hardware",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --import tsx --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tzarebczan/z-stack.git",
+    "directory": "packages/hardware"
+  },
+  "homepage": "https://github.com/tzarebczan/z-stack/tree/main/packages/hardware",
+  "bugs": {
+    "url": "https://github.com/tzarebczan/z-stack/issues"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      }
+    }
+  }
+}
