@@ -140,6 +140,7 @@ localhost. A Vite development build alone does not configure production headers.
 | [`@z-stack/passkey`](packages/passkey/README.md) | WebAuthn PRF vaults; no runtime dependencies |
 | [`@z-stack/gift-cards`](packages/gift-cards/README.md) | Optional bearer gifts, encrypted recovery and isolated browser wallets |
 | [`@z-stack/solana`](packages/solana/README.md) | Optional same-phrase SOL/USDC/CYPH wallet and reviewed Jupiter transaction validation |
+| [`@z-stack/hardware`](packages/hardware/README.md) | One signer interface for Bitcoin-family PSBTs on Ledger, Trezor, Jade and Keystone; no runtime dependencies |
 | [`@z-stack/swaps`](packages/swaps/README.md) | Durable, resumable NEAR-to-Solana-to-CYPH trade coordination |
 | `z-engine` | Zakura-backed wallet engine; native SQLite and browser snapshot stores |
 | `z-wasm` | WASM bindings; single-thread and threaded builds |
