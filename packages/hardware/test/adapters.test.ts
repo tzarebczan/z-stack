@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { HardwareError, keystoneSigner, ledgerSigner, parsePath, trezorSigner, type SignPsbtRequest } from "../src/index";
+import { HardwareError, keystoneSigner, ledgerSigner, parsePath, trezorSigner, type SignPsbtRequest, type TrezorConnectLike } from "../src/index";
 
 const request: SignPsbtRequest = {
   network: "testnet",
@@ -17,6 +17,14 @@ const request: SignPsbtRequest = {
     ],
   },
 };
+
+type TrezorKey = { xpub: string; fingerprint: number; publicKey: string; depth: number };
+/** A fake `getPublicKey` answering both the single and the bundled form. */
+const trezorKeys = (one: (params: { path: number[] }) => TrezorKey, seen?: unknown[]) =>
+  (async (params: { path: number[] } | { bundle: { path: number[] }[] }) => {
+    seen?.push(params);
+    return { success: true, payload: "bundle" in params ? params.bundle.map(one) : one(params) };
+  }) as TrezorConnectLike["getPublicKey"];
 
 test("parses BIP32 paths", () => {
   assert.deepEqual(parsePath("m/84'/1h/0H/0/3"), [0x8000_0054, 0x8000_0001, 0x8000_0000, 0, 3]);
@@ -56,7 +64,7 @@ test("Ledger maps a rejection on the device", async () => {
 test("Trezor is fed the decoded transaction and its signatures gain the sighash byte", async () => {
   const sent: unknown[] = [];
   const trezor = trezorSigner({
-    getPublicKey: async ({ path }) => ({ success: true, payload: { xpub: `xpub:${path}`, fingerprint: 0x73c5da0a, publicKey: "02cd", depth: 5 } }),
+    getPublicKey: trezorKeys(({ path }) => ({ xpub: `xpub:${path}`, fingerprint: 0x73c5da0a, publicKey: "02cd", depth: 5 })),
     signTransaction: async (params) => {
       sent.push(params);
       return { success: true, payload: { signatures: ["3044"], serializedTx: "00" } };
@@ -85,7 +93,7 @@ test("Trezor is fed the decoded transaction and its signatures gain the sighash 
 test("Trezor is handed the previous transactions, so its host needs no backend for the network", async () => {
   const sent: { refTxs?: unknown }[] = [];
   const trezor = trezorSigner({
-    getPublicKey: async () => ({ success: true, payload: { xpub: "", fingerprint: 0, publicKey: "02cd", depth: 5 } }),
+    getPublicKey: trezorKeys(() => ({ xpub: "", fingerprint: 0, publicKey: "02cd", depth: 5 })),
     signTransaction: async (params) => {
       sent.push(params);
       return { success: true, payload: { signatures: ["3044"] } };
@@ -110,9 +118,34 @@ test("Trezor is handed the previous transactions, so its host needs no backend f
   ]);
 });
 
+test("Trezor makes one request to read an account and one to sign from it", async () => {
+  const asked: unknown[] = [];
+  const publicKey = `02${"cd".repeat(32)}`;
+  const serializedTx = [
+    "02000000",
+    "0001",
+    `01${"00".repeat(32)}00000000` + "00" + "ffffffff",
+    "01" + "0100000000000000" + "016a",
+    "02" + "023044" + `21${publicKey}`,
+    "00000000",
+  ].join("");
+  const trezor = trezorSigner({
+    getPublicKey: trezorKeys(({ path }) => ({ xpub: `xpub:${path}`, fingerprint: 0x73c5da0a, publicKey: "", depth: path.length }), asked),
+    signTransaction: async () => ({ success: true, payload: { signatures: ["3044"], serializedTx } }),
+  });
+  assert.deepEqual(await trezor.account?.("m/84'/1'/0'", "testnet"), {
+    fingerprint: "73c5da0a",
+    xpub: `xpub:${parsePath("m/84'/1'/0'")}`,
+  });
+  assert.deepEqual(asked, [{ bundle: [{ path: parsePath("m/0'") }, { path: parsePath("m/84'/1'/0'"), coin: "test" }] }]);
+  // The key comes out of the signed transaction, so signing asks the device for nothing else.
+  assert.deepEqual(await trezor.signPsbt(request), { signatures: [{ inputIndex: 0, publicKey, signature: "304401" }] });
+  assert.equal(asked.length, 1);
+});
+
 test("Trezor reports a cancelled review", async () => {
   const trezor = trezorSigner({
-    getPublicKey: async () => ({ success: false, payload: { error: "no" } }),
+    getPublicKey: (async () => ({ success: false, payload: { error: "no" } })) as TrezorConnectLike["getPublicKey"],
     signTransaction: async () => ({ success: false, payload: { error: "Cancelled", code: "Failure_ActionCancelled" } }),
   });
   await assert.rejects(trezor.signPsbt(request), (e: unknown) => e instanceof HardwareError && e.code === "hardware_cancelled");
@@ -142,7 +175,7 @@ test("Ledger and Trezor return the same r || s for a message whatever recovery b
     (template, key) => ({ template, key }),
   );
   const trezor = trezorSigner({
-    getPublicKey: async () => ({ success: true, payload: { xpub: "", fingerprint: 0, publicKey: "", depth: 0 } }),
+    getPublicKey: trezorKeys(() => ({ xpub: "", fingerprint: 0, publicKey: "", depth: 0 })),
     signTransaction: async () => ({ success: true, payload: { signatures: [] } }),
     signMessage: async (params) => {
       seen.push(params);
@@ -157,7 +190,7 @@ test("Ledger and Trezor return the same r || s for a message whatever recovery b
     { path: [0x8000_0054, 0x8000_0001, 0x8000_0000, 0, 0], message: "hello", coin: "test" },
   ]);
   const short = trezorSigner({
-    getPublicKey: async () => ({ success: true, payload: { xpub: "", fingerprint: 0, publicKey: "", depth: 0 } }),
+    getPublicKey: trezorKeys(() => ({ xpub: "", fingerprint: 0, publicKey: "", depth: 0 })),
     signTransaction: async () => ({ success: true, payload: { signatures: [] } }),
     signMessage: async () => ({ success: true, payload: { address: "", signature: btoa("short") } }),
   });

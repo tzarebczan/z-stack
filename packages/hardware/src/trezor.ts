@@ -12,8 +12,10 @@
 
 import {
   compactSignature,
+  fromHex,
   HardwareError,
   parsePath,
+  toHex,
   type BitcoinNetwork,
   type BitcoinSigner,
   type InputSignature,
@@ -22,11 +24,14 @@ import {
 
 type Response<T> = { success: true; payload: T } | { success: false; payload: { error: string; code?: string } };
 
+type PublicKey = { xpub: string; fingerprint: number; publicKey: string; depth: number };
+type PublicKeyParams = { path: number[]; coin?: string; showOnTrezor?: boolean };
+
 /** The parts of `@trezor/connect` this adapter calls. */
 export type TrezorConnectLike = {
-  getPublicKey(params: { path: number[]; coin?: string; showOnTrezor?: boolean }): Promise<
-    Response<{ xpub: string; fingerprint: number; publicKey: string; depth: number }>
-  >;
+  getPublicKey(params: PublicKeyParams): Promise<Response<PublicKey>>;
+  /** Several keys in one request, so Connect opens one window for all of them. */
+  getPublicKey(params: { bundle: PublicKeyParams[] }): Promise<Response<PublicKey[]>>;
   signMessage(params: { path: number[]; message: string; coin: string }): Promise<Response<{ address: string; signature: string }>>;
   signTransaction(params: {
     coin: string;
@@ -54,6 +59,55 @@ function unwrap<T>(response: Response<T>): T {
   throw new HardwareError("hardware_rejected", error);
 }
 
+/**
+ * The public key in each input's witness of a serialized segwit transaction, or `null` if it is not
+ * one whose inputs are all `<signature> <public key>`.
+ */
+function witnessPublicKeys(hex: string, inputs: number): string[] | null {
+  let bytes: Uint8Array;
+  try {
+    bytes = fromHex(hex);
+  } catch {
+    return null;
+  }
+  let at = 4;
+  const varint = (): number => {
+    const first = bytes[at++];
+    if (first === undefined) return NaN;
+    if (first < 0xfd) return first;
+    const width = first === 0xfd ? 2 : first === 0xfe ? 4 : 8;
+    let value = 0;
+    for (let i = 0; i < width; i++) value += (bytes[at + i] ?? NaN) * 2 ** (8 * i);
+    at += width;
+    return value;
+  };
+  if (bytes[at] !== 0 || bytes[at + 1] !== 1) return null;
+  at += 2;
+  if (varint() !== inputs) return null;
+  for (let i = 0; i < inputs; i++) {
+    at += 36;
+    const script = varint();
+    at += script + 4;
+  }
+  const outputs = varint();
+  for (let i = 0; i < outputs; i++) {
+    at += 8;
+    const script = varint();
+    at += script;
+  }
+  const keys: string[] = [];
+  for (let i = 0; i < inputs; i++) {
+    if (varint() !== 2) return null;
+    const signature = varint();
+    at += signature;
+    const length = varint();
+    if (length !== 33 || !(at + length <= bytes.length)) return null;
+    keys.push(toHex(bytes.subarray(at, at + length)));
+    at += length;
+  }
+  return keys;
+}
+
 export function trezorSigner(connect: TrezorConnectLike): BitcoinSigner {
   return {
     device: "trezor",
@@ -64,6 +118,14 @@ export function trezorSigner(connect: TrezorConnectLike): BitcoinSigner {
       return (child.fingerprint >>> 0).toString(16).padStart(8, "0");
     },
     xpub: async (path, network) => unwrap(await connect.getPublicKey({ path: parsePath(path), coin: COIN[network] })).xpub,
+    account: async (path, network) => {
+      const keys = unwrap(await connect.getPublicKey({ bundle: [{ path: parsePath("m/0'") }, { path: parsePath(path), coin: COIN[network] }] }));
+      const [child, account] = keys;
+      if (keys.length !== 2 || child === undefined || account === undefined) {
+        throw new HardwareError("hardware_transport", "the Trezor did not return the account's keys");
+      }
+      return { fingerprint: (child.fingerprint >>> 0).toString(16).padStart(8, "0"), xpub: account.xpub };
+    },
     signMessage: async (path, message, network) =>
       compactSignature(unwrap(await connect.signMessage({ path: parsePath(path), message, coin: COIN[network] })).signature),
     signPsbt: async (request: SignPsbtRequest) => {
@@ -119,12 +181,21 @@ export function trezorSigner(connect: TrezorConnectLike): BitcoinSigner {
       if (signed.signatures.length !== tx.inputs.length) {
         throw new HardwareError("hardware_rejected", "the Trezor signed a different number of inputs");
       }
-      const signatures: InputSignature[] = [];
-      for (const [inputIndex, input] of tx.inputs.entries()) {
-        const key = unwrap(await connect.getPublicKey({ path: parsePath(input.path), coin: request.coin ?? COIN[request.network] }));
-        // Trezor returns bare DER; every input here signs SIGHASH_ALL.
-        signatures.push({ inputIndex, publicKey: key.publicKey, signature: `${signed.signatures[inputIndex]!}01` });
+      // The signed transaction already names each input's key. Asking the device would be a second
+      // request, and Connect in a browser opens a window per request, which a popup blocker stops.
+      let publicKeys = signed.serializedTx === undefined ? null : witnessPublicKeys(signed.serializedTx, tx.inputs.length);
+      if (publicKeys === null) {
+        const coin = request.coin ?? COIN[request.network];
+        const keys = unwrap(await connect.getPublicKey({ bundle: tx.inputs.map((input) => ({ path: parsePath(input.path), coin })) }));
+        if (keys.length !== tx.inputs.length) throw new HardwareError("hardware_transport", "the Trezor did not return every input's key");
+        publicKeys = keys.map((key) => key.publicKey);
       }
+      // Trezor returns bare DER; every input here signs SIGHASH_ALL.
+      const signatures: InputSignature[] = tx.inputs.map((_, inputIndex) => ({
+        inputIndex,
+        publicKey: publicKeys[inputIndex]!,
+        signature: `${signed.signatures[inputIndex]!}01`,
+      }));
       return { signatures };
     },
   };

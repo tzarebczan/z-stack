@@ -34,6 +34,8 @@ type BitcoinSigner = {
   device: "ledger" | "trezor" | "jade" | "keystone";
   fingerprint(): Promise<string>;
   xpub(path: string, network: BitcoinNetwork): Promise<string>;
+  // Trezor only: fingerprint and account xpub in one request, so Connect opens one window.
+  account?(path: string, network: BitcoinNetwork): Promise<{ fingerprint: string; xpub: string }>;
   signPsbt(request: SignPsbtRequest): Promise<{ psbt: Uint8Array } | { signatures: InputSignature[] }>;
   // Bitcoin signed message; returns r || s as hex. Not available on Keystone.
   signMessage(path: string, message: string, network: BitcoinNetwork): Promise<string>;

@@ -90,6 +90,11 @@ export type BitcoinSigner = {
   /** Master key fingerprint, 8 hex. */
   fingerprint(): Promise<string>;
   xpub(path: string, network: BitcoinNetwork): Promise<string>;
+  /**
+   * The fingerprint and an account xpub in one device request. Set where two requests cost the user
+   * something: Trezor Connect in a browser opens a window for each.
+   */
+  account?(path: string, network: BitcoinNetwork): Promise<{ fingerprint: string; xpub: string }>;
   signPsbt(request: SignPsbtRequest): Promise<SignPsbtResult>;
   /**
    * Signs `message` (UTF-8) as a Bitcoin signed message with the key at `path` and returns the 64-byte
