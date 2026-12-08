@@ -28,11 +28,25 @@ export type TxOutputView = {
   opReturn?: string;
 };
 
+/** A transaction an input spends from, for a device that checks input amounts against it. */
+export type PrevTxView = {
+  txid: string;
+  version: number;
+  locktime: number;
+  inputs: { txid: string; vout: number; scriptSig: string; sequence: number }[];
+  outputs: { amount: string; scriptPubkey: string }[];
+};
+
 export type TxView = {
   version: number;
   locktime: number;
   inputs: TxInputView[];
   outputs: TxOutputView[];
+  /**
+   * The transactions the inputs spend. A Trezor asks for them; without them its host looks
+   * them up on its own backend, which exists only for mainnet and testnet3.
+   */
+  prevTxs?: PrevTxView[];
 };
 
 /** The account a PSBT spends from. Ledger needs it to name its wallet policy. */

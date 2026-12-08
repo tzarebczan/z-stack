@@ -81,6 +81,34 @@ test("Trezor is fed the decoded transaction and its signatures gain the sighash 
   ]);
 });
 
+test("Trezor is handed the previous transactions, so its host needs no backend for the network", async () => {
+  const sent: { refTxs?: unknown }[] = [];
+  const trezor = trezorSigner({
+    getPublicKey: async () => ({ success: true, payload: { xpub: "", fingerprint: 0, publicKey: "02cd", depth: 5 } }),
+    signTransaction: async (params) => {
+      sent.push(params);
+      return { success: true, payload: { signatures: ["3044"] } };
+    },
+  });
+  const prev = {
+    txid: "11".repeat(32),
+    version: 2,
+    locktime: 0,
+    inputs: [{ txid: "22".repeat(32), vout: 3, scriptSig: "", sequence: 0xffff_fffe }],
+    outputs: [{ amount: "5", scriptPubkey: "6a" }, { amount: "100000", scriptPubkey: "0014ab" }],
+  };
+  await trezor.signPsbt({ ...request, tx: { ...request.tx!, prevTxs: [prev] } });
+  assert.deepEqual(sent[0]!.refTxs, [
+    {
+      hash: "11".repeat(32),
+      version: 2,
+      lock_time: 0,
+      inputs: [{ prev_hash: "22".repeat(32), prev_index: 3, script_sig: "", sequence: 0xffff_fffe }],
+      bin_outputs: [{ amount: "5", script_pubkey: "6a" }, { amount: "100000", script_pubkey: "0014ab" }],
+    },
+  ]);
+});
+
 test("Trezor reports a cancelled review", async () => {
   const trezor = trezorSigner({
     getPublicKey: async () => ({ success: false, payload: { error: "no" } }),

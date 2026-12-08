@@ -30,6 +30,7 @@ export type TrezorConnectLike = {
     coin: string;
     inputs: unknown[];
     outputs: unknown[];
+    refTxs?: unknown[];
     locktime: number;
     version: number;
     push: false;
@@ -88,6 +89,22 @@ export function trezorSigner(connect: TrezorConnectLike): BitcoinSigner {
           coin: request.coin ?? COIN[request.network],
           inputs,
           outputs,
+          ...(tx.prevTxs && tx.prevTxs.length > 0
+            ? {
+                refTxs: tx.prevTxs.map((prev) => ({
+                  hash: prev.txid,
+                  version: prev.version,
+                  lock_time: prev.locktime,
+                  inputs: prev.inputs.map((input) => ({
+                    prev_hash: input.txid,
+                    prev_index: input.vout,
+                    script_sig: input.scriptSig,
+                    sequence: input.sequence,
+                  })),
+                  bin_outputs: prev.outputs.map((output) => ({ amount: output.amount, script_pubkey: output.scriptPubkey })),
+                })),
+              }
+            : {}),
           locktime: tx.locktime,
           version: tx.version,
           push: false,
