@@ -358,8 +358,14 @@ test("scan worker falls back to verified ST when the MT artifact lacks its threa
   const hardwareOps = moduleUrl(ts.transpileModule(readFileSync(new URL("../src/hardware-ops.ts", import.meta.url), "utf8"), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
   }).outputText);
+  const confirmationPolicy = `from ${JSON.stringify(new URL("../src/confirmation-policy.ts", import.meta.url).href)}`;
+  const workerSeed = moduleUrl(ts.transpileModule(readFileSync(new URL("../src/worker-seed.ts", import.meta.url), "utf8")
+    .replace('from "./confirmation-policy"', confirmationPolicy), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+  }).outputText);
   const source = readFileSync(url, "utf8")
-    .replace('from "./confirmation-policy"', `from ${JSON.stringify(new URL("../src/confirmation-policy.ts", import.meta.url).href)}`)
+    .replace('from "./confirmation-policy"', confirmationPolicy)
+    .replace('from "./worker-seed"', `from ${JSON.stringify(workerSeed)}`)
     .replace('from "./integrity"', `from ${JSON.stringify(integrity)}`)
     .replace('from "./hardware-ops"', `from ${JSON.stringify(hardwareOps)}`)
     .replace('import("./generated-mt/z_wasm.js")', `import(${JSON.stringify(mt)})`)

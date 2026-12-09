@@ -151,6 +151,8 @@ test("a saved root prefix stays in backoff across syncs", async () => {
     transparentScan: "off",
     submissionPolicy: "explicit",
     prewarmProvingKey: false,
+    seedHome: "caller",
+    hasSeed: () => false,
     rescanning: false,
     syncLock: null,
     onProgress: () => {},

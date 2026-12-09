@@ -13,6 +13,7 @@ import {
 import { type WalletOperation } from "./wallet-lifecycle";
 import { type WalletGeneration } from "./wallet-storage";
 import type * as runtime from './wasm-client-runtime';
+import type { SeedHome } from "./worker-seed";
 
 /** Internal capabilities; each controller receives only its declared subset. */
 export interface WasmClientContext {
@@ -29,6 +30,12 @@ export interface WasmClientContext {
   assertSource: (operation: WalletOperation, source: ScanSession) => void;
   unlockPolicy: UnlockPolicy;
   spendingSeed: string | null;
+  /** Where the recovery phrase lives between unlock and spend. */
+  readonly seedHome: SeedHome;
+  /** A spend can start: caller-held phrase, or (session home) the live scan worker holds one. */
+  hasSeed: () => boolean;
+  /** Session home: ask a scan worker to clear its phrase. No-op otherwise. */
+  dropWorkerSeed: (source?: ScanSession | null) => void;
   network: runtime.Network;
   currentSession: () => ScanSession | null;
   loadLock: Promise<boolean> | null;

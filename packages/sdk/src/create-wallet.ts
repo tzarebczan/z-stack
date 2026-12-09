@@ -13,11 +13,13 @@ import type { CreationPreparation, EngineClient } from "./engine";
 import { compactBlockRequestLimit, sharedMemoBlockRequestLimit, resolveSubmissionPolicy, type SubmissionPolicy, grpcWebTransport, httpLwdTransport, isLoopbackUrl, looksLikeLwdPipe, type BlockTransport } from "./lwd";
 import { initialize, wasmRuntime, type Network, type SdkInitOptions, type WasmRuntime } from "./runtime";
 import { observeEngineProgress, type EngineLoadProgress } from "./engine-progress";
-import { cancelWasmSync, createWasmClient, forgetWasmWallet, peekWasmWallet, type WasmClient, type WasmProgress } from "./wasm-client";
+import { callerSeedProbe, cancelWasmSync, createWasmClient, forgetWasmWallet, peekWasmWallet, type WasmClient, type WasmProgress } from "./wasm-client";
 import { useWalletStorage, abortable, walletStorageAvailable } from "./wallet-storage";
 import { indexedDbWalletStorage, type WalletStorage } from "./storage";
 import { encryptedWalletStorage, type WalletStoreKey } from "./store-encryption";
 import { claimWalletOwner, releaseWalletOwner } from "./wallet-owner";
+import { canUseScanWorker, scanWorkerPresent } from "./scan-host";
+import { isSeedHome, type SeedHome } from "./worker-seed";
 
 export interface WalletUnlockRequest {
   network: Network;
@@ -123,6 +125,21 @@ export type WalletOptions = {
    * plaintext keys to browser storage.
    */
   unlockPolicy?: Exclude<UnlockPolicy, "always">;
+  /**
+   * Where the recovery phrase lives between unlock and spend.
+   *
+   * - `"caller"` (default): this thread keeps it in memory and passes it to
+   *   the proving worker on each spend.
+   * - `"session"`: the background scan worker verifies it against the
+   *   wallet's viewing key and keeps it; this thread keeps no copy and spends
+   *   send no phrase. `create` still returns the new phrase once. Locking,
+   *   closing, a scan-worker restart, loading another tab's save, rescan and
+   *   reset scan all leave the wallet locked; unlock again to spend. Requires
+   *   Web Workers: `createWallet` rejects where the scan worker cannot run.
+   *
+   * Either way `unlockPolicy` still decides how long an unlock lasts.
+   */
+  seedHome?: SeedHome;
   /** Detailed scan progress (percent, ETA, stage), in addition to `wallet.on("sync")`. */
   onProgress?: (progress: WasmProgress) => void;
   /** Local WASM download/verification/startup, including the background scanner. Released on close or failed creation. */
@@ -233,6 +250,10 @@ export function lightServer(
 export async function createWallet(opts: WalletOptions): Promise<Wallet> {
   if (!["mainnet", "testnet", "regtest"].includes(opts.network)) throw new WalletError("invalid_network", "Choose mainnet, testnet or regtest.");
   if (opts.unlockPolicy !== undefined && !["session", "each-spend"].includes(opts.unlockPolicy)) throw new WalletError("unknown", "Invalid browser unlock policy.");
+  if (opts.seedHome !== undefined && !isSeedHome(opts.seedHome)) throw new WalletError("unknown", "seedHome must be \"caller\" or \"session\".");
+  if (opts.seedHome === "session" && !canUseScanWorker() && !scanWorkerPresent()) {
+    throw new WalletError("unknown", "seedHome \"session\" keeps the recovery phrase in the background scan worker, which this environment cannot run. Use a browser with Web Workers, or seedHome \"caller\".");
+  }
   const submissionPolicy = resolveSubmissionPolicy(opts.submissionPolicy);
   const transparentScan = transparentScanMode(opts.transparentScan);
   if (transparentScan === "pir" && opts.autoShield) {
@@ -320,6 +341,7 @@ export async function createWallet(opts: WalletOptions): Promise<Wallet> {
         ...(opts.memoFetch !== undefined ? { memoFetch: opts.memoFetch } : {}),
         transparentScan,
         ...(opts.unlockPolicy ? { unlockPolicy: opts.unlockPolicy } : {}),
+        ...(opts.seedHome ? { seedHome: opts.seedHome } : {}),
       },
       (progress) => reportProgress?.(progress),
       transportLimits,
@@ -537,6 +559,8 @@ export async function createWallet(opts: WalletOptions): Promise<Wallet> {
         };
       },
     }) as unknown as Wallet;
+    const probe = callerSeedProbe.get(client);
+    if (probe) callerSeedProbe.set(wallet, probe);
     return wallet;
   } catch (error) {
     offLoadProgress();

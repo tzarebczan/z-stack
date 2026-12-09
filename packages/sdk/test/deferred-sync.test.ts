@@ -231,6 +231,8 @@ function harness(opts: {
   const ctx = {
     session,
     currentSession: () => session,
+    seedHome: "caller" as const,
+    hasSeed(this: { spendingSeed?: string }) { return !!this.spendingSeed; },
     rootsChecked: { source: session, at: Date.now() },
     network: opts.network ?? "regtest" as const,
     opts: { requireBirthdayTreeState: false, verifyChainTip: opts.verifyChainTip === true, autoShield: opts.autoShield === true },
