@@ -47,7 +47,11 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
   create: (network: string, mnemonic: string, birthday: number, accountIndex: number) => Promise<void>;
   fromUfvk: (network: string, ufvk: string, birthday: number, accountIndex: number) => Promise<void>;
   fromHardware: (network: string, account: HardwareAccountInput, birthday: number) => Promise<void>;
-  fromSnapshot: (bytes: Uint8Array) => Promise<void>;
+  /**
+   * Replace the wallet with saved bytes. A worker drops a held phrase unless
+   * `keepSeed` is set and the phrase verifies against the restored wallet.
+   */
+  fromSnapshot: (bytes: Uint8Array, options?: { keepSeed?: boolean }) => Promise<void>;
   /** Hardware-wallet engine calls (see `hardware-ops`). */
   hardware: (action: HardwareAction, args?: HardwareArgs) => Promise<HardwareResult>;
   /**
@@ -129,6 +133,38 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
   ) => Promise<{ hex: string; txid?: string; steps?: Array<{ txid: string; hex: string }> }>;
   /** Build the Orchard proving key in the instance that proves (see `prove`). */
   warmProvingKey?: () => Promise<{ ready: boolean; ms: number }>;
+  /**
+   * Worker only (`seedHome: "session"`): verify the phrase against the loaded
+   * wallet's viewing key and keep it in the worker. The host keeps no copy.
+   */
+  holdSeed?: (mnemonic: string, options?: { lockEpoch?: number }) => Promise<number | null>;
+  /**
+   * Worker only: clear the held phrase. Ordered after earlier requests. A plain
+   * drop is a lock: it also refuses every hold whose `lockEpoch` predates it,
+   * including one still queued behind a checkpoint. `onlyHold` clears only if
+   * no hold reached the worker after that one, and refuses nothing.
+   */
+  dropSeed?: (options?: { onlyHold?: number }) => Promise<void>;
+  /**
+   * Worker only, synchronous. `lockEpoch`: pass to `holdSeed`, captured before
+   * any wait, so a lock that lands first refuses the hold. `hold`: the id of
+   * the latest hold sent to the worker, for `dropSeed({ onlyHold })`.
+   */
+  seedEpoch?: () => { lockEpoch: number; hold: number };
+  /**
+   * Worker only: whether this worker generation holds a verified phrase for
+   * its current wallet, as of its latest reply. A restarted worker is a new
+   * session and reports false.
+   */
+  seedHeld?: () => boolean;
+  /** Worker only: prove on the worker's wallet with its held phrase. Sends no phrase. */
+  proveWithHeldSeed?: (
+    kind: "send" | "sendTransparent" | "sendTex" | "shield",
+    args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; thresholdZat?: number },
+    options?: { dropAfter?: boolean },
+  ) => Promise<{ hex: string; txid?: string; steps?: Array<{ txid: string; hex: string }> }>;
+  /** Worker only: build the proving key in the scan worker, whatever its thread mode. */
+  warmHeldSeedProvingKey?: () => Promise<{ ready: boolean; ms: number }>;
 };
 
 type WalletHandle = HardwareWalletHandle & {
@@ -862,15 +898,37 @@ export function workerScanSession(): ScanSession | null {
   const sessionRpc = (...args: Parameters<typeof rpc>) => current()
     ? rpc(...args) : Promise.reject(new Error("scan worker restarted"));
   const multicore = workerRuntime.mode === "multi-thread";
+  // Mirror of the worker's held phrase. Every request that can change it
+  // clears this first; only a reply can set it, and only when no drop or
+  // wallet replacement was requested after the call that produced it.
+  let seedHeld = false;
+  let seedChanges = 0;
+  const clearSeed = () => { seedChanges++; seedHeld = false; return seedChanges; };
+  const settleSeed = (change: number, held: unknown) => {
+    if (change === seedChanges) seedHeld = held === true;
+  };
+  // Locks and holds, counted when they reach this host (past any revision
+  // gate). A hold checks the lock count it captured before it waited, then
+  // posts in the same tick: a lock after that point queues its drop behind it.
+  let lockEpoch = 0;
+  let holds = 0;
+  const parseProof = (data: Record<string, unknown>) => ({
+    hex: String(data.hex ?? ""),
+    ...(typeof data.txid === "string" ? { txid: data.txid } : {}),
+    ...(Array.isArray(data.steps) ? { steps: data.steps as Array<{ txid: string; hex: string }> } : {}),
+  });
   return cachedWorkerSession = trackScanRevision({
     kind: "worker",
     create: async (network, mnemonic, birthday, accountIndex) => {
+      clearSeed();
       await sessionRpc("create", { network, mnemonic, birthday, accountIndex }, undefined, 90_000);
     },
     fromUfvk: async (network, ufvk, birthday, accountIndex) => {
+      clearSeed();
       await sessionRpc("fromUfvk", { network, ufvk, birthday, accountIndex }, undefined, 90_000);
     },
     fromHardware: async (network, account, birthday) => {
+      clearSeed();
       await sessionRpc("fromHardware", { network, birthday, ...account }, undefined, 90_000);
     },
     hardware: async (action, args = {}) => {
@@ -896,14 +954,17 @@ export function workerScanSession(): ScanSession | null {
         ...(typeof data.n === "number" ? { n: data.n } : {}),
       };
     },
-    fromSnapshot: async (bytes) => {
+    fromSnapshot: async (bytes, options) => {
       const copy =
         bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
           ? bytes
           : bytes.slice();
+      const change = clearSeed();
       // Transfer the IDB buffer — do not clone 60MB again. A timeout retires
       // this worker; only a later explicit wallet load may restore saved bytes.
-      await sessionRpc("fromSnapshot", { snapshot: copy.buffer }, [copy.buffer], 180_000);
+      const data = await sessionRpc("fromSnapshot", { snapshot: copy.buffer, ...(options?.keepSeed ? { keepSeed: true } : {}) },
+        [copy.buffer], 180_000);
+      settleSeed(change, data.seedHeld);
     },
     applyBlob: async (blob, transparent = false, scanContinues = false) => {
       const buf =
@@ -1134,7 +1195,37 @@ export function workerScanSession(): ScanSession | null {
       return data.transparentScope;
     },
     forget: async () => {
+      lockEpoch++;
+      clearSeed();
       await sessionRpc("forget");
+    },
+    holdSeed: async (mnemonic, options) => {
+      if (options?.lockEpoch !== undefined && options.lockEpoch !== lockEpoch) return null;
+      const hold = ++holds;
+      const change = clearSeed();
+      const data = await sessionRpc("holdSeed", { mnemonic });
+      settleSeed(change, data.seedHeld);
+      return hold;
+    },
+    dropSeed: async (options) => {
+      if (options?.onlyHold !== undefined) {
+        if (options.onlyHold !== holds) return;
+      } else lockEpoch++;
+      clearSeed();
+      await sessionRpc("dropSeed", {}, undefined, 0);
+    },
+    seedEpoch: () => ({ lockEpoch, hold: holds }),
+    seedHeld: () => seedHeld && current(),
+    proveWithHeldSeed: async (kind, args, options) => {
+      // Each-spend: the worker drops its phrase as this proof finishes.
+      const dropAfter = options?.dropAfter === true;
+      if (dropAfter) clearSeed();
+      const data = await sessionRpc("prove", { ...args, kind, heldSeed: true, ...(dropAfter ? { dropSeed: true } : {}) }, undefined, 600_000);
+      return parseProof(data);
+    },
+    warmHeldSeedProvingKey: async () => {
+      const data = await sessionRpc("warmProvingKey", {}, undefined, 600_000);
+      return { ready: !!data.ready, ms: Number(data.ms) || 0 };
     },
     ...(multicore
       ? {
@@ -1145,11 +1236,7 @@ export function workerScanSession(): ScanSession | null {
           ) => {
             // Same limit as the prove worker; a first send may also build the key.
             const data = await sessionRpc("prove", { kind, mnemonic, ...args }, undefined, 600_000);
-            return {
-              hex: String(data.hex ?? ""),
-              ...(typeof data.txid === "string" ? { txid: data.txid } : {}),
-              ...(Array.isArray(data.steps) ? { steps: data.steps as Array<{ txid: string; hex: string }> } : {}),
-            };
+            return parseProof(data);
           },
           warmProvingKey: async () => {
             const data = await sessionRpc("warmProvingKey", {}, undefined, 600_000);

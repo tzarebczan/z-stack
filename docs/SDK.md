@@ -262,6 +262,39 @@ rejected after lock, close or replacement. Local passphrase and passkey vaults
 are optional; configure them through `/services`, independently of registration.
 See [accounts, vaults and backups](SERVICES.md).
 
+`seedHome` decides which thread holds an unlocked seed:
+
+| `seedHome` | Holds the seed | A spend sends |
+| --- | --- | --- |
+| `"caller"` (default) | the thread that called `createWallet()` | the phrase, to the worker that proves |
+| `"session"` | the background scan worker | no phrase; the scan worker proves with its own |
+
+```ts
+const wallet = await createWallet({ network, server, seedHome: "session" });
+```
+
+With `"session"`, `create`, `restore` and `unlock` hand the phrase to the scan
+worker once. It verifies the phrase against the wallet's viewing key (the same
+check `unlock` always makes) and keeps it; the client object keeps no copy.
+`create` still returns the new phrase so the user can write it down. Passphrase
+and passkey vaults still decrypt on the page, and the result is forwarded and
+dropped. The scan worker proves every software spend (`send`, `sendTex`,
+`sendTransparent`, `shield`, automatic shielding) on either the single- or
+multi-threaded engine; with `unlockPolicy: "each-spend"` it drops the seed when
+each proof finishes. `hasSpendingSeed()` reports whether the current scan worker
+holds a seed. `lock()` and `close()` clear it, and also refuse an unlock still
+in progress; an unlock that rejects leaves no seed behind. Loading another tab's save,
+`rescan`, `resetScan` and a failed proof that rolls back to its pre-spend state
+keep the seed, but only after the worker verifies it again against the reloaded
+wallet's viewing key. If that check fails, the scan worker restarts, or a
+different wallet loads, the wallet is locked: unlock again to spend. `createWallet()` rejects
+`"session"` where there is no scan worker (Node, or `createWallet()` called
+inside a Web Worker, where the SDK does not start one), rather than
+keeping the seed on the page. If the scan worker is unavailable later, `create`,
+`restore` and `unlock` reject with `seed_locked` for the same reason. The option does not change hardware wallets,
+which never hold a seed. A future `"signer"` value is reserved for a separate
+signing-only worker.
+
 For passkeys, prepare any account options before displaying the button and start
 the ceremony from the click. A promise can be passed to `wallet.unlock(...)` so
 the ceremony starts before wallet reads. Browser/device behavior still needs

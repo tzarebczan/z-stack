@@ -6,6 +6,7 @@ import { minimumConfirmations } from "./confirmation-policy";
 import { allowMissingBuiltWasm, verifyWasmAt } from "./integrity";
 import { runHardware, type HardwareAction, type HardwareStatics, type HardwareWalletHandle } from "./hardware-ops";
 import type { EngineLoadProgress } from "./engine-progress";
+import { createWorkerSeed, proveOnWallet } from "./worker-seed";
 
 type InitMod = {
   default: (args?: unknown) => Promise<unknown>;
@@ -143,11 +144,19 @@ type Req = {
   txid?: string;
   trustedEndHashHex?: string;
   binarySnapshot?: boolean;
+  /** `seedHome: "session"`: reloading the same wallet; keep the held phrase if it re-verifies. */
+  keepSeed?: boolean;
+  /** `seedHome: "session"`: prove with the phrase this worker holds. */
+  heldSeed?: boolean;
+  /** Drop the held phrase once this proof finishes (each-spend unlock policy). */
+  dropSeed?: boolean;
 };
 
 let wasm: InitMod | null = null;
 let wallet: Wallet | null = null;
 let mode: "single-thread" | "multi-thread" = "single-thread";
+/** The recovery phrase for `seedHome: "session"`. Never posted back. */
+const seed = createWorkerSeed();
 
 async function loadWasm(preferMulticore: boolean, threads: number, wasmBasePath: string | undefined,
   progress: (progress: Omit<EngineLoadProgress, "component">) => void): Promise<InitMod> {
@@ -181,9 +190,11 @@ async function loadWasm(preferMulticore: boolean, threads: number, wasmBasePath:
   return st;
 }
 
-function replaceWallet(next: Wallet | null): void {
+function replaceWallet(next: Wallet | null, keepSeed = false): void {
   wallet?.free?.();
   wallet = next;
+  // A held phrase belongs to the wallet it was verified against.
+  seed.replace(next, keepSeed);
 }
 
 function needWallet(): Wallet {
@@ -311,8 +322,8 @@ async function handle(msg: Req): Promise<void> {
       }
       case "fromSnapshot": {
         if (!msg.snapshot) throw new Error("fromSnapshot needs bytes");
-        replaceWallet(needWasm().WasmWallet.fromSnapshot(new Uint8Array(msg.snapshot)));
-        post({ id: msg.id, ok: true });
+        replaceWallet(needWasm().WasmWallet.fromSnapshot(new Uint8Array(msg.snapshot)), msg.keepSeed === true);
+        post({ id: msg.id, ok: true, seedHeld: seed.held() });
         return;
       }
       case "applyBlob": {
@@ -491,6 +502,16 @@ async function handle(msg: Req): Promise<void> {
         post({ id: msg.id, ok: true });
         return;
       }
+      case "holdSeed": {
+        seed.hold(needWallet(), msg.mnemonic ?? "");
+        post({ id: msg.id, ok: true, seedHeld: true });
+        return;
+      }
+      case "dropSeed": {
+        seed.drop();
+        post({ id: msg.id, ok: true, seedHeld: false });
+        return;
+      }
       case "balanceWithConfirmations": {
         const minConfirmations = minimumConfirmations(msg.minConfirmations);
         if (minConfirmations === undefined) throw new Error("confirmation policy is required");
@@ -534,27 +555,13 @@ async function handle(msg: Req): Promise<void> {
         // Proves on this worker's wallet: its trees are already built and, on
         // the multicore build, the proof runs on the Rayon pool. The wallet
         // records the pending transaction, as a prove-worker round trip did.
+        // With `heldSeed` the phrase is the one this worker verified and
+        // keeps (`seedHome: "session"`); the request carries none.
         const w = needWallet();
-        const minConfirmations = minimumConfirmations(msg.minConfirmations);
-        if (minConfirmations !== undefined && (msg.kind !== "send" || typeof w.balanceWithConfirmations !== "function")) throw new Error("this wasm build cannot enforce confirmation policies for this payment");
-        if (msg.kind === "sendTex") {
-          const out = w.proveTexSend?.(msg.mnemonic ?? "", msg.to ?? "", msg.amountZec ?? "0", msg.maxFeeZat);
-          if (typeof out !== "string") throw new Error("this wasm build cannot prove ZIP-320 TEX sends");
-          const steps = JSON.parse(out) as Array<{ txid: string; hex: string }>;
-          if (!Array.isArray(steps) || steps.length === 0 || !steps[0]?.hex) throw new Error("proveTexSend returned no transactions");
-          const last = steps[steps.length - 1]!;
-          post({ id: msg.id, hex: last.hex, txid: last.txid, steps });
-          return;
-        }
-        const out = msg.kind === "shield"
-          ? w.proveShield?.(msg.mnemonic ?? "", msg.thresholdZat ?? 100_000)
-          : msg.kind === "sendTransparent"
-            ? w.proveTransparentSend?.(msg.mnemonic ?? "", msg.to ?? "", msg.amountZec ?? "0", msg.maxFeeZat)
-          : w.proveSend?.(msg.mnemonic ?? "", msg.to ?? "", msg.amountZec ?? "0", msg.memo, msg.maxFeeZat, minConfirmations);
-        if (typeof out !== "string") throw new Error("this wasm build cannot prove");
-        const { hex, txid } = JSON.parse(out) as { hex?: string; txid?: string };
-        if (!hex) throw new Error("prove returned no hex");
-        post({ id: msg.id, hex, txid });
+        const result = msg.heldSeed
+          ? seed.spend(words => proveOnWallet(w, msg, words), msg.dropSeed === true)
+          : proveOnWallet(w, msg, msg.mnemonic ?? "");
+        post({ id: msg.id, ...result });
         return;
       }
       case "warmProvingKey": {

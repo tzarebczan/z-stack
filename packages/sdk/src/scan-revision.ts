@@ -11,6 +11,12 @@ const READS = new Set<keyof ScanSession>([
   // and the stale check only read them. Trial decryption and the history
   // refresh stay mutations.
   "setDeferLargeOutputs", "deferredOutputCount", "historyTotalsStale",
+  // Session-home phrase state is worker memory, never saved. `seedHeld` is a
+  // synchronous mirror and must stay synchronous. Holding a phrase verifies it
+  // and can clear view-only, so it stays a mutation.
+  // `dropSeed` must not wait behind a checkpoint gate: a lock takes effect at
+  // once, and holds queued behind the gate check the lock epoch it bumped.
+  "seedHeld", "seedEpoch", "dropSeed", "warmHeldSeedProvingKey",
 ]);
 
 /** A revision is usable only when every possible mutation has settled. */

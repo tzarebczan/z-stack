@@ -24,8 +24,15 @@ import type { WasmClientContext } from './wasm-client-context';
 import * as runtime from './wasm-client-runtime';
 import { assertSpendingConsensus } from './spend-consensus';
 
+/**
+ * The phrase a software spend proves with: a caller-held phrase, or (seedHome
+ * "session") a marker meaning "the scan worker proves with the phrase it holds".
+ */
+export const WORKER_HELD_SEED: unique symbol = Symbol("worker-held seed");
+export type SpendSeed = string | typeof WORKER_HELD_SEED;
+
 /** Software and hardware spend reservations, proving and broadcast. */
-export function createSpendingController(ctx: Pick<WasmClientContext, "network" | "sessionOperation" | "currentSession" | "loadIfNeeded" | "session" | "snap" | "assertSource" | "disposing" | "refreshIfStale" | "transport" | "stateEpoch" | "savedKeySeen" | "persist" | "beginReservationDrain" | "adoptSaved" | "bus" | "unlockPolicy" | "spendingSeed" | "disposeWaits" | "storageGeneration" | "bindLocal" | "applyLoaded" | "copyLegacy" | "refreshMempool">) {
+export function createSpendingController(ctx: Pick<WasmClientContext, "network" | "sessionOperation" | "currentSession" | "loadIfNeeded" | "session" | "snap" | "assertSource" | "disposing" | "refreshIfStale" | "transport" | "stateEpoch" | "savedKeySeen" | "persist" | "beginReservationDrain" | "adoptSaved" | "bus" | "unlockPolicy" | "spendingSeed" | "hasSeed" | "seedHome" | "dropWorkerSeed" | "disposeWaits" | "storageGeneration" | "bindLocal" | "applyLoaded" | "copyLegacy" | "refreshMempool">) {
 
   async function transparentSendSource(): Promise<{ source: ScanSession; operation: WalletOperation; supported: boolean } | null> {
     const operation = ctx.sessionOperation ?? captureWalletOperation();
@@ -42,7 +49,7 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
 
   function proveAndSubmit(
     kind: "send" | "sendTransparent" | "sendTex" | "shield",
-    seed: string,
+    seed: SpendSeed,
     args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; thresholdZat?: number },
     beforeBroadcast?: () => boolean,
     beforeSubmit?: HardwareSendOptions["beforeSubmit"],
@@ -52,7 +59,7 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
 
   async function proveAndSubmitHere(
     kind: "send" | "sendTransparent" | "sendTex" | "shield",
-    seed: string,
+    seed: SpendSeed,
     args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; thresholdZat?: number },
     beforeBroadcast?: () => boolean,
     beforeSubmit?: HardwareSendOptions["beforeSubmit"],
@@ -72,9 +79,15 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
     // missed a second send that captured its own operation.
     if (runtime.runtimeState.spendingOperation) throw new WalletError("busy", "a wallet spend is already in progress");
     runtime.runtimeState.spendingOperation = operation.signal;
+    // Each-spend consumes the unlock this spend used, not one that starts
+    // while it runs.
+    const spentHold = seed === WORKER_HELD_SEED ? source.seedEpoch?.().hold : undefined;
     let scanned = 0;
     try {
       await ctx.refreshIfStale(source, operation);
+      // Adopting another tab's save re-verifies a session-home phrase against
+      // the reloaded wallet; a failed check locks. Stop here rather than prove.
+      if (seed === WORKER_HELD_SEED && !ctx.hasSeed()) throw new Error(lockedMessage(kind));
       // The transaction expires 40 blocks past the scanned height. Far behind the
       // tip, the node would reject it as expired while its inputs stay reserved.
       const [scannedHeight, tip] = await Promise.all([source.scannedHeight(), abortable(operation.signal, () => ctx.transport.tip(operation.signal))]);
@@ -149,7 +162,9 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
         } else if (sentTxid) {
           await source.hardware("rollback", { txid: sentTxid });
         } else if (backup && !adopted) {
-          await source.fromSnapshot(backup);
+          // Restoring this spend's own backup: a session-home worker
+          // re-verifies its phrase against it instead of locking.
+          await source.fromSnapshot(backup, { keepSeed: true });
         } else {
           return;
         }
@@ -179,7 +194,13 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
       let hex: string;
       let txid: string | undefined;
       let steps: Array<{ txid: string; hex: string }> | undefined;
-      if (source.prove) {
+      // Session home proves on the scan worker with the phrase it holds, on
+      // either thread mode; the request carries no phrase.
+      const scanProof = seed === WORKER_HELD_SEED
+        ? source.proveWithHeldSeed && (() => source.proveWithHeldSeed!(kind, args, { dropAfter: ctx.unlockPolicy === "each-spend" }))
+        : source.prove && (() => source.prove!(kind, seed, args));
+      if (seed === WORKER_HELD_SEED && (!scanProof || source.kind !== "worker")) throw new Error(lockedMessage(kind));
+      if (scanProof) {
         // The multicore scan worker proves on its own wallet, whose trees are
         // built, with all of its threads. The wallet records the pending
         // transaction itself, so any failure before broadcast restores `backup`.
@@ -187,12 +208,12 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
         if (!sameLineage()) throw new WalletError("wallet_changed", "the wallet was saved by another tab");
         finishDrain = ctx.beginReservationDrain();
         published = true;
-        ({ hex, txid, steps } = await interruptibleProof(source, operation, () => source.prove!(kind, seed, args), () => {
+        ({ hex, txid, steps } = await interruptibleProof(source, operation, scanProof, () => {
           proofInterrupted = true;
           // RPCs behind an unfinished proof cannot serialize its reservation.
           // Retirement discards it; the durable wallet remains unchanged.
           published = false;
-        }));
+        }, undefined, true));
         sentTxid = txid;
         ctx.assertSource(operation, source);
         if (!hex) throw new Error("prove returned no transaction");
@@ -201,6 +222,7 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
           throw new WalletError("wallet_changed", "the wallet was saved by another tab");
         }
       } else {
+        if (seed === WORKER_HELD_SEED) throw new Error(lockedMessage(kind));
         let proved: runtime.ProveResult;
         const worker = runtime.getProveWorker();
         if (worker) {
@@ -371,18 +393,24 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
         ctx.spendingSeed = null;
         runtime.runtimeState.moduleSpendingSeed = null;
         runtime.saveSessionSeed(null);
+        // A spend that failed before proving left the worker's phrase in place.
+        ctx.dropWorkerSeed(source, spentHold);
       }
     }
   }
 
-  /** Interrupt the exact actor on close/replacement, without touching a successor. */
+  /**
+   * Interrupt the exact actor on close/replacement, without touching a successor.
+   * `onScanWorker` says the proof runs on the scan worker (a multicore worker
+   * always; any worker with a session-home phrase), not the prove worker.
+   */
   async function interruptibleProof<T>(source: ScanSession, operation: WalletOperation,
-    start: () => Promise<T>, onScanInterrupted?: () => void, signal?: AbortSignal): Promise<T> {
+    start: () => Promise<T>, onScanInterrupted?: () => void, signal?: AbortSignal, onScanWorker = !!source.prove): Promise<T> {
     const signals = [ctx.disposeWaits.signal, operation.signal, ...(signal ? [signal] : [])];
     signals.forEach(value => value.throwIfAborted());
-    const statelessWorker = source.prove ? null : runtime.getProveWorker();
+    const statelessWorker = onScanWorker ? null : runtime.getProveWorker();
     const interrupt = () => {
-      if (source.prove) {
+      if (onScanWorker) {
         if (!interruptScanWorkerSession(source)) return;
         if (runtime.runtimeState.liveWorkerWallet?.session === source) runtime.runtimeState.liveWorkerWallet = null;
         onScanInterrupted?.();
@@ -742,11 +770,19 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
     });
   }
 
-  function requireSeed(action: string): string {
-    const seed = ctx.spendingSeed || runtime.runtimeState.moduleSpendingSeed;
-    if (!seed) {
-      throw new Error(`re-enter spending seed to ${action} (mnemonic is not stored in the snapshot)`);
+  function lockedMessage(action: string): string {
+    return `re-enter spending seed to ${action} (mnemonic is not stored in the snapshot)`;
+  }
+
+  function requireSeed(action: string): SpendSeed {
+    // Session home never reads a phrase from this thread, even one set
+    // through the lab's setWasmSpendingSeed.
+    if (ctx.seedHome === "session") {
+      if (!ctx.hasSeed()) throw new Error(lockedMessage(action));
+      return WORKER_HELD_SEED;
     }
+    const seed = ctx.spendingSeed || runtime.runtimeState.moduleSpendingSeed;
+    if (!seed) throw new Error(lockedMessage(action));
     return seed;
   }
 

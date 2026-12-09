@@ -211,7 +211,9 @@ export function createStorageController(ctx: Pick<WasmClientContext, "savedRevis
       throw new WalletError("wallet_changed", "the saved wallet was replaced or forgotten in another tab; reload it");
     }
     const legacy = copyLegacy(record);
-    await source.fromSnapshot(record.bytes);
+    // Same wallet generation. A session-home worker keeps its phrase only if
+    // it still verifies against the adopted wallet's viewing key.
+    await source.fromSnapshot(record.bytes, { keepSeed: true });
     ctx.assertSource(operation, source);
     applyLoaded(record, legacy);
     ctx.stateEpoch += 1;

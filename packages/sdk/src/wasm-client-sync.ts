@@ -64,7 +64,10 @@ function externalAddressOnly(previous: string, next: string): boolean {
 }
 
 /** Block scanning and optional public-data enhancement. */
-export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" | "bus" | "session" | "snap" | "currentSession" | "syncLock" | "memoLock" | "loadIfNeeded" | "preferWorker" | "transport" | "memoFetch" | "persist" | "opts" | "transparentScan" | "localLight" | "maxBlocksPerRequest" | "maxSharedMemoBlocksPerRequest" | "submissionPolicy" | "syncOpts" | "grpcWeb" | "lwdPipe" | "retireFailedSession" | "spendingSeed" | "prewarmProvingKey" | "sessionOperation" | "client" | "unlockPolicy" | "rootsChecked" | "assertSource" | "network" | "refreshIfStale" | "stateEpoch" | "transparentScanStatus" | "transparentScanFailure" | "transparentScanEpoch" | "transparentScanSignal" | "sharedMemoStatus" | "selectiveMemoStatus" | "memoAbort" | "storageGeneration" | "rescanning" | "setDropTransparentPirCompletion" | "dropTransparentPirCompletion">) {
+/** Single-threaded scan workers whose proving key a session-home wallet already built. */
+const warmedHeldSeedKeys = new WeakSet<ScanSession>();
+
+export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" | "bus" | "session" | "snap" | "currentSession" | "syncLock" | "memoLock" | "loadIfNeeded" | "preferWorker" | "transport" | "memoFetch" | "persist" | "opts" | "transparentScan" | "localLight" | "maxBlocksPerRequest" | "maxSharedMemoBlocksPerRequest" | "submissionPolicy" | "syncOpts" | "grpcWeb" | "lwdPipe" | "retireFailedSession" | "hasSeed" | "seedHome" | "prewarmProvingKey" | "sessionOperation" | "client" | "unlockPolicy" | "rootsChecked" | "assertSource" | "network" | "refreshIfStale" | "stateEpoch" | "transparentScanStatus" | "transparentScanFailure" | "transparentScanEpoch" | "transparentScanSignal" | "sharedMemoStatus" | "selectiveMemoStatus" | "memoAbort" | "storageGeneration" | "rescanning" | "setDropTransparentPirCompletion" | "dropTransparentPirCompletion">) {
   let lastTransparentPirComplete: { source: ScanSession; epoch: number; scope: string; at: number } | null = null;
   let transparentPirScopeForced = false;
   ctx.setDropTransparentPirCompletion(() => {
@@ -937,8 +940,19 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     // Sapling-only funds are excluded: this browser prover cannot spend them.
     const spendable = after.balance.orchardAvailable + (after.balance.ironwoodAvailable ?? 0)
       + after.balance.transparentAvailable;
-    const canSpend = !!(ctx.spendingSeed || runtime.runtimeState.moduleSpendingSeed) || !after.viewOnly;
-    if (ctx.prewarmProvingKey && runtime.canUseProveWorker() && canSpend && spendable > 0 && !runtime.orchardProvingKeyReady()) {
+    const canSpend = ctx.hasSeed() || !after.viewOnly;
+    if (!ctx.prewarmProvingKey || !runtime.canUseProveWorker() || !canSpend || !(spendable > 0)) return;
+    // Session home proves on the scan worker even when it is single-threaded,
+    // so that instance needs the key rather than the stateless prove worker.
+    const source = ctx.session;
+    if (ctx.seedHome === "session" && source?.kind === "worker" && !source.prove && source.warmHeldSeedProvingKey) {
+      if (warmedHeldSeedKeys.has(source)) return;
+      warmedHeldSeedKeys.add(source);
+      void source.warmHeldSeedProvingKey().then(r => { if (!r.ready) warmedHeldSeedKeys.delete(source); },
+        () => { warmedHeldSeedKeys.delete(source); });
+      return;
+    }
+    if (!runtime.orchardProvingKeyReady()) {
       void runtime.prewarmOrchardProvingKey();
     }
   }
@@ -952,7 +966,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
     assertCurrent();
     if (
       ctx.opts.autoShield === true &&
-      (ctx.spendingSeed || runtime.runtimeState.moduleSpendingSeed) &&
+      ctx.hasSeed() &&
       canShield(after.balance.transparentAvailable, BigInt(ctx.opts.shieldThresholdZat ?? Number(SHIELD_THRESHOLD_ZAT)))
     ) {
       try {

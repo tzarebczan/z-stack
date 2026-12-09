@@ -450,6 +450,12 @@ export type WasmClientOpts = {
   transparentScan?: TransparentScanMode;
   shieldThresholdZat?: number;
   unlockPolicy?: UnlockPolicy;
+  /**
+   * Where the recovery phrase lives between unlock and spend. `"caller"`
+   * (default) keeps it on this thread; `"session"` keeps it only in the scan
+   * worker and requires one; see `SeedHome`.
+   */
+  seedHome?: import("./worker-seed").SeedHome;
 };
 
 export { validateBirthdayInput };

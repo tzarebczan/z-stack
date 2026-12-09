@@ -48,7 +48,25 @@ buffers where possible and limit the lifetime of secret strings.
 - `unlockPolicy: "each-spend"` is the default: unlock explicitly before every
   spend. `"session"` retains the seed only in memory. Reload locks; no plaintext
   seed is persisted and saved data cannot override the application's policy.
-- `lock()` drops the seed. `await close()` also cancels work, clears listeners
+- `seedHome` chooses which thread holds an unlocked seed. `"caller"` (default)
+  keeps it on the thread that called `createWallet()`, which passes it to a
+  proving worker on each spend. `"session"` hands it once to the background scan
+  worker, which verifies it against the wallet's viewing key and keeps it; the
+  calling thread keeps no copy and spends post no phrase. `create` still returns
+  a new phrase once, and passphrase or passkey vaults still decrypt on the page
+  (WebAuthn needs it) before the phrase is forwarded and dropped. Loading another
+  tab's save, rescan and reset scan keep the seed only after the worker verifies
+  it again against the reloaded wallet's viewing key; a failed check, a
+  scan-worker restart or loading a different wallet leaves the wallet locked
+  until the next unlock. With `"each-spend"` the worker drops the seed
+  after each proof. `"session"` needs the scan worker, which the SDK
+  starts only from a browser page; `createWallet()` rejects it elsewhere (Node,
+  or a call made inside a Web Worker) rather than keeping the seed on the caller. It narrows
+  where the seed lives in memory; it does not protect against script running in
+  the same origin, which can still call `unlock` or read the phrase as it is
+  entered.
+- `lock()` drops the seed (with `seedHome: "session"`, it asks the scan worker
+  to clear it, and an unlock still waiting to reach the worker is refused). `await close()` also cancels work, clears listeners
   and releases ownership. `forget()` deletes the local wallet and remains usable;
   passkeys stay unless explicitly included. Provider logout is independent.
 

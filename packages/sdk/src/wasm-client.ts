@@ -20,11 +20,14 @@ import {
 import { compactBlockRequestLimit, sharedMemoBlockRequestLimit, resolveSubmissionPolicy, usesFastSync } from "./lwd";
 import { type PublicDataStatus } from "./public-data";
 import {
+  canUseScanWorker,
   forgetScanWorkerWallet,
   localScanSession,
+  scanWorkerPresent,
   workerScanSession,
   type ScanSession
 } from "./scan-host";
+import { isSeedHome, type SeedHome } from "./worker-seed";
 import {
   readSavedSnapshot as idbGet,
   readSavedSnapshotRecord,
@@ -41,6 +44,12 @@ import { createStorageController } from './wasm-client-storage';
 import { createSyncController } from './wasm-client-sync';
 export { attachWasmBindings, cancelWasmSync, configureRegtestNu63Height, configureRegtestNu7Height, configureWasmWorkerBasePath, forgetWasmWallet, isDuplicateBroadcastError, orchardProvingKeyReady, peekSnapshotBytes, peekWasmWallet, prewarmOrchardProvingKey, prewarmProveWorker, reorgRestartFrom, setWasmSpendingSeed, startScanWorker, submitVerdict, wasmCapabilities } from './wasm-client-runtime';
 export type { WasmClient, WasmClientOpts, WasmProgress } from './wasm-client-runtime';
+
+/**
+ * Internal test seam: whether a client object keeps a caller-side phrase.
+ * Reports only a boolean; never exposes the phrase. Not a public export.
+ */
+export const callerSeedProbe = new WeakMap<object, () => boolean>();
 export function createWasmClient(
   opts: runtime.WasmClientOpts,
   onProgress?: (p: runtime.WasmProgress) => void,
@@ -61,6 +70,15 @@ export function createWasmClient(
       ? new WalletError("transport", `light server tip failed (${transport.label})`, error)
       : normalized;
   }
+
+  const seedHome: SeedHome = opts.seedHome ?? "caller";
+  if (!isSeedHome(seedHome)) throw new WalletError("unknown", "seedHome must be \"caller\" or \"session\".");
+  // The session home exists only in the background scan worker. Refuse to
+  // start rather than quietly keep the phrase on this thread instead.
+  if (seedHome === "session" && !canUseScanWorker() && !scanWorkerPresent()) {
+    throw new WalletError("unknown", "seedHome \"session\" keeps the recovery phrase in the background scan worker, which the SDK starts only from a browser page. Here (Node, or createWallet running inside a Web Worker) it has none. Call createWallet from the page, or use seedHome \"caller\".");
+  }
+  const sessionSeedHome = seedHome === "session";
 
   const persistenceRequired = opts.requirePersistence === true || walletStorageAvailable();
 
@@ -187,6 +205,7 @@ export function createWasmClient(
       if (session !== next || sessionOperation?.signal !== operation.signal) return;
       walletEpoch++;
       spendingSeed = null;
+      dropWorkerSeed(next);
       session = null;
       sessionOperation = null;
       if (next.kind === "local") void next.forget();
@@ -233,12 +252,68 @@ export function createWasmClient(
   }
 
   /**
+   * `seedHome: "session"`: true only while the current wallet runs on the live
+   * scan worker and that worker reported holding a phrase verified against it.
+   * A retired or restarted worker is a different session and reads false.
+   */
+  function workerSeedHeld(): boolean {
+    const source = session;
+    return !!source && source.kind === "worker" && source === workerScanSession() && source.seedHeld?.() === true;
+  }
+
+  function hasSeed(): boolean {
+    return sessionSeedHome ? workerSeedHeld() : !!(spendingSeed || runtime.runtimeState.moduleSpendingSeed);
+  }
+
+  /**
+   * Ask a scan worker to clear its phrase. Ordered after its earlier requests.
+   * Without `onlyHold` this is a lock: holds still waiting are refused too.
+   * With it, only that hold's phrase is cleared, if no later hold replaced it.
+   */
+  function dropWorkerSeed(source: ScanSession | null = session, onlyHold?: number): void {
+    if (!sessionSeedHome || source?.kind !== "worker" || !source.dropSeed) return;
+    void source.dropSeed(onlyHold === undefined ? undefined : { onlyHold }).catch(() => { /* a retired worker holds nothing */ });
+  }
+
+  /** Caller home: this thread keeps the phrase in memory until lock/close. */
+  function keepCallerSeed(words: string): void {
+    spendingSeed = words;
+    runtime.runtimeState.moduleSpendingSeed = words;
+  }
+
+  /**
+   * Session home: the scan worker verifies the phrase against `source`'s
+   * viewing key and keeps it. Never falls back to keeping it on this thread.
+   */
+  async function holdWorkerSeed(source: ScanSession, words: string): Promise<number> {
+    if (source.kind !== "worker" || !source.holdSeed || !source.seedEpoch || source !== workerScanSession()) {
+      throw new WalletError("seed_locked", "This wallet keeps its recovery phrase in the background scan worker, which is not running. Reload, then unlock again.");
+    }
+    // Capture the lock epoch before the hold can wait behind a checkpoint: a
+    // lock that lands in between refuses it instead of being undone by it.
+    const hold = await source.holdSeed(words, { lockEpoch: source.seedEpoch().lockEpoch });
+    if (hold === null) throw new WalletError("seed_locked", "The wallet was locked before this unlock finished. Unlock again to spend.");
+    return hold;
+  }
+
+  /**
+   * Session home: run the rest of a create/restore/unlock after `hold`. If it
+   * rejects, clear that hold's phrase (unless a later hold replaced it), so a
+   * cancelled or failed unlock never leaves the wallet unlocked.
+   */
+  async function afterWorkerHold<T>(source: ScanSession, hold: number, rest: () => Promise<T>): Promise<T> {
+    try { return await rest(); }
+    catch (e) { dropWorkerSeed(source, hold); throw e; }
+  }
+
+  /**
    * A failed block apply leaves the engine refusing every later apply and save
    * for this wallet instance. Drop it so the next sync hydrates the last saved
    * snapshot again, instead of every background sync failing until a reload.
    */
   function retireFailedSession(stale: ScanSession): void {
     if (session !== stale) return;
+    dropWorkerSeed(stale);
     walletEpoch++;
     session = null;
     sessionOperation = null;
@@ -334,6 +409,7 @@ export function createWasmClient(
       spendingSeed = null;
       runtime.runtimeState.moduleSpendingSeed = null;
       runtime.saveSessionSeed(null);
+      dropWorkerSeed();
     }
   }
 
@@ -371,6 +447,9 @@ export function createWasmClient(
     set unlockPolicy(value: WasmClientContext["unlockPolicy"]) { unlockPolicy = value; },
     get spendingSeed() { return spendingSeed; },
     set spendingSeed(value: WasmClientContext["spendingSeed"]) { spendingSeed = value; },
+    seedHome,
+    hasSeed,
+    dropWorkerSeed,
     get network() { return network; },
     get currentSession() { return currentSession; },
     get loadLock() { return loadLock; },
@@ -443,6 +522,7 @@ export function createWasmClient(
       spendingSeed = null;
       runtime.runtimeState.moduleSpendingSeed = null;
       runtime.saveSessionSeed(null);
+      dropWorkerSeed();
     },
     async dispose() {
       disposing = true;
@@ -759,6 +839,7 @@ export function createWasmClient(
       const mnemonic = runtime.requireBindings().generateMnemonic();
       let passkeyWrite: runtime.PasskeyWrite | undefined;
       let claimed: runtime.ClaimedGeneration | undefined;
+      let workerHold: { source: ScanSession; hold: number } | undefined;
       try {
         // Register before any other await so the click still counts as a WebAuthn user gesture.
         if (createOpts?.passkey) passkeyWrite = await runtime.persistPasskeyIfBrowser(mnemonic, operation);
@@ -797,9 +878,11 @@ export function createWasmClient(
           () => runtime.requireBindings().WasmWallet.create(net, mnemonic, bday, 0),
         );
         operation.assertCurrent();
-        spendingSeed = mnemonic;
-        runtime.runtimeState.moduleSpendingSeed = mnemonic;
-        if (unlockPolicy !== "each-spend") runtime.saveSessionSeed(mnemonic);
+        if (sessionSeedHome) {
+          workerHold = { source: session!, hold: await holdWorkerSeed(session!, mnemonic) };
+          operation.assertCurrent();
+        } else keepCallerSeed(mnemonic);
+        if (unlockPolicy !== "each-spend") runtime.saveSessionSeed(null);
         // Capture the return value before committing. A post-commit metadata
         // read must not strand a newly created wallet without its phrase.
         const w: CreationResult = await snap();
@@ -827,6 +910,7 @@ export function createWasmClient(
         if (w.unlockPolicy === "each-spend" && stillOwnsCreation()) client.lock();
         return w;
       } catch (e) {
+        if (workerHold) dropWorkerSeed(workerHold.source, workerHold.hold);
         if (claimed) await releaseReplacement(operation, claimed);
         await runtime.undoPasskeyIfBrowser(passkeyWrite, operation);
         throw e;
@@ -850,6 +934,7 @@ export function createWasmClient(
       runtime.replacementConsent.set(operation.signal, restoreOpts?.replace === true);
       let passkeyWrite: runtime.PasskeyWrite | undefined;
       let claimed: runtime.ClaimedGeneration | undefined;
+      let workerHold: { source: ScanSession; hold: number } | undefined;
       try {
         if (restoreOpts?.passkey) passkeyWrite = await runtime.persistPasskeyIfBrowser(words, operation);
         let tip: number;
@@ -870,6 +955,12 @@ export function createWasmClient(
           () => runtime.requireBindings().WasmWallet.create(net, words, bday, 0),
         );
         operation.assertCurrent();
+        // Session home: hand the phrase to the worker before the durable
+        // commit, so a worker that cannot hold it fails the restore cleanly.
+        if (sessionSeedHome) {
+          workerHold = { source: session!, hold: await holdWorkerSeed(session!, words) };
+          operation.assertCurrent();
+        }
         await persistReplacement(claimed, restoreOpts?.unlockPolicy);
         claimed = undefined;
         passkeyWrite = undefined;
@@ -878,9 +969,8 @@ export function createWasmClient(
           applyUnlockPolicy(restoreOpts.unlockPolicy);
         }
         operation.assertCurrent();
-        spendingSeed = words;
-        runtime.runtimeState.moduleSpendingSeed = words;
-        if (unlockPolicy !== "each-spend") runtime.saveSessionSeed(words);
+        if (!sessionSeedHome) keepCallerSeed(words);
+        if (unlockPolicy !== "each-spend") runtime.saveSessionSeed(null);
         const pass = restoreOpts?.passphrase?.trim();
         if (pass) await runtime.persistSeedIfBrowser(pass, words, operation, storageGeneration!);
         const w = await snap();
@@ -889,6 +979,7 @@ export function createWasmClient(
         if (unlockPolicy === "each-spend") client.lock();
         return w;
       } catch (e) {
+        if (workerHold) dropWorkerSeed(workerHold.source, workerHold.hold);
         if (claimed) await releaseReplacement(operation, claimed);
         await runtime.undoPasskeyIfBrowser(passkeyWrite, operation);
         throw e;
@@ -1029,18 +1120,30 @@ export function createWasmClient(
       // Rust verifies account ownership. Never swallow an engine failure and
       // accept an arbitrary phrase when viewing-key metadata is missing.
       assertUnlock();
+      const finish = async () => {
+        if (unlockPolicy !== "each-spend") runtime.saveSessionSeed(null);
+        await persist();
+        assertUnlock();
+        const w = await snap();
+        assertUnlock();
+        w.viewOnly = false;
+        return w;
+      };
+      if (sessionSeedHome) {
+        // The worker verifies the phrase (attach_seed) and keeps it; this
+        // thread keeps nothing. An unlock that then rejects clears it again.
+        const hold = await holdWorkerSeed(source, words);
+        return afterWorkerHold(source, hold, async () => {
+          assertSource(operation, source);
+          assertUnlock();
+          return finish();
+        });
+      }
       await source.attachSeed(words);
       assertSource(operation, source);
       assertUnlock();
-      spendingSeed = words;
-      runtime.runtimeState.moduleSpendingSeed = words;
-      if (unlockPolicy !== "each-spend") runtime.saveSessionSeed(words);
-      await persist();
-      assertUnlock();
-      const w = await snap();
-      assertUnlock();
-      w.viewOnly = false;
-      return w;
+      keepCallerSeed(words);
+      return finish();
     },
     setUnlockPolicy: async (policy) => {
       const operation = captureWalletOperation();
@@ -1054,7 +1157,7 @@ export function createWasmClient(
       }
     },
     unlockPolicy: () => unlockPolicy,
-    hasSpendingSeed: () => !!(spendingSeed || runtime.runtimeState.moduleSpendingSeed),
+    hasSpendingSeed: () => hasSeed(),
     fetchMemos,
     fetchTxDetailsPrivate,
     setMemoFetch: (mode) => {
@@ -1229,6 +1332,7 @@ export function createWasmClient(
             assertSource(operation, source);
             epoch = stateEpoch;
             const baseKey = savedKeySeen;
+            // Same wallet and keys: a session-home phrase stays held.
             await source.rescanFrom(height);
             // The session survives, but its replacement trees no longer contain
             // the cached roots. A rollback may safely fetch those roots again.
@@ -1247,7 +1351,8 @@ export function createWasmClient(
             // wallet_changed already adopted the other tab's committed snapshot.
             // Close/forget/replacement have retired this source; never revive it.
             if (backup && !operation.signal.aborted && source === session && stateEpoch === epoch) {
-              try { await source.fromSnapshot(backup); }
+              // The same wallet's own backup: the worker re-verifies its phrase.
+              try { await source.fromSnapshot(backup, { keepSeed: true }); }
               catch { retireFailedSession(source); }
             }
             throw error;
@@ -1260,6 +1365,8 @@ export function createWasmClient(
     },
     resetScan: async () => {
       assertReplacementSaved();
+      // Resetting in place keeps a session-home phrase. Rebuilding the wallet
+      // (below) replaces it in the worker, which locks.
       // Transfer this handle to a new owner before aborting its old owner. Other
       // clients and in-flight proofs are invalidated; the handle we reset survives.
       const previous = currentSession();
@@ -1372,5 +1479,6 @@ export function createWasmClient(
     },
   };
 
+  callerSeedProbe.set(client, () => spendingSeed !== null);
   return client;
 }

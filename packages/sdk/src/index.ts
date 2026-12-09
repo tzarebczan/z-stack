@@ -25,6 +25,7 @@ export { indexedDbWalletStorage, memoryWalletStorage, type WalletStorage, type W
 export { decryptWalletStore, encryptWalletStore, eraseWalletStore, inspectWalletStore, type WalletStoreKey, type WalletStoreStatus } from "./store-encryption";
 
 export { createWallet, forgetWallet, lightServer, type Wallet, type WalletOptions, type WalletImportOptions, type WalletCreation, type WalletCreationPreparation, type WalletCreateOptions, type WalletUnlocker, type WalletUnlockRequest } from "./create-wallet";
+export type { SeedHome } from "./worker-seed";
 export type { EngineLoadProgress } from "./engine-progress";
 
 export {
