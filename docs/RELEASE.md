@@ -1,11 +1,11 @@
 # Package builds and verification
 
-The current preview is [`0.1.0-alpha.15`](https://github.com/tzarebczan/z-stack/releases/tag/v0.1.0-alpha.15),
+The current preview is [`0.1.0-alpha.16`](https://github.com/tzarebczan/z-stack/releases/tag/v0.1.0-alpha.16),
 with NU7 support and downloadable archives. Alpha.1 and alpha.2 predate NU7. Packages are not published to npm or Cargo. The browser SDK includes
 production WASM engines, so an app consuming built packages does not need Rust. See the
 [walkthrough](GETTING-STARTED.md) and [support limits](SUPPORT.md).
 
-The alpha.15 preview includes the optional gift-card archive introduced in alpha.10.
+The alpha.16 preview includes the optional gift-card archive introduced in alpha.10.
 Alpha.12 through alpha.14 were source versions without downloadable releases. Alpha.9
 predates gift cards and remains available with its original assets and checksums.
 
@@ -202,13 +202,13 @@ patch boundary described in [UPSTREAM.md](UPSTREAM.md).
 ## Assemble downloadable release assets
 
 The filenames below use the checkout's current version for local rehearsal.
-For alpha.15, update the synchronized package versions and filenames, and verify
-that committed revision before publishing. Keep existing published alpha.11 and
+For alpha.16, update the synchronized package versions and filenames, and verify
+that committed revision before publishing. Keep existing published alpha.15 and
 earlier assets and tags unchanged. A Cargo workspace version change also changes the WASM
 source fingerprint, so rebuild both engines after the version bump.
 
 From a clean, signed, verified source commit, run the build/check commands above,
-then pack all five packages and the preview bundle. The bundle uses the release version in its filename,
+then pack all seven packages and the preview bundle (`bundle:preview` also packs Solana and swaps). The bundle uses the release version in its filename,
 records the source revision in `PREVIEW.json`, and has a matching one-file `.sha256` sidecar. Create the full-set outer checksums in `artifacts/`:
 
 ```sh
@@ -217,16 +217,17 @@ pnpm pack:base
 pnpm pack:gift-cards
 pnpm bundle:preview
 cd artifacts
-sha256sum z-stack-core-0.1.0-alpha.15.tgz z-stack-passkey-0.1.0-alpha.15.tgz \
-  z-stack-sdk-0.1.0-alpha.15.tgz z-stack-base-0.1.0-alpha.15.tgz \
-  z-stack-gift-cards-0.1.0-alpha.15.tgz \
-  z-stack-preview-0.1.0-alpha.15.tgz > SHA256SUMS-alpha.15
-sha256sum --quiet -c SHA256SUMS-alpha.15
-# macOS: generate with shasum -a 256; verify with shasum -q -a 256 -c SHA256SUMS-alpha.15.
+sha256sum z-stack-core-0.1.0-alpha.16.tgz z-stack-passkey-0.1.0-alpha.16.tgz \
+  z-stack-sdk-0.1.0-alpha.16.tgz z-stack-base-0.1.0-alpha.16.tgz \
+  z-stack-gift-cards-0.1.0-alpha.16.tgz z-stack-solana-0.1.0-alpha.16.tgz \
+  z-stack-swaps-0.1.0-alpha.16.tgz \
+  z-stack-preview-0.1.0-alpha.16.tgz > SHA256SUMS-alpha.16
+sha256sum --quiet -c SHA256SUMS-alpha.16
+# macOS: generate with shasum -a 256; verify with shasum -q -a 256 -c SHA256SUMS-alpha.16.
 ```
 
 Use a directory with exactly one preview bundle for this version. Upload these
-six archives, the preview `.sha256` sidecar and the full-set checksums to a new prerelease tag matching the selected version, targeting
+eight archives, the preview `.sha256` sidecar and the full-set checksums to a new prerelease tag matching the selected version, targeting
 the verified commit. Download them again and compare all hashes before publishing.
 Scaffold an app from the downloaded bundle as the final acceptance check. Publishing
 a GitHub prerelease does not publish to npm or Cargo. Keep source tags and signed
@@ -245,7 +246,7 @@ pnpm bundle:preview
 ```
 
 The optional `z-stack-zaino-image.json` asset is a container build receipt, separate
-from the SDK archives. `SHA256SUMS-alpha.15` covers only its named files; a passing
+from the SDK archives. `SHA256SUMS-alpha.16` covers only its named files; a passing
 checksum does not verify additional downloads. Verify the receipt's GitHub artifact
 attestation separately with `gh attestation verify z-stack-zaino-image.json --repo tzarebczan/z-stack`, then use its immutable image digest. The SDK preview does not
 need this container or receipt.

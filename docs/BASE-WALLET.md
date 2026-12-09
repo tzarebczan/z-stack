@@ -22,7 +22,7 @@ Or install the archive `pnpm pack:base` just wrote, together with the viem peer,
 
 ```sh
 pnpm pack:base
-npm install "./artifacts/z-stack-base-0.1.0-alpha.15.tgz" viem@2.58.10
+npm install "./artifacts/z-stack-base-0.1.0-alpha.16.tgz" viem@2.58.10
 ```
 
 No npm publication is required. The [Base-only demo](../examples/base-wallet/README.md)
