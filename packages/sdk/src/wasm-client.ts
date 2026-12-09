@@ -76,7 +76,7 @@ export function createWasmClient(
   // The session home exists only in the background scan worker. Refuse to
   // start rather than quietly keep the phrase on this thread instead.
   if (seedHome === "session" && !canUseScanWorker() && !scanWorkerPresent()) {
-    throw new WalletError("unknown", "seedHome \"session\" keeps the recovery phrase in the background scan worker, which this environment cannot run. Use a browser with Web Workers, or seedHome \"caller\".");
+    throw new WalletError("unknown", "seedHome \"session\" keeps the recovery phrase in the background scan worker, which the SDK starts only from a browser page. Here (Node, or createWallet running inside a Web Worker) it has none. Call createWallet from the page, or use seedHome \"caller\".");
   }
   const sessionSeedHome = seedHome === "session";
 

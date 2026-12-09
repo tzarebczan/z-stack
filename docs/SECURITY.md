@@ -59,8 +59,9 @@ buffers where possible and limit the lifetime of secret strings.
   it again against the reloaded wallet's viewing key; a failed check, a
   scan-worker restart or loading a different wallet leaves the wallet locked
   until the next unlock. With `"each-spend"` the worker drops the seed
-  after each proof. `"session"` requires Web Workers and fails at
-  `createWallet()` without them rather than falling back to the page. It narrows
+  after each proof. `"session"` needs the scan worker, which the SDK
+  starts only from a browser page; `createWallet()` rejects it elsewhere (Node,
+  or a call made inside a Web Worker) rather than keeping the seed on the caller. It narrows
   where the seed lives in memory; it does not protect against script running in
   the same origin, which can still call `unlock` or read the phrase as it is
   entered.

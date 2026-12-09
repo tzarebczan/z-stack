@@ -135,8 +135,9 @@ export type WalletOptions = {
    *   send no phrase. `create` still returns the new phrase once. Adopting
    *   another tab's save keeps the phrase only if it re-verifies against the
    *   reloaded wallet. Locking, closing, a scan-worker restart, or loading a
-   *   different wallet leave it locked; unlock again to spend. Requires Web
-   *   Workers: `createWallet` rejects where the scan worker cannot run.
+   *   different wallet leave it locked; unlock again to spend. Requires a
+   *   browser page: the SDK starts its scan worker only there, so
+   *   `createWallet` rejects this value in Node and inside a Web Worker.
    *
    * Either way `unlockPolicy` still decides how long an unlock lasts.
    */
@@ -253,7 +254,7 @@ export async function createWallet(opts: WalletOptions): Promise<Wallet> {
   if (opts.unlockPolicy !== undefined && !["session", "each-spend"].includes(opts.unlockPolicy)) throw new WalletError("unknown", "Invalid browser unlock policy.");
   if (opts.seedHome !== undefined && !isSeedHome(opts.seedHome)) throw new WalletError("unknown", "seedHome must be \"caller\" or \"session\".");
   if (opts.seedHome === "session" && !canUseScanWorker() && !scanWorkerPresent()) {
-    throw new WalletError("unknown", "seedHome \"session\" keeps the recovery phrase in the background scan worker, which this environment cannot run. Use a browser with Web Workers, or seedHome \"caller\".");
+    throw new WalletError("unknown", "seedHome \"session\" keeps the recovery phrase in the background scan worker, which the SDK starts only from a browser page. Here (Node, or createWallet running inside a Web Worker) it has none. Call createWallet from the page, or use seedHome \"caller\".");
   }
   const submissionPolicy = resolveSubmissionPolicy(opts.submissionPolicy);
   const transparentScan = transparentScanMode(opts.transparentScan);

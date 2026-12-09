@@ -287,7 +287,8 @@ holds a seed. `lock()` and `close()` clear it. Loading another tab's save,
 keep the seed, but only after the worker verifies it again against the reloaded
 wallet's viewing key. If that check fails, the scan worker restarts, or a
 different wallet loads, the wallet is locked: unlock again to spend. `createWallet()` rejects
-`"session"` where the scan worker cannot run (no Web Workers), rather than
+`"session"` where there is no scan worker (Node, or `createWallet()` called
+inside a Web Worker, where the SDK does not start one), rather than
 keeping the seed on the page. If the scan worker is unavailable later, `create`,
 `restore` and `unlock` reject with `seed_locked` for the same reason. The option does not change hardware wallets,
 which never hold a seed. A future `"signer"` value is reserved for a separate
