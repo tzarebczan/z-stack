@@ -1,7 +1,7 @@
 {
   "target": "wasm32-unknown-unknown",
   "edges": "normal,build",
-  "cargoLockSha256": "ca0a61fee401814431307f05ad22f21007f8f353d7041f465dd43bf9e6f7186d",
+  "cargoLockSha256": "630a3b54df182c0fd9db2cef95f9b460205948fd412627f11ca14ab53b33a20e",
   "dependencies": [
     {
       "name": "aead",

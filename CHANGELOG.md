@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-alpha.16
 
 - Fix spending from a browser wallet restored with a viewing key narrower than its seed's, such as an Orchard-only UFVK. Unlock accepted the phrase, but every send, including a send to a transparent address, then failed with "Wallet does not contain an account corresponding to the provided spending key" and broadcast nothing. Building a transaction now accepts the same phrases unlock does: the phrase's viewing key must contain every item of the wallet's viewing key, unchanged. Other phrases are still refused, and hardware-wallet accounts still match only their exact viewing key. The native wallet was not affected.
+- Integrators installing preview archives must use the matching alpha.16 package set.
 
 ## 0.1.0-alpha.15
 
