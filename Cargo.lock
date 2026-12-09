@@ -11507,7 +11507,7 @@ dependencies = [
 
 [[package]]
 name = "z-desktop"
-version = "0.1.0-alpha.14"
+version = "0.1.0-alpha.15"
 dependencies = [
  "anyhow",
  "gpui",
@@ -11521,7 +11521,7 @@ dependencies = [
 
 [[package]]
 name = "z-engine"
-version = "0.1.0-alpha.14"
+version = "0.1.0-alpha.15"
 dependencies = [
  "anyhow",
  "argon2",
@@ -11598,7 +11598,7 @@ dependencies = [
 
 [[package]]
 name = "z-enhance-pir"
-version = "0.1.0-alpha.14"
+version = "0.1.0-alpha.15"
 dependencies = [
  "base64",
  "enhance-pir",
@@ -11617,7 +11617,7 @@ dependencies = [
 
 [[package]]
 name = "z-node-launcher"
-version = "0.1.0-alpha.14"
+version = "0.1.0-alpha.15"
 dependencies = [
  "anyhow",
  "clap",
@@ -11627,7 +11627,7 @@ dependencies = [
 
 [[package]]
 name = "z-transparent-pir-v2"
-version = "0.1.0-alpha.14"
+version = "0.1.0-alpha.15"
 dependencies = [
  "axum",
  "base64",
@@ -11653,7 +11653,7 @@ dependencies = [
 
 [[package]]
 name = "z-transport"
-version = "0.1.0-alpha.14"
+version = "0.1.0-alpha.15"
 dependencies = [
  "arti-client",
  "async-trait",
@@ -11678,7 +11678,7 @@ dependencies = [
 
 [[package]]
 name = "z-wasm"
-version = "0.1.0-alpha.14"
+version = "0.1.0-alpha.15"
 dependencies = [
  "console_error_panic_hook",
  "getrandom 0.4.3",

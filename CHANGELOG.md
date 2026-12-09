@@ -1,20 +1,20 @@
 # Changelog
 
-## 0.1.0-alpha.14
-
-- `@z-stack/base` now requires the application to install `viem@2.58.10`. An archive named `0.1.0-alpha.13` still accepts the older viem peer. Install the alpha.14 base archive together with that viem version; do not mix it with an alpha.13 archive.
-
-## Unreleased
+## 0.1.0-alpha.15
 
 - Add `createWallet({ seedHome: "session" })`. The background scan worker verifies the recovery phrase against the wallet's viewing key and keeps it; the calling thread keeps no copy and spends post no phrase. Loading another tab's save, rescan and reset scan keep the phrase after the worker verifies it again against the reloaded wallet's viewing key. Lock and close also refuse an unlock still in progress, and an unlock that rejects leaves no phrase behind. Lock, close, a scan-worker restart, a failed re-check or loading a different wallet leave the wallet locked. `createWallet` rejects the option where it starts no scan worker: Node, or a call made inside a Web Worker. The default `seedHome: "caller"` is unchanged.
 - Add optional encryption at rest for the browser wallet store. `createWallet({ storageKey })` seals every persisted record with AES-256-GCM under an application-owned key, bound to its store, name and commit sequence. A missing or wrong key, or a tampered, swapped or replayed record, rejects with `store_locked`, `store_key_rejected` or `store_corrupt` instead of reading as an empty wallet. `encryptWalletStore`, `decryptWalletStore`, `inspectWalletStore` and `eraseWalletStore` convert, inspect and erase a store. Stores opened without a key keep their unencrypted format unchanged. `WalletStorageTransaction` gains an optional `keys` method, which migration requires.
 - Add `unifiedAddressAt(ufvk, network, receivers, index)` to derive the unified address at a chosen diversifier index without writing the wallet store or advancing the next address. Orchard is recommended; Sapling-invalid indices reject with `invalid_diversifier_index` unless `invalidIndex: "next"` is set, and transparent receivers require `allowTransparent`.
 - Reconcile expired Solana submissions against their original bounded finalized history after late reloads. Use a separately saved RPC expiry bound, require stable finalized headers, and recheck original blockhash validity after unlock before signing.
-
 - Add optional same-phrase Solana SOL/USDC/CYPH accounts, bounded reviewed Jupiter V2 builds and explicit sponsor co-signing. Keep integration credentials, authentication and sponsor policy application-owned.
 - Add durable two-leg NEAR-to-Solana-to-CYPH route coordination with separate intermediate settlement proof, exact signed-byte retries and bounded finalized-history reconciliation. Preserve reviewed fees and recoverable intermediate funds.
 - Support selected verified BlockTransport objects in isolated gift workers, preserving cancellation and Rust submission identities without interpreting a Private Cloud relay as a light-server URL.
 - Expose the durable beforeSubmit journal hook for reviewed transparent swap deposits over verified submission transports.
+- Integrators installing preview archives must use the matching alpha.15 package set. Alpha.12 through alpha.14 had no downloadable release; alpha.15 is the first archive release since alpha.11 and carries their changes.
+
+## 0.1.0-alpha.14
+
+- `@z-stack/base` now requires the application to install `viem@2.58.10`. An archive named `0.1.0-alpha.13` still accepts the older viem peer. Install the alpha.14 base archive together with that viem version; do not mix it with an alpha.13 archive.
 
 ## 0.1.0-alpha.11
 
