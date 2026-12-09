@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fix spending from a browser wallet restored with a viewing key narrower than its seed's, such as an Orchard-only UFVK. Unlock accepted the phrase, but every send, including a send to a transparent address, then failed with "Wallet does not contain an account corresponding to the provided spending key" and broadcast nothing. Building a transaction now accepts the same phrases unlock does: the phrase's viewing key must contain every item of the wallet's viewing key, unchanged. Other phrases are still refused, and hardware-wallet accounts still match only their exact viewing key. The native wallet was not affected.
+
 ## 0.1.0-alpha.15
 
 - Add `createWallet({ seedHome: "session" })`. The background scan worker verifies the recovery phrase against the wallet's viewing key and keeps it; the calling thread keeps no copy and spends post no phrase. Loading another tab's save, rescan and reset scan keep the phrase after the worker verifies it again against the reloaded wallet's viewing key. Lock and close also refuse an unlock still in progress, and an unlock that rejects leaves no phrase behind. Lock, close, a scan-worker restart, a failed re-check or loading a different wallet leave the wallet locked. `createWallet` rejects the option where it starts no scan worker: Node, or a call made inside a Web Worker. The default `seedHome: "caller"` is unchanged.

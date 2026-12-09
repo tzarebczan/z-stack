@@ -5248,6 +5248,61 @@ fn map_funds_err(msg: String) -> EngineError {
 mod tests {
     use super::*;
 
+    /// The native send looks the spending account up by the seed's full UFVK,
+    /// as the web wallet does. zcash_client_sqlite matches it to a wallet
+    /// restored from an Orchard-only UFVK (imported the way
+    /// `restore_ufvk_with_birthday` imports it), and not to another seed.
+    #[test]
+    fn orchard_only_ufvk_account_is_found_by_its_seed_ufvk() {
+        use zcash_address::unified::{Encoding, Fvk, Ufvk};
+        let seed_ufvk = |phrase: &str| {
+            let seed = bip39::Mnemonic::parse_normalized(phrase)
+                .unwrap()
+                .to_seed("");
+            UnifiedSpendingKey::from_seed(&ZNetwork::Regtest, &seed, Zip32AccountId::ZERO)
+                .unwrap()
+                .to_unified_full_viewing_key()
+        };
+        let full = seed_ufvk(
+            "legal winner thank year wave sausage worth useful legal winner thank yellow",
+        );
+        let orchard_only = UnifiedFullViewingKey::decode(
+            &ZNetwork::Regtest,
+            &Ufvk::try_from_items(vec![Fvk::Orchard(full.orchard().unwrap().to_bytes())])
+                .unwrap()
+                .encode(&zcash_protocol::consensus::NetworkType::Regtest),
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open_wallet_db(&dir.path().join("data.sqlite"), ZNetwork::Regtest).unwrap();
+        init_wallet_db(&mut db, None).unwrap();
+        let birthday = AccountBirthday::from_parts(
+            zcash_client_backend::data_api::chain::ChainState::empty(
+                1.into(),
+                zcash_primitives::block::BlockHash([1; 32]),
+            ),
+            None,
+        );
+        let imported = db
+            .import_account_ufvk(
+                "primary",
+                &orchard_only,
+                &birthday,
+                AccountPurpose::Spending { derivation: None },
+                Some("z-stack-ufvk"),
+            )
+            .unwrap()
+            .id();
+        let found =
+            |ufvk: &UnifiedFullViewingKey| db.get_account_for_ufvk(ufvk).unwrap().map(|a| a.id());
+        assert_eq!(found(&full), Some(imported));
+        assert_eq!(found(&orchard_only), Some(imported));
+        assert_eq!(
+            found(&seed_ufvk(crate::keys::REGTEST_FAUCET_MNEMONIC)),
+            None
+        );
+    }
+
     #[test]
     fn only_a_definitive_miss_marks_a_transaction_unrecognized() {
         // Zaino 0.10 wraps the node's error in an Internal status.
