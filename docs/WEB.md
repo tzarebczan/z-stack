@@ -99,7 +99,9 @@ wallet transaction IDs. Remote transparent-address lookups require explicit
 opt-in. Public all-pool and memo ranges depend on a separately supported gateway
 protocol; they never silently fall back to selective lookups.
 
-Spending seeds use session memory and optional encrypted vaults. Passkey PRF,
+Spending seeds use session memory and optional encrypted vaults. With
+`seedHome: "session"`, that memory is the background scan worker's rather than
+the page's; see [spending seed](SDK.md#spending-seed). Passkey PRF,
 challenges, user verification, and record encryption belong in `@z-stack/passkey`.
 The SDK's seed adapter does not implement application login or an off-device
 backup service. See [security and privacy](SECURITY.md) and
