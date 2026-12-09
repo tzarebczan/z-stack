@@ -132,10 +132,11 @@ export type WalletOptions = {
    *   the proving worker on each spend.
    * - `"session"`: the background scan worker verifies it against the
    *   wallet's viewing key and keeps it; this thread keeps no copy and spends
-   *   send no phrase. `create` still returns the new phrase once. Locking,
-   *   closing, a scan-worker restart, loading another tab's save, rescan and
-   *   reset scan all leave the wallet locked; unlock again to spend. Requires
-   *   Web Workers: `createWallet` rejects where the scan worker cannot run.
+   *   send no phrase. `create` still returns the new phrase once. Adopting
+   *   another tab's save keeps the phrase only if it re-verifies against the
+   *   reloaded wallet. Locking, closing, a scan-worker restart, or loading a
+   *   different wallet leave it locked; unlock again to spend. Requires Web
+   *   Workers: `createWallet` rejects where the scan worker cannot run.
    *
    * Either way `unlockPolicy` still decides how long an unlock lasts.
    */

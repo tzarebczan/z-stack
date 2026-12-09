@@ -1305,9 +1305,7 @@ export function createWasmClient(
             assertSource(operation, source);
             epoch = stateEpoch;
             const baseKey = savedKeySeen;
-            // Session home: rebuilding scan state locks the wallet, like any
-            // other reload of the worker's wallet. Unlock again to spend.
-            dropWorkerSeed(source);
+            // Same wallet and keys: a session-home phrase stays held.
             await source.rescanFrom(height);
             // The session survives, but its replacement trees no longer contain
             // the cached roots. A rollback may safely fetch those roots again.
@@ -1326,7 +1324,8 @@ export function createWasmClient(
             // wallet_changed already adopted the other tab's committed snapshot.
             // Close/forget/replacement have retired this source; never revive it.
             if (backup && !operation.signal.aborted && source === session && stateEpoch === epoch) {
-              try { await source.fromSnapshot(backup); }
+              // The same wallet's own backup: the worker re-verifies its phrase.
+              try { await source.fromSnapshot(backup, { keepSeed: true }); }
               catch { retireFailedSession(source); }
             }
             throw error;
@@ -1339,7 +1338,8 @@ export function createWasmClient(
     },
     resetScan: async () => {
       assertReplacementSaved();
-      dropWorkerSeed();
+      // Resetting in place keeps a session-home phrase. Rebuilding the wallet
+      // (below) replaces it in the worker, which locks.
       // Transfer this handle to a new owner before aborting its old owner. Other
       // clients and in-flight proofs are invalidated; the handle we reset survives.
       const previous = currentSession();

@@ -82,8 +82,8 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
     let scanned = 0;
     try {
       await ctx.refreshIfStale(source, operation);
-      // Adopting another tab's save reloads the worker's wallet, which locks a
-      // session-home phrase. Stop here rather than prove and roll back.
+      // Adopting another tab's save re-verifies a session-home phrase against
+      // the reloaded wallet; a failed check locks. Stop here rather than prove.
       if (seed === WORKER_HELD_SEED && !ctx.hasSeed()) throw new Error(lockedMessage(kind));
       // The transaction expires 40 blocks past the scanned height. Far behind the
       // tip, the node would reject it as expired while its inputs stay reserved.

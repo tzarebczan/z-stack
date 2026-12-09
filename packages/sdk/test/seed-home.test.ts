@@ -23,14 +23,16 @@ const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(reso
 before(async () => initialize({ wasmModule: readFileSync(new URL("../src/generated/z_wasm_bg.wasm", import.meta.url)),
   prewarmProveWorker: false, prewarmProvingKey: false }));
 
-type State = { address: string; pending: boolean; viewOnly: boolean };
+/** `owner` is the phrase whose viewing key this wallet has (default `words`). */
+type State = { address: string; pending: boolean; viewOnly: boolean; owner?: string };
 type Handle = ReturnType<typeof makeHandle>;
 
-/** Engine-shaped wallet whose viewing key matches `words` only. */
+/** Engine-shaped wallet whose viewing key matches its `owner` phrase only. */
 function makeHandle(initial: State, ufvk: string, failProof: { next: boolean }) {
   const state = { ...initial };
+  const owner = () => state.owner ?? words;
   const prove = (secret: string) => {
-    if (secret !== words) throw new Error("seed does not match this wallet");
+    if (secret !== owner()) throw new Error("seed does not match this wallet");
     if (failProof.next) { failProof.next = false; throw new Error("insufficient funds for this fixture"); }
     state.pending = true;
     return JSON.stringify({ hex: "synthetic-transaction", txid });
@@ -51,7 +53,7 @@ function makeHandle(initial: State, ufvk: string, failProof: { next: boolean }) 
     pendingSubmissions: () => JSON.stringify(state.pending ? [{ txid, hex: "synthetic-transaction" }] : []),
     memoEnhancementTxids: () => "[]",
     attachSeed(secret: string) {
-      if (secret !== words) throw new Error("those words do not match this wallet's viewing key");
+      if (secret !== owner()) throw new Error("those words do not match this wallet's viewing key");
       state.viewOnly = false;
     },
     proveSend: (secret: string) => prove(secret),
@@ -340,38 +342,61 @@ test("seedHome session: a replaced scan worker reports locked and never receives
   assert.equal(wallet.hasSpendingSeed(), true);
 });
 
-test("seedHome session: another tab's save, rescan and reset scan leave the wallet locked", async t => {
+/** Another tab saves the same wallet generation with `state`. */
+async function otherTabSaves(f: Fixture, state: State) {
+  const record = await readSavedSnapshotRecord();
+  assert.ok(record);
+  await saveWalletSnapshot(encode(state), { network: "regtest", unifiedAddress: state.address,
+    ufvk: f.ufvk, birthdayHeight: 1, scannedHeight: 10, balance: { totalAvailable: 10, orchardAvailable: 10 } }, () => true, record.generation, record.key);
+}
+
+test("seedHome session: another tab's save, rescan and reset scan keep the phrase after re-checking it", async t => {
   const f = fixture(t);
   const worker = await f.worker();
   const wallet = await f.open({ seedHome: "session", unlockPolicy: "session" });
   await wallet.create({ birthday: 1 });
   assert.equal(wallet.hasSpendingSeed(), true);
 
-  // Another tab saves the same wallet generation.
-  const record = await readSavedSnapshotRecord();
-  assert.ok(record);
-  await saveWalletSnapshot(encode({ address: "other-tab", pending: false, viewOnly: false }), { network: "regtest", unifiedAddress: "other-tab",
-    ufvk: f.ufvk, birthdayHeight: 1, scannedHeight: 10, balance: { totalAvailable: 10, orchardAvailable: 10 } }, () => true, record.generation, record.key);
-  await assert.rejects(wallet.send("fixture", "0.00005"), code("seed_locked"));
-  assert.equal(worker.log.filter(m => m.op === "fromSnapshot").at(-1)?.keepSeed, undefined, "adopting a save does not carry the phrase over");
-  assert.equal(worker.log.some(m => m.op === "prove"), false, "the spend stops before proving");
-  assert.equal(worker.seed.held(), false);
-  assert.equal(wallet.hasSpendingSeed(), false);
-  assert.equal((await wallet.getWallet()).unifiedAddress, "other-tab");
-
-  await wallet.unlock(words);
+  await otherTabSaves(f, { address: "other-tab", pending: false, viewOnly: false });
+  const sent = await wallet.send("fixture", "0.00005");
+  assert.equal(sent.txid, txid, "a spend after another tab's save still proves");
+  const adopted = worker.log.filter(m => m.op === "fromSnapshot");
+  assert.equal(adopted.at(-1)?.keepSeed, true, "adopting the save asks the worker to re-check its phrase");
+  assert.equal(worker.wallet!.state.address, "other-tab", "the proof ran on the adopted wallet");
+  assert.equal(worker.seed.held(), true);
   assert.equal(wallet.hasSpendingSeed(), true);
+  assert.deepEqual(worker.phraseMessages(), ["create", "holdSeed"], "keeping it needed no new hand-off");
+
+  worker.wallet!.state.pending = false; // the fixture payment confirmed
   await wallet.rescan({ birthday: 1 });
   await settle();
-  assert.equal(worker.seed.held(), false, "rescan locks");
-  assert.equal(wallet.hasSpendingSeed(), false);
-
-  await wallet.unlock(words);
+  assert.equal(worker.seed.held(), true, "rescan keeps the phrase");
   assert.equal(wallet.hasSpendingSeed(), true);
+
   await wallet.resetScan();
   await settle();
-  assert.equal(worker.seed.held(), false, "reset scan locks");
+  assert.equal(worker.seed.held(), true, "reset scan in place keeps the phrase");
+  assert.equal(wallet.hasSpendingSeed(), true);
+  assert.equal(holdsCallerSeed(wallet), false);
+});
+
+test("seedHome session: another tab's save with a different viewing key locks", async t => {
+  const f = fixture(t);
+  const worker = await f.worker();
+  const wallet = await f.open({ seedHome: "session", unlockPolicy: "session" });
+  await wallet.create({ birthday: 1 });
+  assert.equal(wallet.hasSpendingSeed(), true);
+
+  await otherTabSaves(f, { address: "other-key", pending: false, viewOnly: false, owner: otherWords });
+  await assert.rejects(wallet.send("fixture", "0.00005"), code("seed_locked"));
+  assert.equal(worker.log.filter(m => m.op === "fromSnapshot").at(-1)?.keepSeed, true);
+  assert.equal(worker.log.some(m => m.op === "prove"), false, "the spend stops before proving");
+  assert.equal(worker.seed.held(), false, "the phrase failed the re-check and was dropped");
   assert.equal(wallet.hasSpendingSeed(), false);
+  assert.equal((await wallet.getWallet()).unifiedAddress, "other-key");
+  await assert.rejects(wallet.unlock(words), /do not match/);
+  assert.equal(wallet.hasSpendingSeed(), false);
+  assert.equal(holdsCallerSeed(wallet), false);
 });
 
 test("seedHome session: loading a replaced wallet generation and close both clear the phrase", async t => {

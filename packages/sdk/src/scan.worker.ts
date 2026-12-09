@@ -144,7 +144,7 @@ type Req = {
   txid?: string;
   trustedEndHashHex?: string;
   binarySnapshot?: boolean;
-  /** `seedHome: "session"`: re-verify and keep the held phrase across this restore. */
+  /** `seedHome: "session"`: reloading the same wallet; keep the held phrase if it re-verifies. */
   keepSeed?: boolean;
   /** `seedHome: "session"`: prove with the phrase this worker holds. */
   heldSeed?: boolean;

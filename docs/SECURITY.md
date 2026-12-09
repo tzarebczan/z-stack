@@ -54,9 +54,11 @@ buffers where possible and limit the lifetime of secret strings.
   worker, which verifies it against the wallet's viewing key and keeps it; the
   calling thread keeps no copy and spends post no phrase. `create` still returns
   a new phrase once, and passphrase or passkey vaults still decrypt on the page
-  (WebAuthn needs it) before the phrase is forwarded and dropped. A scan-worker
-  restart, loading another tab's save, rescan or reset scan leaves the wallet
-  locked until the next unlock; with `"each-spend"` the worker drops the seed
+  (WebAuthn needs it) before the phrase is forwarded and dropped. Loading another
+  tab's save, rescan and reset scan keep the seed only after the worker verifies
+  it again against the reloaded wallet's viewing key; a failed check, a
+  scan-worker restart or loading a different wallet leaves the wallet locked
+  until the next unlock. With `"each-spend"` the worker drops the seed
   after each proof. `"session"` requires Web Workers and fails at
   `createWallet()` without them rather than falling back to the page. It narrows
   where the seed lives in memory; it does not protect against script running in

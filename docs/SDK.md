@@ -282,10 +282,11 @@ dropped. The scan worker proves every software spend (`send`, `sendTex`,
 `sendTransparent`, `shield`, automatic shielding) on either the single- or
 multi-threaded engine; with `unlockPolicy: "each-spend"` it drops the seed when
 each proof finishes. `hasSpendingSeed()` reports whether the current scan worker
-holds a seed. `lock()` and `close()` clear it. A scan-worker restart, loading
-another tab's save, `rescan` and `resetScan` leave the wallet locked: unlock
-again to spend. A failed proof that rolls back to its own pre-spend state keeps
-the seed after the worker verifies it again. `createWallet()` rejects
+holds a seed. `lock()` and `close()` clear it. Loading another tab's save,
+`rescan`, `resetScan` and a failed proof that rolls back to its pre-spend state
+keep the seed, but only after the worker verifies it again against the reloaded
+wallet's viewing key. If that check fails, the scan worker restarts, or a
+different wallet loads, the wallet is locked: unlock again to spend. `createWallet()` rejects
 `"session"` where the scan worker cannot run (no Web Workers), rather than
 keeping the seed on the page. If the scan worker is unavailable later, `create`,
 `restore` and `unlock` reject with `seed_locked` for the same reason. The option does not change hardware wallets,

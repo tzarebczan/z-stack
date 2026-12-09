@@ -27,8 +27,8 @@ export const NO_HELD_SEED = "re-enter spending seed to spend (the scan worker ho
 
 /**
  * Scan-worker state for `seedHome: "session"`. The phrase is bound to the
- * wallet it was verified against: replacing that wallet drops it, and only an
- * explicit restore of the same wallet's own backup re-verifies and keeps it.
+ * wallet it was verified against: replacing that wallet drops it, unless the
+ * caller reloads the same wallet (`keep`) and the phrase verifies against it.
  * JavaScript strings cannot be zeroized; dropping clears the only reference.
  */
 export function createWorkerSeed() {
