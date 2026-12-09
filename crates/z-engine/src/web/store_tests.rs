@@ -3754,3 +3754,292 @@ fn apply_private_tx_bucket_rejects_single_block_when_chain_has_10_blocks() {
     .to_string();
     assert_eq!(w.apply_private_tx_bucket(&trailing_full).unwrap(), 0);
 }
+
+use super::super::write::ACCOUNT;
+use secrecy::SecretVec;
+use zcash_protocol::consensus::NetworkType;
+
+/// Seed phrase for the Orchard-only view-only wallet; not the faucet's.
+const ORCHARD_ONLY_PHRASE: &str =
+    "legal winner thank year wave sausage worth useful legal winner thank yellow";
+
+/// Orchard-only UFVK for `phrase`'s ZIP-32 account 0: the viewing key an app
+/// that exports only Orchard viewing hands `restoreUfvk`.
+fn orchard_only_ufvk(phrase: &str) -> String {
+    use zcash_address::unified::{Encoding, Fvk, Ufvk};
+    let full = account_from_mnemonic(phrase, Network::Regtest, 0).unwrap();
+    let full = UnifiedFullViewingKey::decode(&Network::Regtest, &full.ufvk).unwrap();
+    Ufvk::try_from_items(vec![Fvk::Orchard(full.orchard().unwrap().to_bytes())])
+        .unwrap()
+        .encode(&NetworkType::Regtest)
+}
+
+/// The full UFVK the backend derives from `phrase`'s spending key, which is
+/// what it looks the spending account up by.
+fn seed_ufvk(phrase: &str) -> UnifiedFullViewingKey {
+    zcash_keys::keys::UnifiedSpendingKey::from_seed(
+        &Network::Regtest,
+        &phrase_seed(phrase),
+        zip32::AccountId::ZERO,
+    )
+    .unwrap()
+    .to_unified_full_viewing_key()
+}
+
+fn phrase_seed(phrase: &str) -> [u8; 64] {
+    bip39::Mnemonic::parse_normalized(phrase)
+        .unwrap()
+        .to_seed("")
+}
+
+/// A view-only wallet restored from `ufvk` holding one spendable 0.5 ZEC
+/// Orchard note, plus the faucet wallet that paid it. An Orchard-only account
+/// has no transparent key to shield from, so it is funded by a payment.
+#[cfg(feature = "transparent-inputs")]
+fn view_only_wallet_with_orchard_note(ufvk: &str) -> (WebWallet, WebWallet) {
+    let mut source = wallet();
+    let mut w = WebWallet::from_ufvk(Network::Regtest, ufvk, 1, 0).unwrap();
+    assert!(w.view_only());
+    for x in [&mut source, &mut w] {
+        let b1 = empty_block(1, vec![0; 32]);
+        let b2 = empty_block(2, b1.hash.clone());
+        x.apply_compact_blocks_blob(&super::super::encode_delimited([b1, b2]))
+            .unwrap();
+    }
+    source.apply_utxos_json(
+        r#"{"utxos":[{"txid":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","index":0,"script":"76a914d3c0870e8e13a9ec320f1280889127aa15a4c0a188ac","valueZat":625000000,"height":1,"address":"tmV1zYhR2xisn6VWdCNKHpeD4S7L1U1nPH6"}]}"#,
+    )
+    .unwrap();
+    crate::web::scan_address_fixture_structure(&mut source);
+    let shield = source.prove_shield(REGTEST_FAUCET_MNEMONIC, 1).unwrap();
+    source.apply_mined_raw_tx(&shield, 1).unwrap();
+    w.apply_mined_raw_tx(&shield, 1).unwrap();
+    let payment = source
+        .prove_send(REGTEST_FAUCET_MNEMONIC, w.unified_address(), "0.5", None)
+        .unwrap();
+    source.apply_mined_raw_tx(&payment, 2).unwrap();
+    w.apply_mined_raw_tx(&payment, 2).unwrap();
+    assert_eq!(w.balance().orchard_available, 50_000_000);
+    (w, source)
+}
+
+#[cfg(feature = "transparent-inputs")]
+fn verified_tx(w: &WebWallet, raw: &[u8]) -> Transaction {
+    let tx = Transaction::read(
+        raw,
+        zcash_protocol::consensus::BranchId::for_height(
+            &Network::Regtest,
+            BlockHeight::from_u32(w.scanned_height + 1),
+        ),
+    )
+    .unwrap();
+    let vk = orchard::circuit::VerifyingKey::build(
+        orchard::circuit::OrchardCircuitVersion::FixedPostNu6_2,
+    );
+    tx.orchard_bundle()
+        .expect("orchard spend")
+        .verify_proof(&vk)
+        .unwrap();
+    tx
+}
+
+/// A wallet restored from an Orchard-only UFVK is unlocked by its phrase,
+/// whose full UFVK covers the stored one, and must then be able to spend:
+/// the backend finds the spending account by that full UFVK.
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn orchard_only_ufvk_wallet_sends_shielded_with_its_phrase() {
+    let ufvk = orchard_only_ufvk(ORCHARD_ONLY_PHRASE);
+    assert_ne!(
+        ufvk,
+        account_from_mnemonic(ORCHARD_ONLY_PHRASE, Network::Regtest, 0)
+            .unwrap()
+            .ufvk,
+        "fixture must be narrower than the phrase's full UFVK"
+    );
+    let (mut w, source) = view_only_wallet_with_orchard_note(&ufvk);
+    w.attach_seed(ORCHARD_ONLY_PHRASE).unwrap();
+    let raw = w
+        .prove_send(ORCHARD_ONLY_PHRASE, source.unified_address(), "0.1", None)
+        .unwrap();
+    let tx = verified_tx(&w, &raw);
+    assert!(tx.transparent_bundle().is_none());
+    assert_eq!(w.balance().orchard_available, 0, "spent note is reserved");
+    assert!(w.balance().total_pending > 0, "change is pending");
+    assert_eq!(
+        w.history_matching(1, None, Some(&tx.txid().to_string()))
+            .len(),
+        1
+    );
+}
+
+/// The swap path: `sendTransparent` to a t-address from an Orchard-only
+/// UFVK wallet unlocked with its phrase.
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn orchard_only_ufvk_wallet_sends_to_a_transparent_address_with_its_phrase() {
+    use transparent::address::TransparentAddress;
+    use zcash_keys::encoding::encode_transparent_address_p;
+    let recipient = TransparentAddress::PublicKeyHash([42; 20]);
+    let destination = encode_transparent_address_p(&Network::Regtest, &recipient);
+    let (mut w, _) = view_only_wallet_with_orchard_note(&orchard_only_ufvk(ORCHARD_ONLY_PHRASE));
+    w.attach_seed(ORCHARD_ONLY_PHRASE).unwrap();
+    let fee = w.estimate_transparent_fee(&destination, "0.1").unwrap();
+    let raw = w
+        .prove_transparent_send(ORCHARD_ONLY_PHRASE, &destination, "0.1", Some(fee))
+        .unwrap();
+    let tx = verified_tx(&w, &raw);
+    let transparent = tx.transparent_bundle().expect("transparent output");
+    assert!(transparent.vin.is_empty(), "no transparent inputs");
+    assert_eq!(transparent.vout.len(), 1);
+    assert_eq!(transparent.vout[0].recipient_address(), Some(recipient));
+    assert_eq!(u64::from(transparent.vout[0].value()), 10_000_000);
+    let change = 50_000_000 - 10_000_000 - fee;
+    assert_eq!(w.balance().total_pending, change);
+    w.apply_mined_raw_tx(&raw, 3).unwrap();
+    assert_eq!(
+        w.balance().orchard_available,
+        change,
+        "change to the Orchard-only account is recognized"
+    );
+}
+
+/// Covering is not "any phrase": another seed's UFVK lacks the stored
+/// Orchard item, so unlock and both spend paths refuse it and reserve nothing.
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn orchard_only_ufvk_wallet_refuses_a_foreign_phrase() {
+    let (mut w, source) =
+        view_only_wallet_with_orchard_note(&orchard_only_ufvk(ORCHARD_ONLY_PHRASE));
+    let before = w.to_snapshot().unwrap();
+    assert!(w.attach_seed(REGTEST_FAUCET_MNEMONIC).is_err());
+    assert!(w.view_only());
+    for err in [
+        w.prove_send(
+            REGTEST_FAUCET_MNEMONIC,
+            source.unified_address(),
+            "0.1",
+            None,
+        )
+        .unwrap_err(),
+        w.prove_transparent_send(
+            REGTEST_FAUCET_MNEMONIC,
+            crate::keys::REGTEST_FAUCET_TRANSPARENT,
+            "0.1",
+            None,
+        )
+        .unwrap_err(),
+    ] {
+        assert!(
+            err.to_string().contains("do not match this wallet"),
+            "{err}"
+        );
+    }
+    assert_eq!(w.to_snapshot().unwrap(), before);
+}
+
+/// A ZIP-320 TEX send needs ephemeral transparent addresses from the wallet's
+/// own viewing key. An Orchard-only UFVK has none, so even with the right
+/// phrase the send fails closed rather than paying through addresses derived
+/// only from the seed, which the wallet could not watch.
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn orchard_only_ufvk_wallet_refuses_a_tex_send_without_changing_state() {
+    use zcash_address::{ToAddress, ZcashAddress};
+    let tex = ZcashAddress::from_tex(NetworkType::Regtest, [3; 20]).to_string();
+    let (mut w, _) = view_only_wallet_with_orchard_note(&orchard_only_ufvk(ORCHARD_ONLY_PHRASE));
+    w.attach_seed(ORCHARD_ONLY_PHRASE).unwrap();
+    let before = w.to_snapshot().unwrap();
+    let err = w
+        .prove_tex_send(ORCHARD_ONLY_PHRASE, &tex, "0.1", None)
+        .unwrap_err();
+    assert!(err.to_string().contains("transparent viewing key"), "{err}");
+    // Proposing builds witness trees; nothing else may change.
+    assert_eq!(
+        leaves_and_metadata(w.to_snapshot().unwrap()),
+        leaves_and_metadata(before)
+    );
+    assert_eq!(w.balance().orchard_available, 50_000_000);
+}
+
+/// Account lookup and seed validation follow the unlock rule: a seed's UFVK
+/// identifies the account when it carries every stored item, identical.
+#[test]
+fn account_lookup_and_seed_validation_accept_a_covering_seed_ufvk() {
+    use zcash_address::unified::{Encoding, Fvk, Ufvk};
+    use zcash_client_backend::data_api::{Account, WalletRead};
+    let id = |w: &WebWallet, ufvk: &UnifiedFullViewingKey| {
+        w.get_account_for_ufvk(ufvk).unwrap().map(|a| a.id())
+    };
+    let seed = |phrase: &str| SecretVec::new(phrase_seed(phrase).to_vec());
+    let orchard_only = orchard_only_ufvk(ORCHARD_ONLY_PHRASE);
+    let narrow = UnifiedFullViewingKey::decode(&Network::Regtest, &orchard_only).unwrap();
+    let full = seed_ufvk(ORCHARD_ONLY_PHRASE);
+    let foreign = seed_ufvk(REGTEST_FAUCET_MNEMONIC);
+    // This phrase's Orchard item with another seed's Sapling item.
+    let mixed = UnifiedFullViewingKey::decode(
+        &Network::Regtest,
+        &Ufvk::try_from_items(vec![
+            Fvk::Orchard(full.orchard().unwrap().to_bytes()),
+            Fvk::Sapling(foreign.sapling().unwrap().to_bytes()),
+        ])
+        .unwrap()
+        .encode(&NetworkType::Regtest),
+    )
+    .unwrap();
+
+    let view_only = WebWallet::from_ufvk(Network::Regtest, &orchard_only, 1, 0).unwrap();
+    assert_eq!(id(&view_only, &full), Some(ACCOUNT), "covering seed UFVK");
+    assert_eq!(id(&view_only, &narrow), Some(ACCOUNT), "exact UFVK");
+    assert_eq!(id(&view_only, &mixed), Some(ACCOUNT), "stored item present");
+    assert_eq!(id(&view_only, &foreign), None);
+    assert!(view_only
+        .validate_seed(ACCOUNT, &seed(ORCHARD_ONLY_PHRASE))
+        .unwrap());
+    assert!(!view_only
+        .validate_seed(ACCOUNT, &seed(REGTEST_FAUCET_MNEMONIC))
+        .unwrap());
+    assert!(!view_only
+        .validate_seed(ACCOUNT + 1, &seed(ORCHARD_ONLY_PHRASE))
+        .unwrap());
+
+    // A full-key wallet still needs every one of its items.
+    let spending = WebWallet::from_account(
+        account_from_mnemonic(ORCHARD_ONLY_PHRASE, Network::Regtest, 0).unwrap(),
+        1,
+    )
+    .unwrap();
+    assert_eq!(id(&spending, &full), Some(ACCOUNT));
+    assert_eq!(
+        id(&spending, &narrow),
+        None,
+        "missing Sapling and transparent"
+    );
+    assert_eq!(id(&spending, &mixed), None, "different Sapling item");
+    assert_eq!(id(&spending, &foreign), None);
+    assert!(spending
+        .validate_seed(ACCOUNT, &seed(ORCHARD_ONLY_PHRASE))
+        .unwrap());
+    assert!(!spending
+        .validate_seed(ACCOUNT, &seed(REGTEST_FAUCET_MNEMONIC))
+        .unwrap());
+
+    // Hardware accounts spend only on their device; only their exact key
+    // identifies them.
+    let hardware = WebWallet::from_hardware(
+        Network::Regtest,
+        &orchard_only,
+        1,
+        HardwareAccount {
+            device: "keystone".into(),
+            seed_fingerprint: crate::keys::seed_fingerprint(ORCHARD_ONLY_PHRASE).unwrap(),
+            account_index: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!(id(&hardware, &narrow), Some(ACCOUNT));
+    assert_eq!(id(&hardware, &full), None);
+    assert!(!hardware
+        .validate_seed(ACCOUNT, &seed(ORCHARD_ONLY_PHRASE))
+        .unwrap());
+}

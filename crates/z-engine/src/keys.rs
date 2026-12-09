@@ -447,13 +447,23 @@ pub fn derived_ufvk_covers(network: Network, derived: &str, stored: &str) -> Res
         .map_err(|e| EngineError::Message(format!("derived ufvk: {e}")))?;
     let stored_key = UnifiedFullViewingKey::decode(&network, stored)
         .map_err(|e| EngineError::Message(format!("stored ufvk: {e}")))?;
-    if derived_key.subsumes_ufvk(&stored_key) {
+    if ufvk_covers(&derived_key, &stored_key) {
         Ok(())
     } else {
         Err(EngineError::Message(
             "those words do not match this wallet's viewing key".into(),
         ))
     }
+}
+
+/// True when `derived` has every FVK item in `stored`, each identical. A
+/// wallet restored from a narrower UFVK (for example Orchard-only) is covered
+/// by its seed's full UFVK. A stored key with no Orchard, Sapling or
+/// transparent item is covered by nothing.
+pub fn ufvk_covers(derived: &UnifiedFullViewingKey, stored: &UnifiedFullViewingKey) -> bool {
+    let has_known_item =
+        stored.orchard().is_some() || stored.sapling().is_some() || stored.transparent().is_some();
+    has_known_item && derived.subsumes_ufvk(stored)
 }
 
 /// WASM proving has no Sapling params — destinations must have an Orchard receiver.
@@ -693,6 +703,38 @@ mod tests {
         let other = generate_mnemonic().unwrap();
         let other_acct = account_from_mnemonic(&other, Network::Regtest, 0).unwrap();
         assert!(derived_ufvk_covers(Network::Regtest, &other_acct.ufvk, &acct.ufvk).is_err());
+    }
+
+    #[test]
+    fn ufvk_covers_needs_every_stored_item() {
+        use zcash_address::unified::{Encoding, Fvk, Ufvk};
+        use zcash_protocol::consensus::NetworkType;
+        let decode = |items: Vec<Fvk>| {
+            let encoded = Ufvk::try_from_items(items)
+                .unwrap()
+                .encode(&NetworkType::Regtest);
+            UnifiedFullViewingKey::decode(&Network::Regtest, &encoded).unwrap()
+        };
+        let key = |phrase: &str| {
+            let acct = account_from_mnemonic(phrase, Network::Regtest, 0).unwrap();
+            UnifiedFullViewingKey::decode(&Network::Regtest, &acct.ufvk).unwrap()
+        };
+        let full = key(REGTEST_FAUCET_MNEMONIC);
+        let other = key(&generate_mnemonic().unwrap());
+        let orchard = Fvk::Orchard(full.orchard().unwrap().to_bytes());
+        let orchard_only = decode(vec![orchard.clone()]);
+        assert!(ufvk_covers(&full, &full));
+        assert!(ufvk_covers(&full, &orchard_only));
+        assert!(!ufvk_covers(&orchard_only, &full));
+        assert!(!ufvk_covers(&other, &orchard_only));
+        // Same Orchard item, another seed's Sapling item.
+        let mixed = decode(vec![
+            orchard,
+            Fvk::Sapling(other.sapling().unwrap().to_bytes()),
+        ]);
+        assert!(ufvk_covers(&mixed, &orchard_only));
+        assert!(!ufvk_covers(&full, &mixed));
+        assert!(!ufvk_covers(&mixed, &full));
     }
 
     #[test]

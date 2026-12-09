@@ -104,6 +104,24 @@ impl WebWallet {
         })
     }
 
+    /// Whether `ufvk` identifies this wallet's account. The backend looks the
+    /// spending account up by the seed's full UFVK, so this follows the unlock
+    /// rule (`keys::derived_ufvk_covers`): every item of the stored UFVK must be
+    /// present and identical, and extra items are allowed, since a view-only
+    /// wallet may have been restored from a narrower UFVK such as Orchard-only.
+    /// A hardware account never spends with a seed, so only its exact UFVK
+    /// identifies it.
+    fn identifies_account(&self, ufvk: &UnifiedFullViewingKey) -> Result<bool, String> {
+        if ufvk.encode(&self.network) == self.ufvk() {
+            return Ok(true);
+        }
+        if self.hardware.is_some() {
+            return Ok(false);
+        }
+        let stored = self.decode_ufvk().map_err(|e| e.to_string())?;
+        Ok(crate::keys::ufvk_covers(ufvk, &stored))
+    }
+
     /// ZIP-32 derivation of a hardware account. PCZTs carry it so the device
     /// can check the spend keys are its own.
     fn hardware_derivation(&self) -> Result<Option<Zip32Derivation>, String> {
@@ -700,7 +718,7 @@ impl WalletRead for WebWallet {
         let zip = Zip32AccountId::try_from(self.account_index).unwrap_or(Zip32AccountId::ZERO);
         let usk = UnifiedSpendingKey::from_seed(&self.network, seed.expose_secret(), zip)
             .map_err(|e| format!("USK: {e:?}"))?;
-        Ok(usk.to_unified_full_viewing_key().encode(&self.network) == self.ufvk())
+        self.identifies_account(&usk.to_unified_full_viewing_key())
     }
 
     fn seed_relevance_to_derived_accounts(
@@ -714,7 +732,7 @@ impl WalletRead for WebWallet {
         &self,
         ufvk: &UnifiedFullViewingKey,
     ) -> Result<Option<Self::Account>, Self::Error> {
-        if ufvk.encode(&self.network) == self.ufvk() {
+        if self.identifies_account(ufvk)? {
             self.account().map(Some)
         } else {
             Ok(None)
