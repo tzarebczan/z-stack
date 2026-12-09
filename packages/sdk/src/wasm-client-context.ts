@@ -35,7 +35,7 @@ export interface WasmClientContext {
   /** A spend can start: caller-held phrase, or (session home) the live scan worker holds one. */
   hasSeed: () => boolean;
   /** Session home: ask a scan worker to clear its phrase. No-op otherwise. */
-  dropWorkerSeed: (source?: ScanSession | null) => void;
+  dropWorkerSeed: (source?: ScanSession | null, onlyHold?: number) => void;
   network: runtime.Network;
   currentSession: () => ScanSession | null;
   loadLock: Promise<boolean> | null;

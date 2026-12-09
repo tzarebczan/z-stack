@@ -79,6 +79,9 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
     // missed a second send that captured its own operation.
     if (runtime.runtimeState.spendingOperation) throw new WalletError("busy", "a wallet spend is already in progress");
     runtime.runtimeState.spendingOperation = operation.signal;
+    // Each-spend consumes the unlock this spend used, not one that starts
+    // while it runs.
+    const spentHold = seed === WORKER_HELD_SEED ? source.seedEpoch?.().hold : undefined;
     let scanned = 0;
     try {
       await ctx.refreshIfStale(source, operation);
@@ -391,7 +394,7 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
         runtime.runtimeState.moduleSpendingSeed = null;
         runtime.saveSessionSeed(null);
         // A spend that failed before proving left the worker's phrase in place.
-        ctx.dropWorkerSeed(source);
+        ctx.dropWorkerSeed(source, spentHold);
       }
     }
   }

@@ -6,7 +6,7 @@ import { createWallet, type Wallet, type WalletOptions } from "../src/create-wal
 import { memoryWalletStorage } from "../src/storage.ts";
 import { attachWasmBindings, callerSeedProbe } from "../src/wasm-client.ts";
 import { initialize, deriveAccount } from "../src/runtime.ts";
-import { attachScanWorker, forgetScanWorkerWallet, restartScanWorker } from "../src/scan-host.ts";
+import { attachScanWorker, forgetScanWorkerWallet, restartScanWorker, workerScanSession } from "../src/scan-host.ts";
 import { advanceWalletGeneration, readSavedSnapshotRecord, saveWalletSnapshot } from "../src/snapshot-storage.ts";
 import { runtimeState } from "../src/wasm-client-coordination.ts";
 import { createWorkerSeed, NO_HELD_SEED, proveOnWallet } from "../src/worker-seed.ts";
@@ -76,6 +76,8 @@ class SeedWorker extends EventTarget {
   seed = createWorkerSeed();
   wallet: Handle | null = null;
   terminated = 0;
+  /** Ops that fail once, the next time they arrive. */
+  failOnce = new Set<string>();
   constructor(readonly fixture: Fixture, readonly mode: "single-thread" | "multi-thread" = "single-thread") { super(); }
   postMessage(message: Posted) {
     this.log.push(message);
@@ -87,6 +89,7 @@ class SeedWorker extends EventTarget {
   replace(next: Handle | null, keep = false) { this.wallet = next; this.seed.replace(next, keep); }
   need(): Handle { if (!this.wallet) throw new Error("no wasm wallet in scan worker"); return this.wallet; }
   handle(m: Posted): Record<string, unknown> {
+    if (this.failOnce.delete(m.op)) throw new Error(`fixture: ${m.op} failed`);
     switch (m.op) {
       case "init": return { mode: this.mode, threads: 1 };
       case "create": this.replace(this.fixture.make()); return { ok: true };
@@ -115,6 +118,8 @@ class SeedWorker extends EventTarget {
       case "unverifiedTransparentHeights": return { json: "[]" };
       case "rescanFrom": return {};
       case "resetScan": return { ok: true };
+      case "privateTransparentSnapshot": return { snapshot: this.need().toSnapshot().slice().buffer, json: this.need().snapshotJson() };
+      case "privateTransparent": return { blob: new ArrayBuffer(0) };
       case "hardware":
         if (m.action === "rollback") { this.need().abandonExpired(); return { n: 1 }; }
         throw new Error(`fake scan worker: hardware ${String(m.action)}`);
@@ -397,6 +402,142 @@ test("seedHome session: another tab's save with a different viewing key locks", 
   await assert.rejects(wallet.unlock(words), /do not match/);
   assert.equal(wallet.hasSpendingSeed(), false);
   assert.equal(holdsCallerSeed(wallet), false);
+});
+
+/** Hold the real revision tracker's checkpoint gate until `release()`. */
+function holdCheckpointGate() {
+  const source = workerScanSession();
+  assert.ok(source?.commitPrivateTransparentCheckpoint, "the worker session is wrapped by trackScanRevision");
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const done = source.commitPrivateTransparentCheckpoint("fixture-checkpoint", async (_candidate, acknowledge) => {
+    await gate;
+    await acknowledge();
+  }, () => {}, async () => "preserve");
+  return { release, done };
+}
+const holdsSince = (worker: SeedWorker, mark: number) => worker.log.slice(mark).filter(m => m.op === "holdSeed").length;
+
+test("scan host refuses a hold queued behind a checkpoint when a lock lands first", async t => {
+  const f = fixture(t);
+  const worker = await f.worker();
+  const wallet = await f.open({ seedHome: "session", unlockPolicy: "session" });
+  await wallet.create({ birthday: 1 });
+  wallet.lock();
+  await settle();
+  const source = workerScanSession()!;
+  const checkpoint = holdCheckpointGate();
+  await settle();
+  const mark = worker.log.length;
+  // Captured before the wait, as the client does.
+  const holding = source.holdSeed!(words, { lockEpoch: source.seedEpoch!().lockEpoch });
+  await settle();
+  assert.equal(holdsSince(worker, mark), 0, "the hold waits behind the checkpoint gate");
+  await source.dropSeed!();
+  checkpoint.release();
+  await checkpoint.done;
+  assert.equal(await holding, null, "the stale hold is refused");
+  await settle();
+  assert.equal(holdsSince(worker, mark), 0, "the worker never received the phrase");
+  assert.equal(worker.seed.held(), false);
+  assert.equal(source.seedHeld!(), false);
+
+  // A hold issued after the lock goes through.
+  assert.equal(typeof await source.holdSeed!(words, { lockEpoch: source.seedEpoch!().lockEpoch }), "number");
+  assert.equal(worker.seed.held(), true);
+  assert.equal(source.seedHeld!(), true);
+});
+
+test("seedHome session: lock() while an unlock waits behind a transparent checkpoint stays locked", async t => {
+  const f = fixture(t);
+  const worker = await f.worker();
+  const wallet = await f.open({ seedHome: "session", unlockPolicy: "session" });
+  await wallet.create({ birthday: 1 });
+  wallet.lock();
+  await settle();
+  assert.equal(worker.seed.held(), false);
+
+  const checkpoint = holdCheckpointGate();
+  await settle();
+  const mark = worker.log.length;
+  const unlocking = wallet.unlock(words);
+  void unlocking.catch(() => {});
+  await settle();
+  assert.equal(holdsSince(worker, mark), 0, "the hold is queued behind the checkpoint");
+  wallet.lock();
+  checkpoint.release();
+  await checkpoint.done;
+  await assert.rejects(unlocking);
+  await settle();
+  assert.equal(worker.seed.held(), false, "the queued hold did not install the phrase after the lock");
+  assert.equal(wallet.hasSpendingSeed(), false);
+  await assert.rejects(wallet.send("fixture", "0.00005"), code("seed_locked"));
+  assert.equal(worker.log.some(m => m.op === "prove"), false);
+
+  // The lock refused only holds issued before it.
+  await wallet.unlock(words);
+  assert.equal(worker.seed.held(), true);
+  assert.equal(wallet.hasSpendingSeed(), true);
+});
+
+test("seedHome session: close() while an unlock waits behind a transparent checkpoint stays locked", async t => {
+  const f = fixture(t);
+  const worker = await f.worker();
+  const wallet = await f.open({ seedHome: "session", unlockPolicy: "session" });
+  await wallet.create({ birthday: 1 });
+  wallet.lock();
+  await settle();
+  const checkpoint = holdCheckpointGate();
+  await settle();
+  const unlocking = wallet.unlock(words);
+  void unlocking.catch(() => {});
+  await settle();
+  const closing = wallet.close();
+  checkpoint.release();
+  await checkpoint.done.catch(() => {});
+  await closing;
+  await assert.rejects(unlocking);
+  await settle();
+  assert.equal(worker.seed.held(), false);
+});
+
+test("seedHome session: an unlock that rejects after the worker took its phrase clears it", async t => {
+  const f = fixture(t);
+  const worker = await f.worker();
+  const wallet = await f.open({ seedHome: "session", unlockPolicy: "session" });
+  await wallet.create({ birthday: 1 });
+  wallet.lock();
+  await settle();
+  worker.failOnce.add("persistenceSnapshot");
+  await assert.rejects(wallet.unlock(words));
+  await settle();
+  assert.ok(worker.ops().includes("holdSeed"), "the worker verified and took the phrase first");
+  assert.equal(worker.seed.held(), false, "the rejected unlock dropped it again");
+  assert.equal(wallet.hasSpendingSeed(), false);
+});
+
+test("seedHome session: each-spend keeps an unlock that started while the spend ran", async t => {
+  const f = fixture(t);
+  const worker = await f.worker();
+  let submitted!: () => void;
+  const submitGate = new Promise<void>(resolve => { submitted = resolve; });
+  let submitting!: () => void;
+  const atSubmit = new Promise<void>(resolve => { submitting = resolve; });
+  const wallet = await f.open({ seedHome: "session",
+    server: { kind: "fixture", label: "offline", tip: async () => 10, blocks: async () => new Uint8Array(),
+      submit: async () => { submitting(); await submitGate; return txid; }, utxos: async () => [] } });
+  await wallet.create({ birthday: 1 });
+  await wallet.unlock(words);
+  const sending = wallet.send("fixture", "0.00005");
+  await atSubmit;
+  assert.equal(worker.seed.held(), false, "the proof consumed the first unlock");
+  await wallet.unlock(words);
+  assert.equal(worker.seed.held(), true);
+  submitted();
+  await sending;
+  await settle();
+  assert.equal(worker.seed.held(), true, "the spend's cleanup left the newer unlock alone");
+  assert.equal(wallet.hasSpendingSeed(), true);
 });
 
 test("seedHome session: loading a replaced wallet generation and close both clear the phrase", async t => {

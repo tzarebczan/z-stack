@@ -137,9 +137,20 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
    * Worker only (`seedHome: "session"`): verify the phrase against the loaded
    * wallet's viewing key and keep it in the worker. The host keeps no copy.
    */
-  holdSeed?: (mnemonic: string) => Promise<void>;
-  /** Worker only: clear the held phrase. Ordered after earlier requests. */
-  dropSeed?: () => Promise<void>;
+  holdSeed?: (mnemonic: string, options?: { lockEpoch?: number }) => Promise<number | null>;
+  /**
+   * Worker only: clear the held phrase. Ordered after earlier requests. A plain
+   * drop is a lock: it also refuses every hold whose `lockEpoch` predates it,
+   * including one still queued behind a checkpoint. `onlyHold` clears only if
+   * no hold reached the worker after that one, and refuses nothing.
+   */
+  dropSeed?: (options?: { onlyHold?: number }) => Promise<void>;
+  /**
+   * Worker only, synchronous. `lockEpoch`: pass to `holdSeed`, captured before
+   * any wait, so a lock that lands first refuses the hold. `hold`: the id of
+   * the latest hold sent to the worker, for `dropSeed({ onlyHold })`.
+   */
+  seedEpoch?: () => { lockEpoch: number; hold: number };
   /**
    * Worker only: whether this worker generation holds a verified phrase for
    * its current wallet, as of its latest reply. A restarted worker is a new
@@ -896,6 +907,11 @@ export function workerScanSession(): ScanSession | null {
   const settleSeed = (change: number, held: unknown) => {
     if (change === seedChanges) seedHeld = held === true;
   };
+  // Locks and holds, counted when they reach this host (past any revision
+  // gate). A hold checks the lock count it captured before it waited, then
+  // posts in the same tick: a lock after that point queues its drop behind it.
+  let lockEpoch = 0;
+  let holds = 0;
   const parseProof = (data: Record<string, unknown>) => ({
     hex: String(data.hex ?? ""),
     ...(typeof data.txid === "string" ? { txid: data.txid } : {}),
@@ -1179,18 +1195,26 @@ export function workerScanSession(): ScanSession | null {
       return data.transparentScope;
     },
     forget: async () => {
+      lockEpoch++;
       clearSeed();
       await sessionRpc("forget");
     },
-    holdSeed: async (mnemonic) => {
+    holdSeed: async (mnemonic, options) => {
+      if (options?.lockEpoch !== undefined && options.lockEpoch !== lockEpoch) return null;
+      const hold = ++holds;
       const change = clearSeed();
       const data = await sessionRpc("holdSeed", { mnemonic });
       settleSeed(change, data.seedHeld);
+      return hold;
     },
-    dropSeed: async () => {
+    dropSeed: async (options) => {
+      if (options?.onlyHold !== undefined) {
+        if (options.onlyHold !== holds) return;
+      } else lockEpoch++;
       clearSeed();
       await sessionRpc("dropSeed", {}, undefined, 0);
     },
+    seedEpoch: () => ({ lockEpoch, hold: holds }),
     seedHeld: () => seedHeld && current(),
     proveWithHeldSeed: async (kind, args, options) => {
       // Each-spend: the worker drops its phrase as this proof finishes.

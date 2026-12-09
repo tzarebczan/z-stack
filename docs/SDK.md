@@ -282,7 +282,8 @@ dropped. The scan worker proves every software spend (`send`, `sendTex`,
 `sendTransparent`, `shield`, automatic shielding) on either the single- or
 multi-threaded engine; with `unlockPolicy: "each-spend"` it drops the seed when
 each proof finishes. `hasSpendingSeed()` reports whether the current scan worker
-holds a seed. `lock()` and `close()` clear it. Loading another tab's save,
+holds a seed. `lock()` and `close()` clear it, and also refuse an unlock still
+in progress; an unlock that rejects leaves no seed behind. Loading another tab's save,
 `rescan`, `resetScan` and a failed proof that rolls back to its pre-spend state
 keep the seed, but only after the worker verifies it again against the reloaded
 wallet's viewing key. If that check fails, the scan worker restarts, or a

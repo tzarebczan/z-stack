@@ -66,7 +66,7 @@ buffers where possible and limit the lifetime of secret strings.
   the same origin, which can still call `unlock` or read the phrase as it is
   entered.
 - `lock()` drops the seed (with `seedHome: "session"`, it asks the scan worker
-  to clear it). `await close()` also cancels work, clears listeners
+  to clear it, and an unlock still waiting to reach the worker is refused). `await close()` also cancels work, clears listeners
   and releases ownership. `forget()` deletes the local wallet and remains usable;
   passkeys stay unless explicitly included. Provider logout is independent.
 
