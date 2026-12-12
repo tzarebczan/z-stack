@@ -72,6 +72,7 @@ pub(super) async fn run(
     birthday: u32,
     light_url: &str,
     provided: bool,
+    paged_reads: bool,
     downloaded: &Arc<AtomicU32>,
     scanned: &Arc<AtomicU32>,
     progress: Option<Arc<Mutex<SyncProgress>>>,
@@ -121,13 +122,23 @@ pub(super) async fn run(
         format!("downloading compact blocks from {light_url}"),
     );
     let chunk = apply_chunk_width(local);
-    let prefetch_n = initial_prefetch(local).max(tuning.prefetch as usize);
+    // A paged bridge has 12 slots. Five aligned 1000-height ranges
+    // consume at most ten, leaving room for roots and chain state.
+    let prefetch_n = if paged_reads {
+        5
+    } else {
+        initial_prefetch(local).max(tuning.prefetch as usize)
+    };
     // First fetch chunk must start on the client that already did GetLatestBlock.
     // Two extra HTTP/2 handshakes used to run *before* any GetBlockRange, and
     // OS-thread `.join()` on this current-thread runtime starved the tonic
     // driver — overlay stayed at birthday with 3 live sockets and 0 heights.
     let warmup = if island < birthday {
-        let chunks = historic_fetch_chunks(Vec::new(), island, tip, chunk);
+        let chunks = if paged_reads {
+            paged_ranges(cover_gap_from(Vec::new(), island, tip), island)
+        } else {
+            historic_fetch_chunks(Vec::new(), island, tip, chunk)
+        };
         if let Some((_start, _end)) = first_apply_range(Vec::new(), island, tip) {
             info!("first GetBlockRange on live channel (parallel with roots)");
         }
@@ -210,10 +221,14 @@ pub(super) async fn run(
             .await?;
             continue;
         }
-        let batches: Vec<_> = flatten_ranges(ranges, chunk)
-            .into_iter()
-            .filter_map(|r| clip_already_scanned(r, island))
-            .collect();
+        let batches: Vec<_> = if paged_reads {
+            paged_ranges(ranges, island)
+        } else {
+            flatten_ranges(ranges, chunk)
+                .into_iter()
+                .filter_map(|r| clip_already_scanned(r, island))
+                .collect()
+        };
         if batches.is_empty() {
             break;
         }
@@ -476,6 +491,31 @@ fn coalesce_scan_ranges(ranges: Vec<ScanRange>) -> Vec<ScanRange> {
     out
 }
 
+// Clip before splitting so the warm-up and the actual scan start at
+// the same point even when SQLite suggested an earlier verify range.
+// Pages are inclusive 1..=500, 501..=1000, etc. A range starting
+// exactly at height 500 therefore consumes a single-height first page.
+fn paged_ranges(ranges: Vec<ScanRange>, island: u32) -> Vec<ScanRange> {
+    let mut out = vec![];
+    for r in ranges
+        .into_iter()
+        .filter_map(|r| clip_already_scanned(r, island))
+    {
+        let mut start = u32::from(r.block_range().start);
+        let end = u32::from(r.block_range().end);
+        while start < end {
+            let len = 1000 - start.saturating_sub(1) % 500;
+            let next = start.saturating_add(len).min(end);
+            out.push(ScanRange::from_parts(
+                start.into()..next.into(),
+                r.priority(),
+            ));
+            start = next;
+        }
+    }
+    out
+}
+
 fn flatten_ranges(ranges: Vec<ScanRange>, batch: u32) -> Vec<ScanRange> {
     let mut out = Vec::new();
     for r in ranges {
@@ -608,7 +648,16 @@ impl FetchPool {
             .first()
             .map(|r| u32::from(r.block_range().start));
         let want0 = ranges.first().map(|r| u32::from(r.block_range().start));
-        if have0.is_some() && have0 == want0 {
+        if have0.is_some()
+            && have0 == want0
+            && self.next <= ranges.len()
+            && self
+                .ranges
+                .iter()
+                .zip(&ranges)
+                .take(self.next)
+                .all(|(old, new)| old.block_range() == new.block_range())
+        {
             self.ranges = ranges;
             if self.next > self.ranges.len() {
                 self.next = self.ranges.len();

@@ -206,7 +206,7 @@ impl TrialContext {
 
     fn keys(&self) -> &NativeScanningKeys {
         self.keys.get_or_init(|| {
-            Arc::new(ScanningKeys::from_account_ufvks(
+            Arc::new(crate::scan_keys::for_accounts(
                 self.ufvks.iter().map(|(id, key)| (*id, key.clone())),
             ))
         })

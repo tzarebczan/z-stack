@@ -185,6 +185,11 @@ fn serial_and_parallel_batches_preserve_notes_spends_and_snapshot() {
         let (serial, parallel, serial_deltas, parallel_deltas) = pool.install(|| {
             let mut serial = wallet(REGTEST_FAUCET_MNEMONIC);
             let mut parallel = wallet(REGTEST_FAUCET_MNEMONIC);
+            // Compare the cached preparation path with the original upstream
+            // key implementation, including received-note nullifiers and spends.
+            serial.cached_scan_keys = Some(std::sync::Arc::new(ScanningKeys::from_account_ufvks(
+                [(0u32, serial.decode_ufvk().unwrap())],
+            )));
             let serial_deltas = apply(&mut serial, &blocks, SERIAL_SCAN_MAX_BLOCKS);
             let parallel_deltas = apply(&mut parallel, &blocks, blocks.len());
             (serial, parallel, serial_deltas, parallel_deltas)

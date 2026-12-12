@@ -89,3 +89,12 @@ Field arithmetic patches are gated to wasm32 and include reproducible baseline
 hashes and tests. See [the dependency ledger](UPSTREAM.md). Validate both WASM
 variants and native arithmetic before changing them; benchmark results are not
 hardware-independent speed guarantees.
+
+### Native bridges with 500-block pages
+
+A wallet host providing verified pages at heights 1–500, 501–1000 and so on
+can opt in with `NativeWalletSource::with_paged_block_reads()` if the bridge
+supports ten simultaneous page reads. The scanner clips the first range to
+the wallet cursor, then ends ranges on page boundaries. Five 1,000-block
+requests can be in flight. Other supplied sources keep the conservative
+schedule. This setting has no effect on source binding or verification.

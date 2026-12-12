@@ -831,3 +831,23 @@ async fn memo_metadata_endpoint_reorg_uses_real_compatible_checkpoint() {
         1
     );
 }
+
+#[test]
+fn paged_bridge_ranges_align_after_clipping_and_cover_the_exact_span() {
+    for start in [1u32, 499, 500, 501, 1000, 3430000, u32::MAX - 4000] {
+        for size in [1, 44, 500, 1000, 2001, 4000] {
+            let end=start+size;
+            let input=ScanRange::from_parts(1.into()..end.into(), ScanPriority::Historic);
+            let mut cursor=start;
+            for range in paged_ranges(vec![input], start-1) {
+                assert_eq!(u32::from(range.block_range().start),cursor);
+                let next=u32::from(range.block_range().end);
+                assert!(next>cursor && next-cursor<=1000);
+                assert!((next-2)/500 - (cursor-1)/500 <= 1);
+                assert!(next==end || (next-1)%500==0);
+                cursor=next;
+            }
+            assert_eq!(cursor,end);
+        }
+    }
+}

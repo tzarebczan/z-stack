@@ -2496,6 +2496,7 @@ impl NativeWallet {
             self.meta.birthday_height,
             &light_url,
             provided,
+            matches!(source, Some(SuppliedSource::Wallet(s)) if s.paged_reads),
             &downloaded,
             &scanned,
             live.clone(),

@@ -75,7 +75,13 @@ impl WasmWallet {
                 .transpose()
                 .map_err(js_err)?;
             let anchor = scope.anchor.clone();
-            let pass = Pass::new(scope, checkpoint, Limits::default()).map_err(js_err)?;
+            // Match the SDK host's existing per-sync cap. A second init/map
+            // exchange just to validate the 33rd public header adds no evidence.
+            let limits = Limits {
+                max_chain_reads: 64,
+                ..Limits::default()
+            };
+            let pass = Pass::new(scope, checkpoint, limits).map_err(js_err)?;
             let result = serde_json::to_vec(&anchor).map_err(js_err)?;
             self.private_transparent = Some(PrivateTransparentPass { pass, staged: None });
             return Ok(result);
