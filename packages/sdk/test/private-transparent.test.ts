@@ -45,6 +45,73 @@ function setup(steps: unknown[]) {
     } }, treeState: undefined,
   } };
 }
+test("map lookahead overlaps four independent reads but accepts each requested height in order", async () => {
+  const f = setup([
+    ...[10, 20, 30, 40, 50].map((height, i, all) => ({
+      kind: "need_chain", height, hash: "ff".repeat(32), following: all.slice(i + 1, i + 4),
+    })),
+    { kind: "checkpoint", checkpoint_id: checkpointId },
+    { kind: "stopped", status: { kind: "incomplete", reason: "chain_budget" } },
+    { kind: "stopped", status: { kind: "complete" } },
+  ]);
+  const accepted: unknown[] = [];
+  const engine = f.source.privateTransparent!;
+  f.source.privateTransparent = async (op, body) => {
+    if (op === "chain") accepted.push(JSON.parse(new TextDecoder().decode(body)));
+    return engine(op, body);
+  };
+  const started: number[] = [];
+  const first = Promise.withResolvers<void>();
+  const result = syncPrivateTransparent({ ...f.input, treeState: async height => {
+    started.push(height);
+    if (height === 10) await first.promise;
+    return { height, hash };
+  } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(started, [10, 20, 30, 40]);
+  assert.deepEqual(accepted, []);
+  first.resolve();
+  assert.equal(await result, "complete");
+  assert.deepEqual(started, [10, 20, 30, 40, 50]);
+  assert.deepEqual(accepted, started.map(height => ({ height, hash })));
+  assert.equal(f.calls.filter(c => c === "begin").length, 2);
+  assert.ok(f.calls.indexOf("ack") < f.calls.lastIndexOf("begin"));
+});
+
+test("failed or cancelled chain reads discard outstanding windows", async () => {
+  for (const cancel of [true, false]) {
+    const f = setup([{ kind: "need_chain", height: 10, hash, following: [20, 30] }]);
+    const signals: AbortSignal[] = [];
+    const result = syncPrivateTransparent({ ...f.input, treeState: async (height, signal) => {
+      signals.push(signal);
+      if (height === 10 && !cancel) return { height: 11, hash };
+      if (height === 20) throw new Error("later failure");
+      return new Promise<never>(() => {});
+    } });
+    if (cancel) {
+      await new Promise(resolve => setImmediate(resolve));
+      f.abort.abort();
+    }
+    await assert.rejects(result, cancel ? /abort/i : /chain_invalid/);
+    assert.equal(signals.length, 3);
+    assert.ok(signals.every(s => s.aborted));
+    assert.ok(!f.calls.includes("chain"));
+    assert.equal(f.calls.at(-1), "cancel");
+  }
+});
+
+test("invalid chain read windows never reach the transport", async () => {
+  for (const following of [[10], [100], [-1], [11, 12, 13, 14], ["3"]]) {
+    const f = setup([{ kind: "need_chain", height: 10, hash, following }]);
+    let started = 0;
+    await assert.rejects(syncPrivateTransparent({ ...f.input, treeState: async height => {
+      started++;
+      return { height, hash };
+    } }), /engine_invalid/);
+    assert.equal(started, 0);
+  }
+});
+
 test("persists source before network and acknowledges durable checkpoint before completion", async () => {
   const f = setup([
     { kind: "exchange", request_id: 1, operation: { kind: "map" } },

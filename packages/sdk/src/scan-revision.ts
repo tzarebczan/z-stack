@@ -19,6 +19,10 @@ const READS = new Set<keyof ScanSession>([
   "seedHeld", "seedEpoch", "dropSeed", "warmHeldSeedProvingKey",
 ]);
 
+// Enhance stages its query context outside the saved wallet. Only "finish"
+// imports a record. Keep failed imports and unknown new operations dirty.
+const ENHANCE_TRANSIENT = new Set<unknown>(["pending", "begin", "material", "prepare", "anchor", "cancel"]);
+
 /** A revision is usable only when every possible mutation has settled. */
 export function trackScanRevision(session: ScanSession): ScanSession {
   let revision = 0;
@@ -36,6 +40,9 @@ export function trackScanRevision(session: ScanSession): ScanSession {
     if (typeof operation !== "function" || READS.has(name)) continue;
     Object.defineProperty(session, name, { value: async (...args: unknown[]) => {
       if (name !== "forget") while (phaseGate) await phaseGate.promise;
+      if (name === "privateEnhance" && ENHANCE_TRANSIENT.has(args[0])) {
+        return Reflect.apply(operation, session, args);
+      }
       revision++;
       pending++;
       try {

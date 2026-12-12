@@ -24,6 +24,7 @@ pub mod keys;
 pub mod ledger;
 pub(crate) mod offload;
 pub mod scan;
+mod scan_keys;
 #[cfg(feature = "transparent-pir")]
 pub mod transparent_pir;
 pub mod web;

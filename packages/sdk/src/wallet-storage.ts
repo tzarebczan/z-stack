@@ -13,6 +13,7 @@ let storage = configured();
 /** Internal: changed only while the public wallet lease is exclusively held. */
 export function useWalletStorage(next?: WalletStorage): void { storage = configured(next); }
 export function walletStorageAvailable(): boolean { return storage.available; }
+export function rewritesWholeStore(): boolean { return storage.rewritesWholeStore === true; }
 
 /** Shared transaction plumbing. Callbacks must queue requests synchronously. */
 export const WALLET_STORE = "wallets";

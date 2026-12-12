@@ -68,7 +68,7 @@ impl WebWallet {
         if let Some(keys) = &self.cached_scan_keys {
             return Ok(keys.clone());
         }
-        let keys = std::sync::Arc::new(ScanningKeys::from_account_ufvks([(
+        let keys = std::sync::Arc::new(crate::scan_keys::for_accounts([(
             0u32,
             self.decode_ufvk()?,
         )]));

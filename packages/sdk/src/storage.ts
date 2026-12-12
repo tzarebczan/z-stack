@@ -18,6 +18,8 @@ export interface WalletStorageTransaction<T> {
 
 export interface WalletStorage {
   readonly available: boolean;
+  /** Opt in only when each transaction rewrites the entire store in one file. */
+  readonly rewritesWholeStore?: boolean;
   /**
    * Serialize overlapping transactions across all clients sharing this store.
    * Reads and every queued write (including chunk/manifest and generation CAS)

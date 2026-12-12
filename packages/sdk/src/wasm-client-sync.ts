@@ -69,6 +69,9 @@ const warmedHeldSeedKeys = new WeakSet<ScanSession>();
 
 export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" | "bus" | "session" | "snap" | "currentSession" | "syncLock" | "memoLock" | "loadIfNeeded" | "preferWorker" | "transport" | "memoFetch" | "persist" | "opts" | "transparentScan" | "localLight" | "maxBlocksPerRequest" | "maxSharedMemoBlocksPerRequest" | "submissionPolicy" | "syncOpts" | "grpcWeb" | "lwdPipe" | "retireFailedSession" | "hasSeed" | "seedHome" | "prewarmProvingKey" | "sessionOperation" | "client" | "unlockPolicy" | "rootsChecked" | "assertSource" | "network" | "refreshIfStale" | "stateEpoch" | "transparentScanStatus" | "transparentScanFailure" | "transparentScanEpoch" | "transparentScanSignal" | "sharedMemoStatus" | "selectiveMemoStatus" | "memoAbort" | "storageGeneration" | "rescanning" | "setDropTransparentPirCompletion" | "dropTransparentPirCompletion">) {
   let lastTransparentPirComplete: { source: ScanSession; epoch: number; scope: string; at: number } | null = null;
+  // A published Enhance anchor can lag beyond the wallet's retained hashes.
+  // Do not refetch it on every block. Manual retries and new sessions bypass this.
+  let unavailableAnchor: { source: ScanSession; epoch: number; at: number } | undefined;
   let transparentPirScopeForced = false;
   ctx.setDropTransparentPirCompletion(() => {
     lastTransparentPirComplete = null;
@@ -1249,6 +1252,12 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       || ctx.memoFetch === "shared-sequential"
       || ctx.memoFetch === "auto";
     if (!source || !transport || (!manual && !allowAuto)) return;
+    if (!manual && ctx.memoFetch === "pir-only" && ctx.selectiveMemoStatus === "unavailable"
+      && unavailableAnchor?.source === source && unavailableAnchor.epoch === ctx.stateEpoch) {
+      const elapsed = Date.now() - unavailableAnchor.at;
+      if (elapsed >= 0 && elapsed < 60_000) return;
+    }
+    unavailableAnchor = undefined;
     const operation = ctx.sessionOperation ?? captureWalletOperation();
     const mode = ctx.memoFetch;
     const controller = new AbortController();
@@ -1315,6 +1324,9 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       if (controller.signal.aborted && mode !== ctx.memoFetch) return;
       current();
       if (isWalletError(error) && error.code === "wallet_changed") throw error;
+      if (mode === "pir-only" && error instanceof Error && /\benhance_anchor_unavailable\b/.test(error.message)) {
+        unavailableAnchor = { source, epoch: ctx.stateEpoch, at: Date.now() };
+      }
       if (mode === "shared-sequential") ctx.sharedMemoStatus = "unavailable";
       else ctx.selectiveMemoStatus = "unavailable";
       if (manual) throw error;

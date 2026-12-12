@@ -1028,6 +1028,8 @@ fn historical_headers_survive_bounded_cold_passes_and_advancing_anchor() {
         limits.max_chain_reads = limit;
         let mut pass = Pass::new(request, Some(original.clone()), limits).unwrap();
         let mut reads = 0;
+        let mut predicted = std::collections::VecDeque::new();
+        let mut longest_window = 0;
         let mut durable = false;
         for _ in 0..1000 {
             match pass.advance().unwrap() {
@@ -1037,6 +1039,15 @@ fn historical_headers_survive_bounded_cold_passes_and_advancing_anchor() {
                 } => pass.accept(request_id, answer(&server, operation)).unwrap(),
                 Step::NeedChain { height, hash } => {
                     reads += 1;
+                    if let Some(expected) = predicted.pop_front() {
+                        assert_eq!(expected, height);
+                    }
+                    let following = pass.upcoming_chain_heights();
+                    assert!(following.len() <= 3);
+                    assert!(reads + following.len() as u64 <= limit);
+                    assert!(following.starts_with(predicted.make_contiguous()));
+                    longest_window = longest_window.max(following.len());
+                    predicted = following.into();
                     pass.accept_chain(height, hash).unwrap();
                 }
                 Step::Checkpoint { checkpoint } => {
@@ -1063,6 +1074,11 @@ fn historical_headers_survive_bounded_cold_passes_and_advancing_anchor() {
         }
         assert!(durable);
         assert_eq!(reads, limit);
+        assert!(predicted.is_empty());
+        assert!(pass.upcoming_chain_heights().is_empty());
+        if limit == 32 {
+            assert_eq!(longest_window, 3);
+        }
     }
     // Simulate an elapsed host deadline before the core's 32-read budget. Its
     // already validated prefix must survive a cold reopen; the next read is new.

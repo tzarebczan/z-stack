@@ -422,6 +422,40 @@ serial("a late adopted checkpoint reruns shared memo discovery", async () => {
   assert.equal(ops.includes("txid"), false);
 });
 
+serial("a missing private memo anchor backs off only automatic retries", async () => {
+  const { ops, controller, session, memoStatus } = harness({
+    tip: 5, nextHeight: 100, memoFetch: "pir-only", enhance: true,
+  });
+  let attempts = 0;
+  let available = false;
+  Object.assign(session, { privateEnhance: async (operation: string) => {
+    if (operation === "pending") return Uint8Array.of(available ? 0 : 1);
+    if (operation === "begin") {
+      attempts++;
+      throw new Error("enhance_anchor_unavailable");
+    }
+    return new Uint8Array();
+  } });
+  const now = Date.now;
+  try {
+    const start = now();
+    Date.now = () => start;
+    await controller.runSync();
+    assert.equal(memoStatus(), "unavailable");
+    await controller.runSync();
+    assert.equal(attempts, 1);
+    await assert.rejects(controller.fetchMemos(), /enhance_anchor_unavailable/);
+    assert.equal(attempts, 2);
+    Date.now = () => start + 60_000;
+    await controller.runSync();
+    assert.equal(attempts, 3);
+    available = true;
+    await controller.fetchMemos();
+    assert.equal(memoStatus(), "complete");
+    assert.equal(ops.includes("txid"), false);
+  } finally { Date.now = now; }
+});
+
 serial("a late adopted checkpoint does not fall back from Enhance PIR to a transaction id", async () => {
   const { ops, controller, queued, memoStatus } = harness({
     tip: 5,

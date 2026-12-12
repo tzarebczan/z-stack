@@ -12,6 +12,7 @@ use zcash_client_backend::data_api::enhance_pir::{
     EnhancePirStoreResult, EnhancePirWork, EnhancePirWrite, EnhancementMode,
     TransactionEnhancementWork,
 };
+use zcash_client_backend::data_api::WalletRead;
 use zcash_primitives::block::BlockHash;
 use zcash_primitives::transaction::Transaction;
 use zcash_protocol::consensus::BlockHeight;
@@ -91,12 +92,15 @@ impl NativeWallet {
                 });
             }
             EnhancePirSnapshotStatus::Mismatch
-                if anchor.height < u64::from(self.birthday_height()) =>
+                if anchor.height < u64::from(self.birthday_height())
+                    || db
+                        .block_metadata(BlockHeight::from_u32(anchor.height as u32))
+                        .map_err(|_| refused("enhance_database_error"))?
+                        .is_none() =>
             {
-                // The publisher's Enhance PIR snapshot predates this wallet's birthday, so
-                // no wallet block metadata exists at `anchor.height` and no wallet notes
-                // exist at or below that height yet. Defer cleanly until a newer snapshot
-                // reaches `birthday_height()`.
+                // Sparse historic scans can omit this exact row. Keep memo work
+                // pending without opening a query or accepting the publisher's
+                // anchor. A retained row with a conflicting hash/size still fails.
                 return Ok(NativeEnhanceStart::DeferredUntilScanned {
                     anchor_height: anchor.height as u32,
                 });
@@ -772,6 +776,18 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(error.to_string(), "enhance_anchor_mismatch");
+        // A sparse scan retains the tip but may omit a historic block.
+        // Missing evidence cannot start a query, even for a valid manifest.
+        conn.execute("DELETE FROM blocks WHERE height = 3500001", [])
+            .unwrap();
+        assert!(matches!(
+            wallet
+                .begin_private_enhance_with_source(&source, &manifest, 100)
+                .unwrap(),
+            NativeEnhanceStart::DeferredUntilScanned {
+                anchor_height: 3500001
+            }
+        ));
         assert!(database_lease::exclusive(&wallet.paths.data_db).is_ok());
     }
 

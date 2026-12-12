@@ -480,6 +480,7 @@ export function isEncryptedWalletStorage(storage: WalletStorage): boolean {
 export function plainWalletStorage(inner: WalletStorage): WalletStorage {
   return {
     get available() { return inner.available; },
+    get rewritesWholeStore() { return inner.rewritesWholeStore === true; },
     transaction<T>(mode: "readonly" | "readwrite", body: (tx: WalletStorageTransaction<T>) => void,
       options?: { signal?: AbortSignal; commitWinsCancellation?: boolean }): Promise<T> {
       return inner.transaction<T>(mode, tx => {

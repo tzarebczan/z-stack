@@ -140,6 +140,9 @@ struct Io {
     pending: Option<Pending>,
     reply: Option<Reply>,
     chain_reply: Option<Anchor>,
+    // Public shard boundaries only, after verifying any saved checkpoint lineage.
+    // No response enters the accepted chain until its individual NeedChain step.
+    public_reads: std::collections::VecDeque<u64>,
     exchanges: u64,
     chain_reads: u64,
     download: u64,
@@ -257,6 +260,9 @@ impl Driver {
                 return Err(Error("chain_budget"));
             }
             io.chain_reads += 1;
+            if io.public_reads.front() == Some(&height) {
+                io.public_reads.pop_front();
+            }
         }
         self.io.borrow_mut().pending = Some(Pending::Chain {
             height,
@@ -820,15 +826,30 @@ impl Pass {
             // discard from this decision. Only now may a replacement checkpoint
             // bind the journal and observations to the new target.
             lineage.set(false);
-            for e in &map.shards {
-                if e.end_height <= request.anchor.height {
-                    owned.point(e.end_height, &e.terminal_block_hash).await?;
-                }
-                if e.start_height > 0 && e.start_height - 1 <= request.anchor.height {
-                    owned
-                        .point(e.start_height - 1, &e.parent_block_hash)
-                        .await?;
-                }
+            // Adjacent shards share a boundary. Preserve the walker's original order
+            // and expose only missing reads, never publisher hashes, for overlap.
+            let mut seen = std::collections::BTreeSet::new();
+            let boundaries: Vec<_> = map
+                .shards
+                .iter()
+                .flat_map(|e| {
+                    std::iter::once((e.end_height, &e.terminal_block_hash)).chain(
+                        e.start_height
+                            .checked_sub(1)
+                            .map(|h| (h, &e.parent_block_hash)),
+                    )
+                })
+                .filter(|(h, _)| *h <= request.anchor.height && seen.insert(*h))
+                .collect();
+            owned.io.borrow_mut().public_reads = boundaries
+                .iter()
+                .map(|(h, _)| *h)
+                .filter(|h| {
+                    !owned.chain.borrow().contains_key(h) && !owned.supplied.contains_key(h)
+                })
+                .collect();
+            for (height, hash) in boundaries {
+                owned.point(height, hash).await?;
             }
             for e in state.scripts().map_err(|_| Error("store"))? {
                 for range in state.coverage(&e.script).map_err(|_| Error("store"))? {
@@ -939,6 +960,29 @@ impl Pass {
         io.reply = None;
         io.chain_reply = None;
     }
+    /// At most three more public map heights behind a pending chain read.
+    /// The host may overlap independent requests. It must still wait for each
+    /// NeedChain and supply evidence for that exact height in order.
+    pub fn upcoming_chain_heights(&self) -> Vec<u64> {
+        let io = self.driver.io.borrow();
+        if self.held.is_some()
+            || self.finished.is_some()
+            || !matches!(io.pending, Some(Pending::Chain { .. }))
+        {
+            return vec![];
+        }
+        let remaining = self
+            .driver
+            .limits
+            .max_chain_reads
+            .saturating_sub(io.chain_reads);
+        io.public_reads
+            .iter()
+            .take(remaining.min(3) as usize)
+            .copied()
+            .collect()
+    }
+
     pub fn advance(&mut self) -> Result<Step> {
         if self.cancelled {
             return Ok(Step::Stopped {

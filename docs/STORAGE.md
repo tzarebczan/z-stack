@@ -114,6 +114,12 @@ Every transaction must provide:
 - Cloned values on reads/writes; caller mutations cannot alter committed bytes.
   Quota/disk failures must reject and preserve the previous committed state.
 
+For adapters that rewrite a single file on each commit, set
+`rewritesWholeStore: true` while that backend is active. The SDK then writes
+fixed 32 KiB snapshot chunks in the same atomic transaction. IndexedDB and
+encrypted adapters continue to reuse unchanged chunks. Either adapter can
+read both formats.
+
 The SDK owns record keys, chunking, atomic wallet replacement, and
 saved-revision comparisons. Adapters own transaction mechanics and
 durability. These guarantees cannot be implemented with independent async

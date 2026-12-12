@@ -76,7 +76,6 @@ hardware = [
     "dep:zcash_script",
     "dep:ff",
     "dep:blake2b_simd",
-    "dep:zcash_note_encryption",
     # hardware.rs proves Orchard/Ironwood PCZTs. `native` already enables these;
     # a hardware-only build must too.
     "orchard/circuit",
@@ -172,7 +171,7 @@ transparent = { version = "=2.2.0", package = "zakura-transparent", optional = t
 zcash_script = { version = "0.4", optional = true }
 ff = { version = "0.14", optional = true, default-features = false }
 blake2b_simd = { version = "1", optional = true }
-zcash_note_encryption = { version = "=0.4.2", optional = true }
+zcash_note_encryption = "=0.4.2"
 
 sha2 = { version = "0.10", optional = true }
 tempfile = { version = "3", optional = true }
@@ -201,7 +200,6 @@ hyper = { version = "1", features = ["server", "http2"] }
 transparent-wallet = { git = "https://github.com/valargroup/wallet-pir", rev = "c9262e8431b4caa7cf2e2c55edbf0084c1f2ddb2", features = ["testing"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 tempfile = "3"
-zcash_note_encryption = "=0.4.2"
 
 [[bin]]
 name = "z-wallet"

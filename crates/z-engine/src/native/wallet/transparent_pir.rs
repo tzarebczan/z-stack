@@ -29,6 +29,58 @@ mod inventory_tests {
     use zcash_client_backend::data_api::WalletWrite;
 
     #[test]
+    fn sparse_projection_preserves_mined_height_without_inventing_block_metadata() {
+        let root = tempfile::tempdir().unwrap();
+        let wallet = crate::native::wallet::tests::fixture_wallet(root.path());
+        let (key, birthday) = crate::native::wallet::tests::fixture_account();
+        wallet.replace_scan_db(&key, &birthday).unwrap();
+        let meta = WalletTx::new(
+            TxId::from_bytes([8; 32]),
+            1u16.into(),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        );
+        wallet
+            .transparent_transaction(|db, tx| {
+                assert!(!has_block(tx, 777)?);
+                // Reproduce the constraint that stops the old sparse restore.
+                assert!(db.put_tx_meta(&meta, 777.into()).is_err());
+                put_projected_meta(db, tx, &meta, 777)?;
+                Ok(())
+            })
+            .unwrap();
+        wallet
+            .transparent_transaction(|_, tx| {
+                assert!(!has_block(tx, 777)?);
+                let row: (Option<u32>, u32, u32) = tx.query_row(
+                    "SELECT block,mined_height,tx_index FROM transactions WHERE txid=?1",
+                    [[8u8; 32].as_slice()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )?;
+                assert_eq!(row, (None, 777, 1));
+                assert!(!tx.prepare("PRAGMA foreign_key_check")?.exists([])?);
+                Ok(())
+            })
+            .unwrap();
+        // Even after a sparse insert, an unrelated bad reference fails at commit.
+        assert!(wallet
+            .transparent_transaction(|db, tx| {
+                put_projected_meta(db, tx, &meta, 777)?;
+                tx.execute(
+                    "UPDATE transactions SET block=777 WHERE txid=?1",
+                    [[8u8; 32].as_slice()],
+                )?;
+                Ok(())
+            })
+            .is_err());
+    }
+
+    #[test]
     fn native_exposed_ephemeral_overlap_counts_unique_scope_receivers() {
         let root = tempfile::tempdir().unwrap();
         let wallet = crate::native::wallet::tests::fixture_wallet(root.path());
@@ -590,6 +642,43 @@ impl<'a, 'b> std::borrow::Borrow<rusqlite::Transaction<'b>> for TransactionConne
 type ProjectionDb<'a, 'b> =
     WalletDb<TransactionConnection<'a, 'b>, ZNetwork, SystemClock, UnwrapErr<SysRng>>;
 
+fn has_block(tx: &rusqlite::Transaction<'_>, height: u32) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM blocks WHERE height=?1)",
+        [height],
+        |row| row.get(0),
+    )
+}
+
+// The selective scanner retains only some historical block rows. Zakura's
+// put_tx_meta sets both mined_height and the optional blocks FK to height.
+// Keep the opaque TxRef needed for spends, but follow put_transparent_output
+// for sparse heights: no block link until there is real block metadata.
+// Only the constraint check is delayed, and only until this transaction
+// commits. No fabricated rows, unverified funding or extra network requests.
+fn put_projected_meta(
+    db: &mut ProjectionDb<'_, '_>,
+    tx: &rusqlite::Transaction<'_>,
+    meta: &WalletTx<AccountUuid>,
+    height: u32,
+) -> anyhow::Result<zcash_client_sqlite::TxRef> {
+    let sparse = !has_block(tx, height)?;
+    if sparse {
+        tx.pragma_update(None, "defer_foreign_keys", "ON")?;
+    }
+    let tx_ref = db.put_tx_meta(meta, height.into())?;
+    if sparse {
+        let changed = tx.execute(
+            "UPDATE transactions SET block=NULL WHERE txid=?1 AND block=?2 AND mined_height=?2",
+            rusqlite::params![meta.txid().as_ref().as_slice(), height],
+        )?;
+        if changed != 1 {
+            anyhow::bail!("transparent_pir_transaction_conflict");
+        }
+    }
+    Ok(tx_ref)
+}
+
 impl NativeWallet {
     fn transparent_transaction<T>(
         &self,
@@ -784,7 +873,7 @@ impl NativeWallet {
                     if prior_meta.is_some_and(|(h,i)|h.is_some_and(|h|h!=mined) || i.is_some_and(|i|i!=u32::from(position))) { anyhow::bail!("transparent_pir_transaction_conflict"); }
                     if prior_meta.is_none() { state.projected_transactions.insert(crate::web::to_hex(&id.0)); }
                     let meta = WalletTx::new(TxId::from_bytes(id.0),position.into(),vec![],vec![],vec![],vec![],vec![],vec![],vec![]);
-                let tx_ref = wdb.put_tx_meta(&meta,mined.into())?;
+                let tx_ref = put_projected_meta(wdb,ext,&meta,mined)?;
                 match event {
                     TransparentEvent::Receive(e) => {
                         let output = WalletTransparentOutput::from_parts(OutPoint::new(e.txid.0,e.output_index),TxOut::new(Zatoshis::from_u64(e.value)?, Script(zcash_script::script::Code(script.clone()))),Some(e.height.into()),None,None,None).ok_or_else(||anyhow::anyhow!("transparent_pir_script_invalid"))?;
@@ -1086,7 +1175,7 @@ impl NativeWallet {
                         vec![],
                         vec![],
                     );
-                    let tx_ref = wdb.put_tx_meta(&meta, (*spend_height).into())?;
+                    let tx_ref = put_projected_meta(wdb, ext, &meta, *spend_height)?;
                     let _ =
                         wdb.mark_transparent_utxo_spent(&OutPoint::new(pid, *prev_idx), tx_ref)?;
                 }

@@ -41,6 +41,7 @@ pub struct NativeWalletSource {
     channel: Channel,
     network: Network,
     binding: [u8; 32],
+    pub(super) paged_reads: bool,
 }
 
 impl NativeWalletSource {
@@ -49,11 +50,20 @@ impl NativeWalletSource {
             channel,
             network,
             binding,
+            paged_reads: false,
         }
     }
 
     pub fn network(&self) -> Network {
         self.network
+    }
+
+    /// Opt in only for bridges serving globally aligned 500-block pages
+    /// with capacity for at least ten concurrent page reads. This changes
+    /// scheduling only. It never changes the accepted source or its policy.
+    pub fn with_paged_block_reads(mut self) -> Self {
+        self.paged_reads = true;
+        self
     }
 
     pub fn binding(&self) -> [u8; 32] {
