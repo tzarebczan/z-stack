@@ -109,6 +109,11 @@ impl WasmWallet {
                         )
                         .map_err(js_err)
                     }
+                    Step::NeedChain { height, hash } => serde_json::to_vec(
+                        &serde_json::json!({"kind":"need_chain","height":height,"hash":hash,
+                            "following":state.pass.upcoming_chain_heights()}),
+                    )
+                    .map_err(js_err),
                     step => serde_json::to_vec(&step).map_err(js_err),
                 }
             }

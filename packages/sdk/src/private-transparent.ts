@@ -48,12 +48,20 @@ async function syncPrivateTransparentPass({ source, transport, signal, assertCur
   assertCurrent: () => void;
   checkpoint: (checkpointId?: string) => Promise<void>;
   treeState: ((height: number, signal: AbortSignal) => Promise<{ height: number; hash: string }>) | undefined;
-}, budget: { signal: AbortSignal; deadline: AbortSignal; exceeded: Error }): Promise<"complete" | "scanning" | "history-metadata-limit" | "scope-growth"> {
+}, budget: { signal: AbortSignal; deadline: AbortSignal; exceeded: Error }): Promise<"complete" | "scanning" | "history-metadata-limit" | "scope-growth" | "chain-continuation"> {
   const engine = source.privateTransparent;
   if (!engine) throw new Error("WASM needs a transparent PIR upgrade");
   if (!/^[0-9a-f]{64}$/.test(transport.sourceId)) throw new Error("transparent_pir_source_invalid");
   const current = () => { signal.throwIfAborted(); assertCurrent(); };
   let began = false;
+  let advancedWindow = false;
+  let committed = false;
+  // Overlap public map boundary reads only. An unconsumed reply is never
+  // evidence. Rust must ask for each point and gets only the chain's own hash.
+  const stopReads = new AbortController();
+  const readSignal = AbortSignal.any([signal, stopReads.signal]);
+  type ReadResult = { point: ReturnType<typeof point> } | { error: unknown };
+  const reads = new Map<number, Promise<ReadResult>>();
   const invoke = async (operation: PrivateTransparentOperation, bytes = EMPTY) => {
     current();
     const result = await engine(operation, bytes);
@@ -85,7 +93,27 @@ async function syncPrivateTransparentPass({ source, transport, signal, assertCur
         case "need_chain": {
           const required = point(step);
           if (!treeState) throw new Error("transparent_pir_chain_unavailable");
-          const accepted = point(await abortable(signal, () => treeState(required.height, signal)));
+          const following = "following" in step ? step.following : [];
+          if (!Array.isArray(following) || following.length > 3 || required.height > anchor.height ||
+              following.some(h => !Number.isSafeInteger(h) || h < 0 || h > anchor.height)) {
+            throw new Error("transparent_pir_engine_invalid");
+          }
+          const heights = new Set<number>([required.height, ...following]);
+          if (heights.size !== following.length + 1 ||
+              [...reads.keys()].some(h => !heights.has(h))) throw new Error("transparent_pir_engine_invalid");
+          for (const height of heights) {
+            if (reads.has(height)) continue;
+            current();
+            // Consume rejections immediately even if a later request fails first.
+            reads.set(height, abortable(readSignal, () => treeState(height, readSignal))
+              .then(value => ({ point: point(value) })).catch(error => ({ error })));
+          }
+          const response = await reads.get(required.height)!;
+          reads.delete(required.height);
+          current();
+          if ("error" in response) throw response.error;
+          const accepted = response.point;
+          if (following.length) advancedWindow = true;
           current();
           if (accepted.height !== required.height) throw new Error("transparent_pir_chain_invalid");
           // Rust compares this independently retrieved point with the advertised shard anchor.
@@ -97,6 +125,7 @@ async function syncPrivateTransparentPass({ source, transport, signal, assertCur
             || !/^[0-9a-f]{64}$/.test(step.checkpoint_id)) throw new Error("transparent_pir_engine_invalid");
           await checkpoint(step.checkpoint_id);
           current();
+          committed = true;
           await checkpoint();
           current();
           break;
@@ -104,6 +133,10 @@ async function syncPrivateTransparentPass({ source, transport, signal, assertCur
         case "stopped": {
           if (!("status" in step) || typeof step.status !== "object" || step.status === null || !("kind" in step.status))
             throw new Error("transparent_pir_engine_invalid");
+          // Finish the next page of historical boundaries during restore, under
+          // the same 64-read and 120s host budgets, after a durable checkpoint.
+          if (step.status.kind === "incomplete" && "reason" in step.status &&
+              step.status.reason === "chain_budget" && advancedWindow && committed) return "chain-continuation";
           if (step.status.kind !== "complete") return step.status.kind === "incomplete"
             && "reason" in step.status && step.status.reason === "history_metadata_limit" ? "history-metadata-limit" : "scanning";
           const status = json(await invoke("status"), 16 * 1024);
@@ -147,6 +180,7 @@ async function syncPrivateTransparentPass({ source, transport, signal, assertCur
     }
     throw new Error("transparent_pir_budget_yield_limit");
   } finally {
+    stopReads.abort();
     // Cancel only this engine session; obsolete worker RPC guards cannot reach a successor.
     if (began) await engine("cancel", EMPTY).catch(() => {});
   }
@@ -174,6 +208,10 @@ export async function syncPrivateTransparent(input: Parameters<typeof syncPrivat
   try {
     for (let pass = 0; pass < 4; pass++) {
       const result = await syncPrivateTransparentPass({ ...input, transport, signal, treeState }, { signal: input.signal, deadline, exceeded: budgetExceeded });
+      if (result === "chain-continuation") {
+        if (chainReads >= 64) return "scanning";
+        continue;
+      }
       if (result !== "scope-growth") return result;
     }
     return "scanning";

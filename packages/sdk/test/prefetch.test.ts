@@ -244,11 +244,26 @@ test("alignGrid snaps intermediate batch end heights to grid boundaries", async 
   p.dispose();
 });
 
-test("alignGrid does not emit a one-block batch when start is on a grid boundary", async () => {
+test("sub-page requests still snap to the grid without forcing leading singleton reads", async () => {
+  const p = createBlockPrefetch({
+    start: 490, tip: 540, batch: 20, prefetch: 1, alignGrid: 500,
+    fetch: async () => Uint8Array.of(1),
+  });
+  const ranges = [];
+  for (;;) {
+    const next = await p.next();
+    if (!next) break;
+    ranges.push([next.start, next.end]);
+  }
+  p.dispose();
+  assert.deepEqual(ranges, [[490, 500], [501, 520], [521, 540]]);
+});
+
+test("alignGrid pays one leading block once, then fetches whole Private Cloud pages", async () => {
   const ranges: Array<[number, number]> = [];
   const p = createBlockPrefetch({
     start: 2000,
-    tip: 2600,
+    tip: 3600,
     batch: 500,
     prefetch: 2,
     alignGrid: 500,
@@ -262,8 +277,11 @@ test("alignGrid does not emit a one-block batch when start is on a grid boundary
     if (!next) break;
   }
   assert.deepEqual(ranges, [
-    [2000, 2499],
-    [2500, 2600],
+    [2000, 2000],
+    [2001, 2500],
+    [2501, 3000],
+    [3001, 3500],
+    [3501, 3600],
   ]);
   p.dispose();
 });

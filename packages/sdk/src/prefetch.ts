@@ -111,7 +111,9 @@ export function createBlockPrefetch(opts: BlockPrefetchOpts): BlockPrefetch {
       let end = Math.min(opts.tip, start + opts.batch - 1);
       if (alignGrid > 0 && end < opts.tip) {
         const aligned = end - (end % alignGrid);
-        if (aligned > start) end = aligned;
+        // A birthday on the last block of a page needs one singleton.
+        // Skipping it would split *every* later page across two cloud reads.
+        if (aligned > start || (aligned === start && opts.batch >= alignGrid)) end = aligned;
       }
       nextFetch = end + 1;
       inFlight += 1;
