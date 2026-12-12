@@ -70,7 +70,7 @@ function incomplete(): never {
 }
 
 /** Each index page is bounded too; no ever-growing manifest/large IDB value. */
-function readIndex<T>(tx: WalletTransaction<T>, ref: ChunkIndex, done: (chunks: Chunk[]) => void): void {
+export function readIndex<T>(tx: WalletTransaction<T>, ref: ChunkIndex, done: (chunks: Chunk[]) => void): void {
   const chunks: Chunk[] = new Array(ref.chunkCount);
   const count = Math.ceil(ref.chunkCount / INDEX_PAGE_SIZE);
   let remaining = count;

@@ -615,6 +615,27 @@ test("a mutation during a skipped checkpoint's revision check is saved", async (
   assert.deepEqual(JSON.parse(new TextDecoder().decode(await readSavedSnapshot())), ["during-check"]);
 });
 
+test("private memo setup does not dirty the snapshot but every import can", async () => {
+  const source = trackScanRevision({
+    privateEnhance: async (op: string) => {
+      if (op === "begin") throw new Error("enhance_anchor_unavailable");
+      return new Uint8Array();
+    },
+  } as never);
+  const revision = source.persistenceRevision!();
+  const call = (op: Parameters<NonNullable<typeof source.privateEnhance>>[0]) =>
+    source.privateEnhance!(op, new Uint8Array(), 0);
+  await call("pending");
+  await assert.rejects(call("begin"), /enhance_anchor_unavailable/);
+  for (const op of ["material", "prepare", "anchor", "cancel"] as const) await call(op);
+  assert.equal(source.persistenceRevision!(), revision);
+  await call("finish");
+  const next = source.persistenceRevision!();
+  assert.notEqual(next, revision);
+  await call("futureMutation" as never);
+  assert.notEqual(source.persistenceRevision!(), next);
+});
+
 test("revision tracking covers partial failures, pending operations and future mutations", async () => {
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });
@@ -1234,6 +1255,33 @@ test("incremental index corruption fails closed without deleting recovery data",
   }
   db.records.set(pageKey, page);
   assert.deepEqual(await readSavedSnapshot(), bytes);
+});
+
+test("whole-file stores avoid incremental work and retain atomic migrations in both directions", async t => {
+  const db = installDb(t);
+  const { useWalletStorage } = await import("../src/wallet-storage.ts");
+  const { indexedDbWalletStorage } = await import("../src/storage.ts");
+  const bytes = noisySnapshot(200_007).subarray(7);
+  const old = await saveWalletSnapshot(bytes, preview(), () => true);
+  useWalletStorage({ ...indexedDbWalletStorage(), rewritesWholeStore: true });
+  t.after(() => useWalletStorage());
+  const index = db.records.get(old!);
+  db.records.delete(old!);
+  await assert.rejects(saveWalletSnapshot(bytes, preview(20), () => true, undefined, old), /snapshot is incomplete/);
+  db.records.set(old!, index);
+  const original = structuredClone(db.records);
+  db.failPutKey = "default";
+  await assert.rejects(saveWalletSnapshot(bytes, preview(20), () => true, undefined, old), /quota/);
+  assert.deepEqual(db.records, original);
+  const key = await saveWalletSnapshot(bytes, preview(20), () => true, undefined, old);
+  assert.equal((db.records.get("default") as { format: string }).format, "z-stack-snapshot-ref-2");
+  assert.equal(db.records.size, Math.ceil(bytes.length / 32768) + 1);
+  assert.deepEqual(await readSavedSnapshot(), bytes);
+  await assert.rejects(saveWalletSnapshot(bytes, preview(), () => true, undefined, old), /another tab/);
+  useWalletStorage();
+  await saveWalletSnapshot(bytes, preview(21), () => true, undefined, key);
+  assert.deepEqual(await readSavedSnapshot(), bytes);
+  assertNoSnapshotOrphans(db);
 });
 
 test("format-2 migration is atomic and preserves old chunks after quota failure", async t => {

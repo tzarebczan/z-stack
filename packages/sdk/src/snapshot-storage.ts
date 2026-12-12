@@ -1,7 +1,7 @@
 import { WalletError, type UnlockPolicy, type WalletSnapshot } from "@z-stack/core";
-import { aborted, abortable, generationValue, readWalletGeneration, WALLET_GENERATION_KEY, walletTransaction, walletStorageAvailable, type WalletGeneration, type WalletRecordStore, type WalletTransaction } from "./wallet-storage";
+import { aborted, abortable, generationValue, readWalletGeneration, WALLET_GENERATION_KEY, walletTransaction, walletStorageAvailable, rewritesWholeStore, type WalletGeneration, type WalletRecordStore, type WalletTransaction } from "./wallet-storage";
 import { invalidateVaultOperations } from "./vault-operation";
-import { INCREMENTAL_FORMAT, MAX_CHUNK_BYTES, planSnapshotChunks, readIncrementalSnapshot, validChunkCount, writeIncrementalSnapshot, type ChunkIndex } from "./snapshot-chunks";
+import { INCREMENTAL_FORMAT, MAX_CHUNK_BYTES, planSnapshotChunks, readIndex, readIncrementalSnapshot, validChunkCount, writeIncrementalSnapshot, type ChunkIndex } from "./snapshot-chunks";
 
 export { openWalletDb, readWalletGeneration, advanceWalletGeneration, type WalletGeneration } from "./wallet-storage";
 
@@ -274,13 +274,17 @@ export async function saveWalletSnapshot(
     // identity rather than adopting the latest identity on each save.
     const generation = expectedGeneration ?? await readWalletGeneration(controller.signal);
     if (!current()) return undefined;
-    const plan = bytes.byteLength > SNAPSHOT_CHUNK_BYTES ? await planSnapshotChunks(bytes, controller.signal) : undefined;
+    // A whole-file adapter rewrites even reused chunks. Use the existing
+    // fixed-size format instead of hashing and comparing the entire snapshot.
+    const large = bytes.byteLength > SNAPSHOT_CHUNK_BYTES;
+    const fixed = large && rewritesWholeStore();
+    const plan = large && !fixed ? await planSnapshotChunks(bytes, controller.signal) : undefined;
     let savedKey: string | undefined;
     await walletTransaction<void>("readwrite", tx => {
       const store = tx.store;
       const write = (previous?: SnapshotRef | null) => {
         const key = `${PREFIX}${crypto.randomUUID()}`;
-        const ref: SnapshotRef = { format: plan ? INCREMENTAL_FORMAT : FORMAT, key, byteLength: bytes.byteLength,
+        const ref: SnapshotRef = { format: plan ? INCREMENTAL_FORMAT : fixed ? CHUNKED_FORMAT : FORMAT, key, byteLength: bytes.byteLength,
           ...(plan ? { chunkCount: plan.length } : {}),
           preview: walletPreview(unlockPolicy ? { ...preview, unlockPolicy } : preview), generation };
         if (!snapshotRef(ref)) throw new Error("invalid snapshot preview");
@@ -295,6 +299,20 @@ export async function saveWalletSnapshot(
         // Reuse is limited to the same wallet generation and CAS-checked revision.
         const reusable = plan && previous?.format === INCREMENTAL_FORMAT
           && generationValue(previous.generation) === generation ? previous as ChunkIndex : undefined;
+        if (fixed) {
+          const replace = () => {
+            store.deletePrefix(PREFIX);
+            for (let offset = 0, i = 0; offset < bytes.length; offset += SNAPSHOT_CHUNK_BYTES, i++) {
+              store.put(bytes.slice(offset, offset + SNAPSHOT_CHUNK_BYTES), chunkKey(key, i));
+            }
+            commit();
+          };
+          // Preserve the same fail-closed index validation when migrating.
+          if (previous?.format === INCREMENTAL_FORMAT && generationValue(previous.generation) === generation)
+            readIndex(tx, previous as ChunkIndex, replace);
+          else replace();
+          return;
+        }
         if (!reusable) store.deletePrefix(PREFIX);
         if (plan) writeIncrementalSnapshot(tx, bytes, plan, key, reusable, commit);
         else { store.put(bytes.slice(), key); commit(); }
