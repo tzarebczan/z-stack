@@ -88,6 +88,10 @@ pub fn from_hex(s: &str) -> Result<Vec<u8>, String> {
 /// These accepted-chain blocks exercise the public scanner; they do not prove consensus inclusion.
 #[cfg(all(test, feature = "transparent-inputs"))]
 pub(crate) fn scan_address_fixture_structure(w: &mut WebWallet) {
+    // Upstream permits shielded construction only from NU6.3 on; fixture chains
+    // are short, so regtest tests consistently activate Ironwood at height 2.
+    // Setting one consistent value is race-safe across parallel tests.
+    crate::set_regtest_nu6_3_height(2);
     use zcash_client_backend::proto::compact_formats::{CompactBlock, CompactTx, TxOut};
     let blocks: Vec<_> = (w.transparent_next_height()..=w.scanned_height())
         .map(|height| {

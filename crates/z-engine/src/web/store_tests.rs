@@ -8,6 +8,10 @@ use prost::Message;
 use zcash_client_backend::proto::compact_formats::{ChainMetadata, CompactBlock};
 
 fn wallet() -> WebWallet {
+    // Test chains need shielded construction at fixture heights; upstream only
+    // permits it from NU6.3 on, so regtest fixtures activate Ironwood early.
+    // Setting one consistent value is race-safe across parallel tests.
+    crate::set_regtest_nu6_3_height(2);
     WebWallet::from_account(
         account_from_mnemonic(REGTEST_FAUCET_MNEMONIC, Network::Regtest, 0).unwrap(),
         1,

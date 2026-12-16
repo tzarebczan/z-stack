@@ -72,15 +72,28 @@ pub(crate) fn pay_orchard(block: &mut CompactBlock, ufvk: &UnifiedFullViewingKey
     // Synthetic Orchard-pool action: real note encryption for trial decrypt,
     // no proving. Post-NU6.3 the builder cannot construct Orchard-pool outputs
     // for unrelated receivers at all (cross-address transfers are disabled),
-    // so fixtures use the orchard crate's compact test helper directly.
+    // so fixtures use the orchard crate's compact test helper directly. One
+    // action per payment, matching the pre-upgrade fixture shape that scan
+    // position arithmetic is calibrated against.
     use orchard::note_encryption::testing::fake_compact_action;
     use orchard::value::NoteValue;
     use zcash_client_backend::proto::compact_formats::CompactOrchardAction;
     use zcash_note_encryption::ShieldedOutput;
     let mut rng = rand::rand_core::UnwrapErr(rand::rngs::SysRng);
     let fvk = ufvk.orchard().unwrap();
-    // A fabricated spend nullifier; bytes are arbitrary for compact fixtures.
-    let nullifier = orchard::note::Nullifier::from_bytes(&[7u8; 32]).unwrap();
+    // A fabricated spend nullifier; vary it per block height so a wallet
+    // fixture does not fake-spend the same note twice, and keep only bytes
+    // that parse as valid points (scanning rejects invalid encodings).
+    let mut nf_bytes = [7u8; 32];
+    nf_bytes[31] = (block.height % 256) as u8;
+    let nullifier = loop {
+        if let Some(nf) = Option::<orchard::note::Nullifier>::from(
+            orchard::note::Nullifier::from_bytes(&nf_bytes),
+        ) {
+            break nf;
+        }
+        nf_bytes[30] = nf_bytes[30].wrapping_add(1);
+    };
     let (action, _) = fake_compact_action(
         &mut rng,
         nullifier,
