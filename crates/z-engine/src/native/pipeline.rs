@@ -2562,7 +2562,7 @@ impl BlockSource for SliceSource<'_> {
         mut with_block: F,
     ) -> std::result::Result<(), ChainError<WalletErrT, Self::Error>>
     where
-        F: FnMut(CompactBlock) -> std::result::Result<(), ChainError<WalletErrT, Self::Error>>,
+        F: FnMut(&CompactBlock) -> std::result::Result<(), ChainError<WalletErrT, Self::Error>>,
     {
         let start = from_height.unwrap_or(BlockHeight::from(0));
         let take = limit.unwrap_or(usize::MAX);
@@ -2577,7 +2577,7 @@ impl BlockSource for SliceSource<'_> {
             if n >= take {
                 break;
             }
-            with_block(b.clone())?;
+            with_block(b)?;
             n += 1;
         }
         Ok(())

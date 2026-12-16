@@ -38,6 +38,13 @@ pub(super) fn work(
             )) => {
                 unavailable.insert(request.request_id().txid());
             }
+            TransactionEnhancementWork::Private(EnhancePirWork::Suspended(
+                EnhancePirSuspension::Rejected(request),
+            )) => {
+                // Rejected three times and suspended until a rescan; neither pending
+                // nor permanently unrecoverable.
+                unavailable.insert(request.request_id().txid());
+            }
         }
     }
     // The typed API intentionally identifies rediscovery by block. Resolve only the durable

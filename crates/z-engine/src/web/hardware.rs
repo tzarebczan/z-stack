@@ -168,7 +168,7 @@ impl WebWallet {
         // device takes minutes, and a second send must not pick them again.
         let lock = zcash_client_backend::data_api::wallet::LockRequest::new(
             zcash_client_backend::data_api::locking::LockOwner::new(HARDWARE_LOCK_OWNER),
-            zcash_primitives::transaction::builder::DEFAULT_TX_EXPIRY_DELTA,
+            zcash_primitives::transaction::builder::NU8_DEFAULT_TX_EXPIRY_DELTA,
         );
         let before = self
             .get_locked_outputs(ACCOUNT)
@@ -308,10 +308,11 @@ impl WebWallet {
         self.require_hardware()?;
         let pczt = parse(pczt)?;
         let vk = verifying_key(circuit_for_branch(*pczt.global().consensus_branch_id()));
+        let network = self.network;
         let txid = extract_and_store_transaction_from_pczt::<
             _,
             <Self as zcash_client_backend::data_api::InputSource>::NoteRef,
-        >(self, pczt, None, Some(vk))
+        >(self, &network, pczt, None, Some(vk))
         .map_err(|e| EngineError::Message(format!("finalize PCZT: {e}")))?;
         let raw = self.pending_txs.get(&txid).ok_or_else(|| {
             EngineError::Message("finalized transaction missing from the wallet".into())
@@ -335,12 +336,15 @@ pub fn hardware_prove(pczt: &[u8]) -> Result<Vec<u8>> {
     }
     if prover.requires_orchard_proof() {
         prover = prover
-            .create_orchard_proof(cached_orchard_proving_key(circuit))
+            .create_orchard_proof(cached_orchard_proving_key(circuit).map_err(|e| {
+                EngineError::Message(format!("Orchard proving key: {e:?}"))
+            })?)
             .map_err(|e| EngineError::Message(format!("Orchard proof: {e:?}")))?;
     }
     if prover.requires_ironwood_proof() {
         prover = prover
-            .create_ironwood_proof(cached_orchard_proving_key(OrchardCircuitVersion::PostNu6_3))
+            .create_ironwood_proof(cached_orchard_proving_key(OrchardCircuitVersion::PostNu6_3)
+                .map_err(|e| EngineError::Message(format!("Ironwood proving key: {e:?}")))?)
             .map_err(|e| EngineError::Message(format!("Ironwood proof: {e:?}")))?;
     }
     serialize(prover.finish())

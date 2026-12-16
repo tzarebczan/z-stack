@@ -55,7 +55,7 @@ impl BlockSource for MemBlockCache {
         mut with_block: F,
     ) -> Result<(), ChainError<WalletErrT, Self::Error>>
     where
-        F: FnMut(CompactBlock) -> Result<(), ChainError<WalletErrT, Self::Error>>,
+        F: FnMut(&CompactBlock) -> Result<(), ChainError<WalletErrT, Self::Error>>,
     {
         let guard = self
             .blocks
@@ -64,7 +64,7 @@ impl BlockSource for MemBlockCache {
         let start = from_height.unwrap_or(BlockHeight::from(0));
         let take = limit.unwrap_or(usize::MAX);
         for (_, block) in guard.range(start..).take(take) {
-            with_block(block.clone())?;
+            with_block(block)?;
         }
         Ok(())
     }
@@ -334,7 +334,7 @@ impl BlockSource for FsBlockCache {
         mut with_block: F,
     ) -> Result<(), ChainError<WalletErrT, Self::Error>>
     where
-        F: FnMut(CompactBlock) -> Result<(), ChainError<WalletErrT, Self::Error>>,
+        F: FnMut(&CompactBlock) -> Result<(), ChainError<WalletErrT, Self::Error>>,
     {
         let start = u32::from(from_height.unwrap_or(BlockHeight::from(0)));
         let take = limit.unwrap_or(usize::MAX);
@@ -364,7 +364,7 @@ impl BlockSource for FsBlockCache {
                 if h < start {
                     continue;
                 }
-                with_block(block)?;
+                with_block(&block)?;
                 last = Some(h);
                 remaining -= 1;
             }

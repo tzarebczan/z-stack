@@ -11,9 +11,9 @@
 
 [package]
 edition = "2024"
-rust-version = "1.91"
+rust-version = "1.97"
 name = "zakura-bls12-381"
-version = "2.2.0"
+version = "7.0.1-rc.3"
 authors = [
     "Dev Ojha <ValarDragon@users.noreply.github.com>",
     "Sean Bowe <ewillbefull@gmail.com>",
@@ -53,7 +53,6 @@ default = [
     "groups",
     "pairings",
     "alloc",
-    "bits",
 ]
 experimental = [
     "digest",
@@ -115,7 +114,7 @@ optional = true
 default-features = false
 
 [dependencies.pairing]
-version = "2.2.0"
+version = "7.0.1-rc.3"
 optional = true
 default-features = false
 package = "zakura-pairing"
@@ -134,10 +133,7 @@ optional = true
 default-features = false
 
 [dev-dependencies.criterion]
-version = "0.3"
-
-[dev-dependencies.csv]
-version = ">= 1.0, < 1.2"
+version = "0.5"
 
 [dev-dependencies.hex]
 version = "0.4"

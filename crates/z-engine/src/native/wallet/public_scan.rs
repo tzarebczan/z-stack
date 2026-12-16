@@ -20,7 +20,7 @@ impl BlockSource for Blocks {
         mut visit: F,
     ) -> std::result::Result<(), ChainError<E, Self::Error>>
     where
-        F: FnMut(CompactBlock) -> std::result::Result<(), ChainError<E, Self::Error>>,
+        F: FnMut(&CompactBlock) -> std::result::Result<(), ChainError<E, Self::Error>>,
     {
         let height = u64::from(u32::from(from.unwrap_or(0.into())));
         for block in self
@@ -29,7 +29,7 @@ impl BlockSource for Blocks {
             .filter(|b| b.height >= height)
             .take(limit.unwrap_or(usize::MAX))
         {
-            visit(block.clone())?;
+            visit(block)?;
         }
         Ok(())
     }

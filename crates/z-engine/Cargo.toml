@@ -118,16 +118,16 @@ zcash_keys = { workspace = true, default-features = false, features = [
     "transparent-inputs",
 ] }
 zcash_primitives = { workspace = true, default-features = false, features = ["std"] }
-zcash_protocol = { package = "zakura-protocol", version = "=2.2.0", default-features = false, features = ["std"] }
-zcash_address = { package = "zakura-address", version = "=2.2.0", default-features = false, features = ["std"] }
+zcash_protocol = { package = "zakura-protocol", version = "=7.0.1-rc.3", default-features = false, features = ["std"] }
+zcash_address = { package = "zakura-address", version = "=7.0.1-rc.3", default-features = false, features = ["std"] }
 zip32 = { version = "=0.2.1", default-features = false }
 rand = { version = "0.10", default-features = false, features = ["std", "sys_rng"] }
 secrecy = "0.8"
-sapling = { version = "=2.2.0", package = "zakura-sapling-crypto", default-features = false, features = ["circuit"] }
+sapling = { version = "=7.0.1-rc.3", package = "zakura-sapling-crypto", default-features = false, features = ["circuit"] }
 incrementalmerkletree = { version = "0.8.2", default-features = false }
-shardtree = "0.7.1"
-jubjub = { version = "=2.2.0", package = "zakura-jubjub", default-features = false }
-bls12_381 = { version = "=2.2.0", package = "zakura-bls12-381", default-features = false }
+shardtree = { version = "0.7.2", package = "zcashlabs-shardtree" }
+jubjub = { version = "=7.0.1-rc.3", package = "zakura-jubjub", default-features = false }
+bls12_381 = { version = "=7.0.1-rc.3", package = "zakura-bls12-381", default-features = false }
 rand_core = { version = "0.10", default-features = false }
 bip39 = "2"
 getrandom = "0.2"
@@ -167,11 +167,11 @@ pczt = { workspace = true, optional = true, default-features = false, features =
     "tx-extractor",
 ] }
 zcash_client_sqlite = { workspace = true, optional = true }
-transparent = { version = "=2.2.0", package = "zakura-transparent", optional = true, default-features = false, features = ["transparent-inputs"] }
-zcash_script = { version = "0.4", optional = true }
+transparent = { version = "=7.0.1-rc.3", package = "zakura-transparent", optional = true, default-features = false, features = ["transparent-inputs"] }
+zcash_script = { version = "=0.0.4", package = "zakura-zcash-script", optional = true }
 ff = { version = "0.14", optional = true, default-features = false }
 blake2b_simd = { version = "1", optional = true }
-zcash_note_encryption = "=0.4.2"
+zcash_note_encryption = { version = "=7.0.1-rc.3", package = "zakura-note-encryption" }
 
 sha2 = { version = "0.10", optional = true }
 tempfile = { version = "3", optional = true }

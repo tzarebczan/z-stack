@@ -1427,7 +1427,9 @@ impl NativeWallet {
             .map_err(|e| EngineError::WalletDb(format!("address: {e:?}")))?
             .0
             .encode(&network);
-        let ufvk_str = ufvk.encode(&network);
+        let ufvk_str = ufvk
+            .encode(&network)
+            .map_err(|e| EngineError::WalletDb(format!("ufvk: {e}")))?;
 
         if let Some(source) = source {
             source.enroll(&paths.root)?;
@@ -1660,7 +1662,9 @@ impl NativeWallet {
             .map_err(|e| EngineError::WalletDb(format!("address: {e:?}")))?
             .0
             .encode(&network);
-        let ufvk_str = ufvk.encode(&network);
+        let ufvk_str = ufvk
+            .encode(&network)
+            .map_err(|e| EngineError::WalletDb(format!("ufvk: {e}")))?;
 
         if let Some(source) = source {
             source.enroll(&paths.root)?;
@@ -2093,7 +2097,8 @@ impl NativeWallet {
             .map_err(|e| EngineError::WalletDb(format!("get_account: {e}")))?
             .ok_or(EngineError::NoAccount)?;
         let ufvk = account.ufvk().ok_or(EngineError::NoAccount)?;
-        Ok(ufvk.encode(&self.network))
+        ufvk.encode(&self.network)
+            .map_err(|e| EngineError::WalletDb(format!("ufvk: {e}")))
     }
 
     pub fn set_unlock_policy(&mut self, policy: UnlockPolicy) -> Result<()> {
@@ -2811,6 +2816,8 @@ impl NativeWallet {
             if let Some(stripped) = zcash_keys::address::UnifiedAddress::from_receivers(
                 legacy.orchard().cloned(),
                 legacy.sapling().cloned(),
+                None,
+                None,
                 None,
             ) {
                 return Ok(stripped.encode(&self.network));

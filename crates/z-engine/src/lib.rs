@@ -132,9 +132,8 @@ impl Parameters for Network {
 
     fn activation_height(&self, nu: NetworkUpgrade) -> Option<BlockHeight> {
         match self {
-            // ZIP 259 finalized this after the pinned Common 2.2.0 release.
-            // Keep the application-owned schedule current without mixing crypto crates.
-            Self::Mainnet if nu == NetworkUpgrade::Nu7 => Some(BlockHeight::from_u32(3_543_405)),
+            // Common 7.0.1 carries the finalized NU7 and NU8 mainnet schedules
+            // (ZIP 259, ZIP 280); no application-owned override remains.
             Self::Mainnet => ZcashNetwork::MainNetwork.activation_height(nu),
             Self::Testnet => ZcashNetwork::TestNetwork.activation_height(nu),
             // Must match `infra/compose/regtest/zebra.toml`.
@@ -150,6 +149,7 @@ impl Parameters for Network {
                 | NetworkUpgrade::Nu6_2 => Some(BlockHeight::from_u32(2)),
                 NetworkUpgrade::Nu6_3 => Some(BlockHeight::from_u32(regtest_nu6_3_height())),
                 NetworkUpgrade::Nu7 => regtest_nu7_height().map(BlockHeight::from_u32),
+                NetworkUpgrade::Nu8 => regtest_nu8_height().map(BlockHeight::from_u32),
             },
         }
     }
@@ -206,6 +206,27 @@ pub fn regtest_nu7_height() -> Option<u32> {
 /// Configure before opening any wallet; match the validator's activation schedule.
 pub fn set_regtest_nu7_height(height: u32) {
     REGTEST_NU7.store(height.max(3), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Optional regtest NU8 activation. Unscheduled unless explicitly configured,
+/// and only meaningful after the configured NU7 height.
+static REGTEST_NU8: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn regtest_nu8_height() -> Option<u32> {
+    let height = REGTEST_NU8.load(std::sync::atomic::Ordering::Relaxed);
+    let configured = if height != 0 {
+        Some(height)
+    } else {
+        std::env::var("Z_STACK_REGTEST_NU8")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+    };
+    configured.filter(|h| regtest_nu7_height().is_some_and(|nu7| *h > nu7))
+}
+
+/// Configure before opening any wallet; match the validator's activation schedule.
+pub fn set_regtest_nu8_height(height: u32) {
+    REGTEST_NU8.store(height.max(3), std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Where compact blocks / tips come from.

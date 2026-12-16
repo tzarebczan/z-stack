@@ -79,6 +79,7 @@
 //!
 //! One-shot use is [`GlvParams::mul_glv`].
 
+use crate::arithmetic::default_multiexp_window_bits;
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 
@@ -98,13 +99,17 @@ pub mod zero;
 #[cfg(all(feature = "multicore", not(feature = "orbits")))]
 mod zero;
 
+mod fixed_base;
+pub(super) use fixed_base::prepare_fixed_base_sum;
+
 mod private {
     use crate::arithmetic::CurveExt;
 
-    /// Proof-of-crate argument for [`Sealed::affine_unchecked`]: unnameable
-    /// outside this crate, with a `pub(super)` field, so downstream code
-    /// cannot construct one — not even through a `C: GlvParams` bound, which
-    /// does expose supertrait items to generic code.
+    /// Proof-of-crate argument for representation-sensitive [`Sealed`]
+    /// operations: unnameable outside this crate, with a `pub(super)` field,
+    /// so downstream code cannot construct one — not even through a
+    /// `C: GlvParams` bound, which does expose supertrait items to generic
+    /// code.
     #[derive(Debug)]
     pub struct CrateToken(pub(super) ());
 
@@ -114,16 +119,45 @@ mod private {
     /// Also hosts the raw-coordinate plumbing for the digit tables and the
     /// batch-affine ladder, which move between affine points and their
     /// coordinates without per-use on-curve checks (the table and ladder
-    /// arithmetic stays on the curve by construction). Keeping the unchecked
-    /// constructor here, behind a [`CrateToken`], keeps it out of the
-    /// crate's externally callable surface.
+    /// arithmetic stays on the curve by construction). The affine
+    /// constructor delegates to the public
+    /// [`CurveAffine::from_xy_unchecked`](crate::arithmetic::CurveAffine::from_xy_unchecked);
+    /// the [`CrateToken`] still keeps these trait methods out of reach of
+    /// downstream `GlvParams` callers.
     pub trait Sealed: CurveExt {
-        /// Constructs an affine point directly from raw coordinates, with no
-        /// on-curve check; `(0, 0)` is the affine identity encoding.
+        /// Constructs an affine point directly from raw coordinates, with the
+        /// on-curve check only in debug builds; `(0, 0)` is the affine
+        /// identity encoding.
         fn affine_unchecked(x: Self::Base, y: Self::Base, token: CrateToken) -> Self::AffineExt;
 
         /// The raw affine coordinates of `p` (`(0, 0)` for the identity).
         fn affine_xy(p: &Self::AffineExt) -> (Self::Base, Self::Base);
+
+        /// `x` in radix 2^29, for the AVX2 chord additions.
+        #[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+        fn to29(x: &Self::Base, token: CrateToken) -> crate::arithmetic::avx2_chord::Limbs29;
+
+        /// The inverse of [`Sealed::to29`].
+        #[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+        fn from29(x: &crate::arithmetic::avx2_chord::Limbs29, token: CrateToken) -> Self::Base;
+
+        /// `-x` in radix 2^29.
+        #[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+        fn neg29(
+            x: &crate::arithmetic::avx2_chord::Limbs29,
+            token: CrateToken,
+        ) -> crate::arithmetic::avx2_chord::Limbs29;
+
+        /// One level of AVX2 chord additions (`avx2_chord::chord_level`).
+        #[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+        fn chord_level29(
+            n: usize,
+            pair: impl Fn(usize) -> (usize, usize, usize),
+            points: &[crate::arithmetic::avx2_chord::Point29],
+            next: &mut [crate::arithmetic::avx2_chord::Point29],
+            scratch: &mut crate::arithmetic::avx2_chord::ChordScratch,
+            token: CrateToken,
+        ) -> Option<()>;
 
         /// Constructs a projective (Jacobian) point directly from raw
         /// coordinates, with no on-curve check in release builds; `z = 0`
@@ -138,11 +172,54 @@ mod private {
             z: Self::Base,
             token: CrateToken,
         ) -> Self;
+
+        /// Returns the four little-endian limbs of the reduced integer
+        /// $Rk \bmod q$, where `k` is `scalar` and $R$ is this scalar field's
+        /// Montgomery factor, or `None` if the internal representation is
+        /// not reduced. The GLV split is only guaranteed exact for inputs
+        /// below $q$, so the full-width identity test declines rather than
+        /// relying on every field operation keeping its output canonical.
+        fn scalar_montgomery_limbs(scalar: &Self::ScalarExt, token: CrateToken)
+        -> Option<[u64; 4]>;
     }
 
     impl Sealed for crate::pallas::Point {
         fn affine_unchecked(x: Self::Base, y: Self::Base, _: CrateToken) -> Self::AffineExt {
-            crate::pallas::Affine::from_xy_unchecked(x, y)
+            <crate::pallas::Affine as crate::arithmetic::CurveAffine>::from_xy_unchecked(x, y)
+        }
+
+        #[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+        fn to29(x: &Self::Base, _: CrateToken) -> crate::arithmetic::avx2_chord::Limbs29 {
+            use crate::arithmetic::avx2_chord::Avx2ChordField;
+            crate::arithmetic::avx2_chord::Limbs29::from_limbs(&x.chord_limbs())
+        }
+
+        #[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+        fn from29(x: &crate::arithmetic::avx2_chord::Limbs29, _: CrateToken) -> Self::Base {
+            use crate::arithmetic::avx2_chord::Avx2ChordField;
+            Self::Base::from_chord_limbs(x.to_limbs())
+        }
+
+        #[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+        fn neg29(
+            x: &crate::arithmetic::avx2_chord::Limbs29,
+            _: CrateToken,
+        ) -> crate::arithmetic::avx2_chord::Limbs29 {
+            use crate::arithmetic::avx2_chord::Avx2ChordField;
+            x.neg(&Self::Base::modulus29())
+        }
+
+        #[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+        fn chord_level29(
+            n: usize,
+            pair: impl Fn(usize) -> (usize, usize, usize),
+            points: &[crate::arithmetic::avx2_chord::Point29],
+            next: &mut [crate::arithmetic::avx2_chord::Point29],
+            scratch: &mut crate::arithmetic::avx2_chord::ChordScratch,
+            _: CrateToken,
+        ) -> Option<()> {
+            use crate::arithmetic::avx2_chord::Avx2ChordField;
+            Self::Base::chord_level(n, pair, points, next, scratch)
         }
 
         fn affine_xy(p: &Self::AffineExt) -> (Self::Base, Self::Base) {
@@ -157,12 +234,50 @@ mod private {
         ) -> Self {
             use crate::arithmetic::CurveExtUnchecked as _;
             Self::new_jacobian_unchecked(x, y, z)
+        }
+
+        fn scalar_montgomery_limbs(scalar: &Self::ScalarExt, _: CrateToken) -> Option<[u64; 4]> {
+            scalar.is_canonical().then_some(scalar.0)
         }
     }
 
     impl Sealed for crate::vesta::Point {
         fn affine_unchecked(x: Self::Base, y: Self::Base, _: CrateToken) -> Self::AffineExt {
-            crate::vesta::Affine::from_xy_unchecked(x, y)
+            <crate::vesta::Affine as crate::arithmetic::CurveAffine>::from_xy_unchecked(x, y)
+        }
+
+        #[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+        fn to29(x: &Self::Base, _: CrateToken) -> crate::arithmetic::avx2_chord::Limbs29 {
+            use crate::arithmetic::avx2_chord::Avx2ChordField;
+            crate::arithmetic::avx2_chord::Limbs29::from_limbs(&x.chord_limbs())
+        }
+
+        #[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+        fn from29(x: &crate::arithmetic::avx2_chord::Limbs29, _: CrateToken) -> Self::Base {
+            use crate::arithmetic::avx2_chord::Avx2ChordField;
+            Self::Base::from_chord_limbs(x.to_limbs())
+        }
+
+        #[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+        fn neg29(
+            x: &crate::arithmetic::avx2_chord::Limbs29,
+            _: CrateToken,
+        ) -> crate::arithmetic::avx2_chord::Limbs29 {
+            use crate::arithmetic::avx2_chord::Avx2ChordField;
+            x.neg(&Self::Base::modulus29())
+        }
+
+        #[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+        fn chord_level29(
+            n: usize,
+            pair: impl Fn(usize) -> (usize, usize, usize),
+            points: &[crate::arithmetic::avx2_chord::Point29],
+            next: &mut [crate::arithmetic::avx2_chord::Point29],
+            scratch: &mut crate::arithmetic::avx2_chord::ChordScratch,
+            _: CrateToken,
+        ) -> Option<()> {
+            use crate::arithmetic::avx2_chord::Avx2ChordField;
+            Self::Base::chord_level(n, pair, points, next, scratch)
         }
 
         fn affine_xy(p: &Self::AffineExt) -> (Self::Base, Self::Base) {
@@ -177,6 +292,10 @@ mod private {
         ) -> Self {
             use crate::arithmetic::CurveExtUnchecked as _;
             Self::new_jacobian_unchecked(x, y, z)
+        }
+
+        fn scalar_montgomery_limbs(scalar: &Self::ScalarExt, _: CrateToken) -> Option<[u64; 4]> {
+            scalar.is_canonical().then_some(scalar.0)
         }
     }
 }
@@ -374,10 +493,11 @@ fn scalar_limbs<F: PrimeField>(k: &F) -> [u64; 4] {
     limbs
 }
 
-/// GLV split: `k = k1 + k2 * lambda (mod n)` with `|k1|`, `|k2|` strictly
-/// below `2^127`, each half returned as `(is_negative, magnitude)`.
-fn decompose<C: GlvParams>(k: &C::ScalarExt) -> ((bool, u128), (bool, u128)) {
-    let kl = scalar_limbs(k);
+/// GLV-splits the scalar integer encoded by `kl`: `k = k1 + k2 * lambda
+/// (mod n)` with `|k1|`, `|k2|` strictly below `2^127`, each half returned as
+/// `(is_negative, magnitude)`.
+#[inline(always)]
+fn decompose_limbs<C: GlvParams>(kl: [u64; 4]) -> ((bool, u128), (bool, u128)) {
     let c1 = round_mul_shift(&C::G1, &kl);
     let c2 = round_mul_shift(&C::G2, &kl);
     // k1 = k - c1*V1A - c2*V2A   (two's complement over 256 bits)
@@ -385,6 +505,15 @@ fn decompose<C: GlvParams>(k: &C::ScalarExt) -> ((bool, u128), (bool, u128)) {
     // k2 = c1*V1B_NEG - c2*V2B   (v1.b = -V1B_NEG, v2.b = +V2B)
     let k2 = sub256(mul_u128(c1, C::V1B_NEG), mul_u128(c2, C::V2B));
     (signed_halves(k1), signed_halves(k2))
+}
+
+fn decompose<C: GlvParams>(k: &C::ScalarExt) -> ((bool, u128), (bool, u128)) {
+    decompose_limbs::<C>(scalar_limbs(k))
+}
+
+fn decompose_montgomery<C: GlvParams>(k: &C::ScalarExt) -> Option<((bool, u128), (bool, u128))> {
+    <C as private::Sealed>::scalar_montgomery_limbs(k, private::CrateToken(()))
+        .map(decompose_limbs::<C>)
 }
 
 /// The eight Eisenstein digit-orbit representatives $\Delta$, as coefficient
@@ -801,6 +930,88 @@ fn estimated_signed_booth_costs(
     ))
 }
 
+/// Relative cost weights for the planner's Signed-Booth work estimates, in
+/// units of one fifth of a doubling.
+///
+/// The two backends add points differently. The GLV ladder gathers each
+/// window's points into buckets with batched affine additions (one shared
+/// inversion per reduction level), the cheapest addition available, while the
+/// generic ladder adds each point into a projective bucket. Both then sum
+/// their buckets with projective additions. Counting every addition alike
+/// overprices the GLV ladder, so the planner chose the generic MSM in cells
+/// where GLV measured up to 1.8x faster (e.g. 7,150 terms on 6, 10, or 12
+/// workers). The weights below were fitted to timing grids on Apple M4 (asm
+/// backend) and two AMD Zen 4 hosts (portable and `-C target-cpu=native`
+/// builds), 256 to 65,536 terms on 1 to 16 workers.
+///
+/// These weights and their helpers share the cfg of
+/// [`glv_multiexp_window_bits`], their only user.
+#[cfg(any(test, not(feature = "orbits")))]
+#[derive(Clone, Copy)]
+struct PlannerWeights {
+    point_visit: usize,
+    bucket_addition: usize,
+    doubling: usize,
+}
+
+/// The GLV ladder: affine batched point visits, projective bucket sums.
+#[cfg(any(test, not(feature = "orbits")))]
+const GLV_PLANNER_WEIGHTS: PlannerWeights = PlannerWeights {
+    point_visit: 5,
+    bucket_addition: 10,
+    doubling: 5,
+};
+
+/// The generic ladder: projective (mixed) point visits and bucket sums.
+#[cfg(any(test, not(feature = "orbits")))]
+const GENERIC_PLANNER_WEIGHTS: PlannerWeights = PlannerWeights {
+    point_visit: 7,
+    bucket_addition: 5,
+    doubling: 5,
+};
+
+/// [`estimated_signed_booth_costs`]'s work component, with each operation
+/// weighted by its backend's cost (see [`PlannerWeights`]).
+#[cfg(any(test, not(feature = "orbits")))]
+fn estimated_weighted_work(
+    terms: usize,
+    scalar_bits: usize,
+    window_bits: usize,
+    num_threads: usize,
+    weights: PlannerWeights,
+) -> Option<usize> {
+    let windows = scalar_bits.checked_div(window_bits)?.checked_add(1)?;
+    let bucket_shift = u32::try_from(window_bits.checked_sub(1)?).ok()?;
+    let buckets = 1usize.checked_shl(bucket_shift)?;
+    let visit = |count: usize| count.checked_mul(weights.point_visit);
+    let bucket_adds = |count: usize| count.checked_mul(weights.bucket_addition);
+    let doublings = |count: usize| count.checked_mul(weights.doubling);
+
+    if num_threads <= 1 {
+        return visit(terms.checked_mul(windows)?)?
+            .checked_add(bucket_adds(buckets.checked_mul(windows)?.checked_mul(2)?)?)?
+            .checked_add(doublings(
+                window_bits.checked_mul(windows.checked_sub(1)?)?,
+            )?);
+    }
+
+    let workers = num_threads.min(windows);
+    let waves = windows.div_ceil(workers);
+    let per_window = visit(terms)?.checked_add(bucket_adds(buckets.checked_mul(2)?)?)?;
+    let mut shift_doublings = 0usize;
+    let mut window = windows.checked_sub(1)?;
+    for _ in 0..waves {
+        shift_doublings = shift_doublings.checked_add(window_bits.checked_mul(window)?)?;
+        match window.checked_sub(workers) {
+            Some(next) => window = next,
+            None => break,
+        }
+    }
+    per_window
+        .checked_mul(waves)?
+        .checked_add(doublings(shift_doublings)?)
+}
+
 /// Test convenience: the work component of [`estimated_signed_booth_costs`].
 #[cfg(test)]
 fn estimated_signed_booth_work(
@@ -810,48 +1021,6 @@ fn estimated_signed_booth_work(
     num_threads: usize,
 ) -> Option<usize> {
     estimated_signed_booth_costs(terms, scalar_bits, window_bits, num_threads).map(|(work, _)| work)
-}
-
-/// Floors of `e^k` for `k = 4..=22`.
-///
-/// These preserve the established `ceil(ln(terms))` window schedule without
-/// requiring floating-point transcendental functions, which are unavailable
-/// in `no_std` builds.
-const DEFAULT_MULTIEXP_WINDOW_THRESHOLDS: [u32; 19] = [
-    54,
-    148,
-    403,
-    1_096,
-    2_980,
-    8_103,
-    22_026,
-    59_874,
-    162_754,
-    442_413,
-    1_202_604,
-    3_269_017,
-    8_886_110,
-    24_154_952,
-    65_659_969,
-    178_482_300,
-    485_165_195,
-    1_318_815_734,
-    3_584_912_846,
-];
-
-fn default_multiexp_window_bits(terms: usize) -> Option<usize> {
-    if terms < 4 {
-        Some(1)
-    } else if terms < 32 {
-        Some(3)
-    } else {
-        let terms = u32::try_from(terms).ok()?;
-        let threshold = DEFAULT_MULTIEXP_WINDOW_THRESHOLDS
-            .iter()
-            .position(|upper| terms <= *upper)
-            .unwrap_or(DEFAULT_MULTIEXP_WINDOW_THRESHOLDS.len());
-        Some(4 + threshold)
-    }
 }
 
 fn scalar_repr_bits<C: GlvParams>() -> Option<usize> {
@@ -917,13 +1086,42 @@ fn glv_multiexp_window_bits<C: GlvParams>(terms: usize, num_threads: usize) -> O
     if terms < MIN_GLV_MULTIEXP_TERMS {
         return None;
     }
-    let (generic, _) = estimated_generic_costs::<C>(terms, num_threads)?;
-    let (glv, glv_window_bits) = booth_multiexp_estimate::<C>(terms, num_threads)?;
-    (glv < generic).then_some(glv_window_bits)
+    let window_bits = multiexp_window_bits::<C>(terms, num_threads)?;
+    let generic = estimated_weighted_work(
+        terms,
+        scalar_repr_bits::<C>()?,
+        window_bits,
+        num_threads,
+        GENERIC_PLANNER_WEIGHTS,
+    )?;
+    let glv_terms = terms.checked_mul(2)?;
+    let mut best: Option<(usize, usize)> = None;
+    for candidate in window_bits..=window_bits.checked_add(GLV_EXTRA_WINDOW_BITS)? {
+        if let Some(work) = estimated_weighted_work(
+            glv_terms,
+            GLV_COMPONENT_BITS,
+            candidate,
+            num_threads,
+            GLV_PLANNER_WEIGHTS,
+        ) && best.is_none_or(|(best_work, _)| work < best_work)
+        {
+            best = Some((work, candidate));
+        }
+    }
+    let (glv, glv_window_bits) = best?;
+    (glv <= generic).then_some(glv_window_bits)
 }
+
+/// How far past the generic default width the GLV ladder may widen. Its
+/// components are half as long, so wider windows (fewer of them) often pay
+/// off; the timing grids put the best width at most two bits above the
+/// default in nearly every cell.
+#[cfg(any(test, not(feature = "orbits")))]
+const GLV_EXTRA_WINDOW_BITS: usize = 2;
 
 /// The generic Signed-Booth MSM's estimated `(work, traffic)` costs at its
 /// default width (see [`estimated_signed_booth_costs`]).
+#[cfg(feature = "orbits")]
 fn estimated_generic_costs<C: GlvParams>(
     terms: usize,
     num_threads: usize,
@@ -935,7 +1133,8 @@ fn estimated_generic_costs<C: GlvParams>(
 
 /// The Signed-Booth GLV backend's cheapest `(work, window width)` over the
 /// candidate widths `w` and `w + 1` (see [`glv_multiexp_window_bits`]).
-#[cfg(any(test, not(feature = "orbits")))]
+/// Only the `orbits` timing harness (`msm_backend_timings`) still uses it.
+#[cfg(all(test, feature = "orbits"))]
 fn booth_multiexp_estimate<C: GlvParams>(
     terms: usize,
     num_threads: usize,
@@ -1494,16 +1693,12 @@ fn planned_strauss_multiexp<C: GlvParams>(
         if worker_jobs == 1 {
             return Some(strauss_multiexp_leaves::<C>(scalars, bases));
         }
-        return Some(
-            (0..worker_jobs)
-                .into_par_iter()
-                .map(|job| {
-                    let start = scalars.len() * job / worker_jobs;
-                    let end = scalars.len() * (job + 1) / worker_jobs;
-                    strauss_multiexp_leaves::<C>(&scalars[start..end], &bases[start..end])
-                })
-                .reduce(C::identity, |left, right| left + right),
-        );
+        let partial_sums = par_map_indices(worker_jobs, &|job| {
+            let start = scalars.len() * job / worker_jobs;
+            let end = scalars.len() * (job + 1) / worker_jobs;
+            strauss_multiexp_leaves::<C>(&scalars[start..end], &bases[start..end])
+        });
+        return Some(partial_sums.into_iter().sum());
     }
 
     if scalars.len() <= STRAUSS_LEAF_TERMS {
@@ -1614,6 +1809,7 @@ struct AffinePoint<F> {
 // The left operand lives in its `points[output]` result slot. The prefix pass
 // scales `numerator` in place, so the backward pass can recover the slope
 // directly without keeping a separate inversion scratch field.
+#[cfg_attr(test, derive(Clone))]
 struct PendingAffineAddition<F> {
     output: usize,
     x_sum: F,
@@ -1750,13 +1946,16 @@ fn window_assignments<C>(
     bases: &[MultiexpBase<C::Base>],
     window_bits: usize,
     window: usize,
-) -> (Vec<WindowAssignment>, Vec<usize>)
-where
+    assignments: &mut Vec<WindowAssignment>,
+    counts: &mut Vec<usize>,
+) where
     C: GlvParams,
 {
     let bucket_count = 1 << (window_bits - 1);
-    let mut assignments = Vec::with_capacity(bases.len().saturating_mul(2));
-    let mut counts = alloc::vec![0usize; bucket_count];
+    assignments.clear();
+    assignments.reserve(bases.len().saturating_mul(2));
+    counts.clear();
+    counts.resize(bucket_count, 0);
 
     for (base_index, ((first, second), base)) in components.iter().zip(bases).enumerate() {
         if base.identity {
@@ -1780,8 +1979,6 @@ where
             }
         }
     }
-
-    (assignments, counts)
 }
 
 /// Reduces every affine bucket through shared Montgomery batch inversions.
@@ -1816,6 +2013,16 @@ where
 /// from a single Pasta curve and skipping identity inputs before building the
 /// buckets. The function is generic over the field only for reuse between
 /// [`crate::Fp`] and [`crate::Fq`].
+// AVX2 builds reduce fixed-base sums through `reduce_affine_buckets29`;
+// without `multicore` or `orbits` only tests call these scalar entry points.
+#[cfg_attr(
+    all(
+        feature = "sqrt-table",
+        pasta_curves_avx2,
+        not(any(feature = "multicore", feature = "orbits"))
+    ),
+    allow(dead_code)
+)]
 fn reduce_affine_buckets<F: Field>(
     points: Vec<AffinePoint<F>>,
     offsets: Vec<usize>,
@@ -1881,15 +2088,67 @@ fn reduce_affine_buckets_in_place<F: Field>(
     Some(buckets)
 }
 
+/// Staging vectors of [`reduce_affine_buckets`], reusable across calls.
+///
+/// A window of a large MSM stages about a megabyte. Allocating it afresh for
+/// every window let glibc trim the heap between windows and fault the pages
+/// back in, which cost about 30% of the GLV MSM on Linux.
+struct ReduceScratch<F> {
+    next_points: Vec<AffinePoint<F>>,
+    next_offsets: Vec<usize>,
+    pending: Vec<PendingAffineAddition<F>>,
+}
+
+impl<F> Default for ReduceScratch<F> {
+    fn default() -> Self {
+        ReduceScratch {
+            next_points: Vec::new(),
+            next_offsets: Vec::new(),
+            pending: Vec::new(),
+        }
+    }
+}
+
+// AVX2 builds reduce fixed-base sums through `reduce_affine_buckets29`;
+// without `multicore` or `orbits` only tests call these scalar entry points.
+#[cfg_attr(
+    all(
+        feature = "sqrt-table",
+        pasta_curves_avx2,
+        not(any(feature = "multicore", feature = "orbits"))
+    ),
+    allow(dead_code)
+)]
 fn reduce_affine_buckets_inner<F: Field, const COMPLETE: bool>(
-    mut points: Vec<AffinePoint<F>>,
-    mut offsets: Vec<usize>,
+    points: Vec<AffinePoint<F>>,
+    offsets: Vec<usize>,
+) -> Option<Vec<Option<AffinePoint<F>>>> {
+    let (mut points, mut offsets) = (points, offsets);
+    reduce_affine_buckets_reusing::<F, COMPLETE>(
+        &mut points,
+        &mut offsets,
+        &mut ReduceScratch::default(),
+    )
+}
+
+/// [`reduce_affine_buckets`] on caller-owned buffers: `points` and `offsets`
+/// are consumed as scratch (their contents afterwards are unspecified), and
+/// `scratch` keeps its capacity for the next call.
+fn reduce_affine_buckets_reusing<F: Field, const COMPLETE: bool>(
+    points: &mut Vec<AffinePoint<F>>,
+    offsets: &mut Vec<usize>,
+    scratch: &mut ReduceScratch<F>,
 ) -> Option<Vec<Option<AffinePoint<F>>>> {
     debug_assert!(!offsets.is_empty());
     let bucket_count = offsets.len() - 1;
-    let mut next_points = Vec::with_capacity((points.len() + bucket_count) / 2);
-    let mut next_offsets = Vec::with_capacity(offsets.len());
-    let mut pending = Vec::with_capacity(points.len() / 2);
+    let ReduceScratch {
+        next_points,
+        next_offsets,
+        pending,
+    } = scratch;
+    next_points.reserve((points.len() + bucket_count) / 2);
+    next_offsets.reserve(offsets.len());
+    pending.reserve(points.len() / 2);
 
     while offsets.windows(2).any(|range| range[1] - range[0] > 1) {
         next_points.clear();
@@ -1937,7 +2196,7 @@ fn reduce_affine_buckets_inner<F: Field, const COMPLETE: bool>(
             next_offsets.push(next_points.len());
         }
 
-        if batch_invert_and_add(&mut pending, &mut next_points).is_none() {
+        if batch_invert_and_add(pending, next_points).is_none() {
             if !COMPLETE {
                 // At least one incomplete chord had equal x-coordinates. The
                 // failed batch has not overwritten any staged point, and the
@@ -1946,7 +2205,7 @@ fn reduce_affine_buckets_inner<F: Field, const COMPLETE: bool>(
                 // Retry them and keep complete formulas enabled for every
                 // remaining level; this prevents a later exceptional pair
                 // from entering an incomplete formula too.
-                return reduce_affine_buckets_inner::<F, true>(points, offsets);
+                return reduce_affine_buckets_reusing::<F, true>(points, offsets, scratch);
             }
             // Complete formulas cannot produce a zero denominator under the
             // invariants above. If the guard nevertheless fails, propagate
@@ -1955,8 +2214,8 @@ fn reduce_affine_buckets_inner<F: Field, const COMPLETE: bool>(
             return None;
         }
 
-        core::mem::swap(&mut points, &mut next_points);
-        core::mem::swap(&mut offsets, &mut next_offsets);
+        core::mem::swap(points, next_points);
+        core::mem::swap(offsets, next_offsets);
     }
 
     let mut buckets = alloc::vec![None; bucket_count];
@@ -1967,6 +2226,109 @@ fn reduce_affine_buckets_inner<F: Field, const COMPLETE: bool>(
         }
     }
     Some(buckets)
+}
+
+/// Below this many additions, a tree level's batch inversion dominates the
+/// AVX2 work, and the rest of the reduction runs on the scalar path.
+#[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+const AVX2_MIN_LEVEL_ADDITIONS: usize = 32;
+
+/// [`reduce_affine_buckets`] over radix-2^29 points, one AVX2 level at a time.
+///
+/// Levels with at least [`AVX2_MIN_LEVEL_ADDITIONS`] additions run in AVX2;
+/// the remaining levels finish on [`reduce_affine_buckets`]. A level whose
+/// pairs include equal x-coordinates writes nothing (see `chord_level`), and
+/// its unchanged inputs finish on the complete formulas, as the scalar path
+/// would. Same invariants as [`reduce_affine_buckets`].
+#[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+fn reduce_affine_buckets29<C: GlvParams>(
+    mut points: Vec<crate::arithmetic::avx2_chord::Point29>,
+    mut offsets: Vec<usize>,
+) -> Option<Vec<Option<AffinePoint<C::Base>>>> {
+    reduce_affine_buckets29_reusing::<C>(
+        &mut points,
+        &mut offsets,
+        &mut ReduceScratch29::default(),
+        &mut Vec::new(),
+        &mut ReduceScratch::default(),
+    )
+}
+
+/// Buffers of [`reduce_affine_buckets29_reusing`], reusable across calls.
+#[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+#[derive(Default)]
+struct ReduceScratch29 {
+    next: Vec<crate::arithmetic::avx2_chord::Point29>,
+    next_offsets: Vec<usize>,
+    pairs: Vec<(usize, usize, usize)>,
+    chord: crate::arithmetic::avx2_chord::ChordScratch,
+}
+
+/// [`reduce_affine_buckets29`] on caller-owned buffers, as
+/// [`reduce_affine_buckets_reusing`]: `points` and `offsets` are consumed as
+/// scratch, `affine` stages the levels that finish on the scalar path, and
+/// every buffer keeps its capacity for the next call.
+#[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+fn reduce_affine_buckets29_reusing<C: GlvParams>(
+    points: &mut Vec<crate::arithmetic::avx2_chord::Point29>,
+    offsets: &mut Vec<usize>,
+    scratch: &mut ReduceScratch29,
+    affine: &mut Vec<AffinePoint<C::Base>>,
+    reduce: &mut ReduceScratch<C::Base>,
+) -> Option<Vec<Option<AffinePoint<C::Base>>>> {
+    use crate::arithmetic::avx2_chord::Point29;
+    debug_assert!(!offsets.is_empty());
+    let ReduceScratch29 {
+        next,
+        next_offsets,
+        pairs,
+        chord,
+    } = scratch;
+    let exceptional = loop {
+        pairs.clear();
+        next.clear();
+        next_offsets.clear();
+        next_offsets.push(0);
+        for range in offsets.windows(2) {
+            let mut input = range[0];
+            while input + 1 < range[1] {
+                pairs.push((input, input + 1, next.len()));
+                next.push(Point29::default());
+                input += 2;
+            }
+            if input < range[1] {
+                next.push(points[input]);
+            }
+            next_offsets.push(next.len());
+        }
+        if pairs.len() < AVX2_MIN_LEVEL_ADDITIONS {
+            break false;
+        }
+        if C::chord_level29(
+            pairs.len(),
+            |i| pairs[i],
+            points,
+            next,
+            chord,
+            private::CrateToken(()),
+        )
+        .is_none()
+        {
+            break true;
+        }
+        core::mem::swap(points, next);
+        core::mem::swap(offsets, next_offsets);
+    };
+    affine.clear();
+    affine.extend(points.iter().map(|p| AffinePoint {
+        x: C::from29(&p.x, private::CrateToken(())),
+        y: C::from29(&p.y, private::CrateToken(())),
+    }));
+    if exceptional {
+        reduce_affine_buckets_reusing::<C::Base, true>(affine, offsets, reduce)
+    } else {
+        reduce_affine_buckets_reusing::<C::Base, false>(affine, offsets, reduce)
+    }
 }
 
 fn sum_buckets<C: GlvParams>(buckets: &[Option<AffinePoint<C::Base>>]) -> C {
@@ -1981,30 +2343,123 @@ fn sum_buckets<C: GlvParams>(buckets: &[Option<AffinePoint<C::Base>>]) -> C {
     sum
 }
 
+/// Buffers for filling and reducing one window's buckets, reused across the
+/// windows a task evaluates (see [`ReduceScratch`]).
+struct WindowScratch<F> {
+    assignments: Vec<WindowAssignment>,
+    counts: Vec<usize>,
+    offsets: Vec<usize>,
+    positions: Vec<usize>,
+    points: Vec<AffinePoint<F>>,
+    reduce: ReduceScratch<F>,
+}
+
+impl<F> Default for WindowScratch<F> {
+    fn default() -> Self {
+        WindowScratch {
+            assignments: Vec::new(),
+            counts: Vec::new(),
+            offsets: Vec::new(),
+            positions: Vec::new(),
+            points: Vec::new(),
+            reduce: ReduceScratch::default(),
+        }
+    }
+}
+
+#[cfg(feature = "multicore")]
+impl<F> WindowScratch<F> {
+    /// Bytes held by the buffers' capacities.
+    fn capacity_bytes(&self) -> usize {
+        use core::mem::size_of;
+        self.assignments.capacity() * size_of::<WindowAssignment>()
+            + (self.counts.capacity() + self.offsets.capacity() + self.positions.capacity())
+                * size_of::<usize>()
+            + (self.points.capacity() + self.reduce.next_points.capacity())
+                * size_of::<AffinePoint<F>>()
+            + self.reduce.next_offsets.capacity() * size_of::<usize>()
+            + self.reduce.pending.capacity() * size_of::<PendingAffineAddition<F>>()
+    }
+}
+
+/// Largest [`WindowScratch`] a thread keeps between MSMs. Verifier-sized MSMs
+/// (a 64-bundle Orchard batch stages about 2 MiB per window) stay cached;
+/// larger prover MSMs amortize their own allocations.
+#[cfg(feature = "multicore")]
+const MAX_CACHED_WINDOW_SCRATCH_BYTES: usize = 8 << 20;
+
+/// Runs `f` with this thread's [`WindowScratch`] for `F`, and keeps it for the
+/// thread's next MSM.
+///
+/// Fresh buffers per MSM let glibc trim the heap between MSMs and fault the
+/// pages back in (see [`ReduceScratch`]). The scratch is taken out of the
+/// cache while `f` runs, so a Rayon task that runs nested on this thread
+/// gets its own.
+fn with_window_scratch<F: Field, R>(f: impl FnOnce(&mut WindowScratch<F>) -> R) -> R {
+    #[cfg(feature = "multicore")]
+    {
+        use alloc::boxed::Box;
+        use core::any::Any;
+        use core::cell::RefCell;
+        std::thread_local! {
+            static CACHE: RefCell<Vec<Box<dyn Any>>> = const { RefCell::new(Vec::new()) };
+        }
+        let cached = CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            let index = cache
+                .iter()
+                .position(|entry| entry.is::<WindowScratch<F>>())?;
+            cache.swap_remove(index).downcast::<WindowScratch<F>>().ok()
+        });
+        let mut scratch = cached.unwrap_or_default();
+        let result = f(&mut scratch);
+        if scratch.capacity_bytes() <= MAX_CACHED_WINDOW_SCRATCH_BYTES {
+            CACHE.with(|cache| cache.borrow_mut().push(scratch));
+        }
+        result
+    }
+    #[cfg(not(feature = "multicore"))]
+    {
+        f(&mut WindowScratch::default())
+    }
+}
+
 fn fill_window<C: GlvParams>(
     components: &[(SignedMagnitude, SignedMagnitude)],
     bases: &[MultiexpBase<C::Base>],
     window_bits: usize,
     window: usize,
+    scratch: &mut WindowScratch<C::Base>,
 ) -> Option<Vec<Option<AffinePoint<C::Base>>>> {
     let bucket_count = 1 << (window_bits - 1);
-    let (assignments, counts) = window_assignments::<C>(components, bases, window_bits, window);
+    let WindowScratch {
+        assignments,
+        counts,
+        offsets,
+        positions,
+        points,
+        reduce,
+    } = scratch;
+    window_assignments::<C>(components, bases, window_bits, window, assignments, counts);
 
-    let mut offsets = Vec::with_capacity(bucket_count + 1);
+    offsets.clear();
+    offsets.reserve(bucket_count + 1);
     offsets.push(0);
-    for count in counts {
+    for &count in counts.iter() {
         offsets.push(offsets.last().copied().unwrap() + count);
     }
 
-    let mut positions = offsets[..bucket_count].to_vec();
-    let mut points = alloc::vec![
+    positions.clear();
+    positions.extend_from_slice(&offsets[..bucket_count]);
+    points.clear();
+    points.resize(
+        *offsets.last().unwrap(),
         AffinePoint {
             x: C::Base::ZERO,
             y: C::Base::ZERO,
-        };
-        *offsets.last().unwrap()
-    ];
-    for assignment in assignments {
+        },
+    );
+    for &assignment in assignments.iter() {
         let base_index = assignment.component / 2;
         let base = bases[base_index];
         let x = if assignment.component & 1 == 0 {
@@ -2025,7 +2480,7 @@ fn fill_window<C: GlvParams>(
         positions[bucket] += 1;
     }
 
-    reduce_affine_buckets(points, offsets)
+    reduce_affine_buckets_reusing::<C::Base, false>(points, offsets, reduce)
 }
 
 fn multiexp_serial<C: GlvParams>(
@@ -2034,19 +2489,99 @@ fn multiexp_serial<C: GlvParams>(
     window_bits: usize,
 ) -> Option<C> {
     let window_count = GLV_COMPONENT_BITS / window_bits + 1;
-    let mut acc = C::identity();
-
-    for window in (0..window_count).rev() {
-        if window + 1 != window_count {
-            for _ in 0..window_bits {
-                acc = acc.double();
+    with_window_scratch(|scratch| {
+        let mut acc = C::identity();
+        for window in (0..window_count).rev() {
+            if window + 1 != window_count {
+                for _ in 0..window_bits {
+                    acc = acc.double();
+                }
             }
-        }
 
-        let buckets = fill_window::<C>(components, bases, window_bits, window)?;
-        acc += sum_buckets::<C>(&buckets);
+            let buckets = fill_window::<C>(components, bases, window_bits, window, scratch)?;
+            acc += sum_buckets::<C>(&buckets);
+        }
+        Some(acc)
+    })
+}
+
+/// Runs `job(i)` for every `i < jobs` on the Rayon pool.
+///
+/// This is the module's only Rayon index pipeline, so Rayon's join and bridge
+/// machinery is compiled once rather than once per closure and result type;
+/// that per-closure code was most of the `multicore` feature's
+/// code-generation cost. Every parallel stage here is coarse (a whole window,
+/// batch, or twiddle per job), so the indirect call is negligible.
+#[cfg(feature = "multicore")]
+fn par_for_each_index(jobs: usize, job: &(dyn Fn(usize) + Sync)) {
+    (0..jobs).into_par_iter().for_each(job);
+}
+
+/// Evaluates `job(i)` for every `i < jobs` through [`par_for_each_index`] and
+/// returns the results in index order.
+///
+/// Each job writes its result straight into its own slot of the output
+/// buffer. [`par_for_each_index`] is type-erased, so it cannot hand each job
+/// a disjoint `&mut` slot the way `par_iter_mut` would (that would compile
+/// Rayon's pipeline once per `T` again); the disjointness argument lives in
+/// the `SAFETY` comments instead. If a job panics, the panic propagates out
+/// of [`par_for_each_index`] before `set_len`, so results already written are
+/// leaked, never dropped twice or read uninitialized.
+#[cfg(feature = "multicore")]
+#[allow(unsafe_code)]
+fn par_map_indices<T: Send>(jobs: usize, job: &(dyn Fn(usize) -> T + Sync)) -> Vec<T> {
+    /// The output buffer's base pointer, shared by every job.
+    struct Slots<T>(*mut T);
+    // SAFETY: jobs only move `T` values into distinct slots (see the write
+    // below), handing them to the thread that owns the buffer; that is sound
+    // exactly when `T: Send`.
+    unsafe impl<T: Send> Sync for Slots<T> {}
+    impl<T> Slots<T> {
+        /// A method rather than field access, so closures capture the whole
+        /// (`Sync`) `Slots` instead of its raw-pointer field.
+        fn base(&self) -> *mut T {
+            self.0
+        }
     }
-    Some(acc)
+
+    let mut results: Vec<T> = Vec::with_capacity(jobs);
+    let slots = Slots(results.as_mut_ptr());
+    par_for_each_index(jobs, &|index| {
+        let result = job(index);
+        // SAFETY: `index < jobs <= results.capacity()`, so the slot lies in
+        // the allocation. `par_for_each_index` runs the closure exactly once
+        // per index in `0..jobs`, so no other job writes this slot and nothing
+        // reads it before the loop returns. `write` does not drop the slot's
+        // uninitialized previous contents.
+        unsafe { slots.base().add(index).write(result) };
+    });
+    // SAFETY: `par_for_each_index` returned normally, so every job ran and
+    // initialized its slot, and Rayon's join makes those writes visible here.
+    unsafe { results.set_len(jobs) };
+    results
+}
+
+/// [`Table::mul_decomposed_pairs_affine`] split into one batch per worker,
+/// each batch at least `BATCH_AFFINE_MIN_POINTS` long so it keeps the
+/// batch-affine ladder.
+fn mul_decomposed_pairs_affine_parallel<C: GlvParams>(
+    points: &[C],
+    scalars: &[&Decomposed<C>],
+) -> Vec<C::AffineExt> {
+    #[cfg(feature = "multicore")]
+    {
+        assert_eq!(points.len(), scalars.len());
+        let threads = maybe_rayon::current_num_threads();
+        let batch_len = points.len().div_ceil(threads).max(BATCH_AFFINE_MIN_POINTS);
+        par_map_indices(points.len().div_ceil(batch_len), &|batch| {
+            let start = batch * batch_len;
+            let end = points.len().min(start + batch_len);
+            Table::<C>::mul_decomposed_pairs_affine(&points[start..end], &scalars[start..end])
+        })
+        .concat()
+    }
+    #[cfg(not(feature = "multicore"))]
+    Table::<C>::mul_decomposed_pairs_affine(points, scalars)
 }
 
 /// $\sum_{w < \text{windows}} B^w C_w$ for $C_w$ = `window_sum(w)`, with
@@ -2060,11 +2595,15 @@ fn multiexp_serial<C: GlvParams>(
 /// `window_sum` (an arithmetic guard) propagates out. Shared by the
 /// Eisenstein-orbit backend and the prepared zero-check's main-window and
 /// tail drivers.
+///
+/// `window_sum` is a trait object so the Rayon pipeline is compiled once per
+/// curve rather than once per caller; each call reduces a whole window, so
+/// the indirect call is negligible.
 #[cfg(feature = "multicore")]
 fn paired_windows_sum<C: GlvParams>(
     windows: usize,
     window_bits: usize,
-    window_sum: impl Fn(usize) -> Option<C> + Sync,
+    window_sum: &(dyn Fn(usize) -> Option<C> + Sync),
 ) -> Option<C> {
     const WINDOWS_PER_PAIR: usize = 2;
     let pair_count = windows.div_ceil(WINDOWS_PER_PAIR);
@@ -2102,10 +2641,11 @@ fn paired_windows_sum<C: GlvParams>(
 fn parallel_windows_sum<C: GlvParams>(
     windows: usize,
     window_bits: usize,
-    window_sum: impl Fn(usize) -> Option<C> + Sync,
+    window_sum: &(dyn Fn(usize) -> Option<C> + Sync),
 ) -> Option<C> {
-    let window_sums: Option<Vec<C>> = (0..windows).into_par_iter().map(&window_sum).collect();
-    let window_sums = window_sums?;
+    let window_sums = par_map_indices(windows, window_sum)
+        .into_iter()
+        .collect::<Option<Vec<C>>>()?;
     let mut acc = C::identity();
     for (window, sum) in window_sums.into_iter().enumerate().rev() {
         if window + 1 != windows {
@@ -2125,10 +2665,42 @@ fn multiexp_parallel<C: GlvParams>(
     window_bits: usize,
 ) -> Option<C> {
     let window_count = GLV_COMPONENT_BITS / window_bits + 1;
-    parallel_windows_sum::<C>(window_count, window_bits, |window| {
-        let buckets = fill_window::<C>(components, bases, window_bits, window)?;
-        Some(sum_buckets::<C>(&buckets))
-    })
+    // One task per worker, each reusing one set of buffers across windows,
+    // rather than one task (and one set of fresh buffers) per window. Tasks
+    // claim windows one at a time instead of taking a fixed stride: with
+    // cores of unequal speed (Apple's performance and efficiency cores), a
+    // fixed stride gives slow cores as many windows as fast ones.
+    let tasks = maybe_rayon::current_num_threads().clamp(1, window_count);
+    let next_window = core::sync::atomic::AtomicUsize::new(0);
+    let sums = par_map_indices(tasks, &|_| {
+        with_window_scratch(|scratch| {
+            core::iter::from_fn(|| {
+                let window = next_window.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                (window < window_count).then_some(window)
+            })
+            .map(|window| {
+                let buckets = fill_window::<C>(components, bases, window_bits, window, scratch)?;
+                Some((window, sum_buckets::<C>(&buckets)))
+            })
+            .collect::<Option<Vec<_>>>()
+        })
+    });
+    let mut window_sums = alloc::vec![C::identity(); window_count];
+    for task in sums {
+        for (window, sum) in task? {
+            window_sums[window] = sum;
+        }
+    }
+    let mut acc = C::identity();
+    for (window, sum) in window_sums.into_iter().enumerate().rev() {
+        if window + 1 != window_count {
+            for _ in 0..window_bits {
+                acc = acc.double();
+            }
+        }
+        acc += sum;
+    }
+    Some(acc)
 }
 
 fn multiexp<C: GlvParams>(
@@ -2153,18 +2725,30 @@ fn multiexp<C: GlvParams>(
 }
 
 fn multiexp_bases<C: GlvParams>(bases: &[C::AffineExt]) -> Vec<MultiexpBase<C::Base>> {
-    bases
-        .iter()
-        .map(|base| {
-            let (x, y) = C::affine_xy(base);
-            MultiexpBase {
-                x,
-                endo_x: x * C::Base::ZETA,
-                y,
-                identity: bool::from(base.is_identity()),
-            }
-        })
-        .collect()
+    bases.iter().map(multiexp_base::<C>).collect()
+}
+
+fn multiexp_base<C: GlvParams>(base: &C::AffineExt) -> MultiexpBase<C::Base> {
+    let (x, y) = C::affine_xy(base);
+    MultiexpBase {
+        x,
+        endo_x: x * C::Base::ZETA,
+        y,
+        identity: bool::from(base.is_identity()),
+    }
+}
+
+/// [`multiexp_bases`], on the pool when `num_threads > 1`.
+fn multiexp_bases_with_threads<C: GlvParams>(
+    bases: &[C::AffineExt],
+    num_threads: usize,
+) -> Vec<MultiexpBase<C::Base>> {
+    #[cfg(feature = "multicore")]
+    if num_threads > 1 {
+        return par_map_indices(bases.len(), &|i| multiexp_base::<C>(&bases[i]));
+    }
+    let _ = num_threads;
+    multiexp_bases::<C>(bases)
 }
 
 /// Attempts a GLV bucket multiscalar multiplication for a large Pasta MSM,
@@ -2179,30 +2763,87 @@ pub(crate) fn try_multiexp<C: GlvParams>(
     scalars: &[C::ScalarExt],
     bases: &[C::AffineExt],
 ) -> Option<C> {
+    try_multiexp_with_threads::<C>(scalars, bases, current_num_threads())
+}
+
+/// [`try_multiexp`] planned for `num_threads` workers. `1` keeps every
+/// backend on the calling thread; larger values select the parallel
+/// backends, which then use the whole current pool.
+pub(crate) fn try_multiexp_with_threads<C: GlvParams>(
+    scalars: &[C::ScalarExt],
+    bases: &[C::AffineExt],
+    num_threads: usize,
+) -> Option<C> {
     assert_eq!(scalars.len(), bases.len());
-    let num_threads = current_num_threads();
+    let num_threads = num_threads.clamp(1, current_num_threads());
     if let Some(result) = planned_strauss_multiexp::<C>(scalars, bases, num_threads) {
         return Some(result);
     }
 
-    #[cfg(feature = "orbits")]
-    {
-        if scalars.len() < MIN_GLV_MULTIEXP_TERMS {
+    try_large_multiexp::<C, _>(scalars, bases, num_threads, |scalar| {
+        Some(decompose::<C>(scalar))
+    })
+}
+
+fn try_large_multiexp<C, D>(
+    scalars: &[C::ScalarExt],
+    bases: &[C::AffineExt],
+    num_threads: usize,
+    decompose_scalar: D,
+) -> Option<C>
+where
+    C: GlvParams,
+    D: Fn(&C::ScalarExt) -> Option<((bool, u128), (bool, u128))> + Sync,
+{
+    if scalars.len() < MIN_GLV_MULTIEXP_TERMS {
+        return None;
+    }
+
+    #[cfg(not(feature = "orbits"))]
+    let window_bits = glv_multiexp_window_bits::<C>(scalars.len(), num_threads)?;
+
+    // Decompose once for the selected backend. With `orbits`, the planner
+    // also prices these exact component magnitudes.
+    let component = |scalar| decompose_scalar(scalar).and_then(checked_signed_magnitudes);
+    // The decomposition and the base preparation below run before any window
+    // and cost about a tenth of an 8-worker MSM, so they run on the pool too.
+    #[cfg(feature = "multicore")]
+    let components = if num_threads > 1 {
+        // Write each component straight into the result, so no serial pass
+        // copies it out of a `Vec<Option<_>>` afterwards. A scalar that does
+        // not decompose (only for invalid inputs) gets a placeholder and
+        // declines the whole MSM below.
+        use core::sync::atomic::{AtomicBool, Ordering};
+        let declined = AtomicBool::new(false);
+        let placeholder = SignedMagnitude {
+            negative: false,
+            magnitude: 0,
+        };
+        let components = par_map_indices(scalars.len(), &|i| {
+            component(&scalars[i]).unwrap_or_else(|| {
+                declined.store(true, Ordering::Relaxed);
+                (placeholder, placeholder)
+            })
+        });
+        // `par_map_indices` returns after every job has finished, and Rayon's
+        // join orders their stores before this load.
+        if declined.load(Ordering::Relaxed) {
             return None;
         }
+        components
+    } else {
+        scalars.iter().map(component).collect::<Option<Vec<_>>>()?
+    };
+    #[cfg(not(feature = "multicore"))]
+    let components = scalars.iter().map(component).collect::<Option<Vec<_>>>()?;
 
-        // Decompose before planning: both backends consume the components,
-        // and the planner prices them by their actual magnitudes.
-        let components = scalars
-            .iter()
-            .map(decompose::<C>)
-            .map(checked_signed_magnitudes)
-            .collect::<Option<Vec<_>>>()?;
+    #[cfg(feature = "orbits")]
+    {
         let profile = MagnitudeProfile::new(&components);
         let plan = plan_multiexp::<C>(&profile, num_threads)?;
         match plan {
             MultiexpPlan::Booth { window_bits } => {
-                let bases = multiexp_bases::<C>(bases);
+                let bases = multiexp_bases_with_threads::<C>(bases, num_threads);
                 multiexp(&components, &bases, window_bits, num_threads)
             }
             MultiexpPlan::Orbit { window_bits } => {
@@ -2213,15 +2854,28 @@ pub(crate) fn try_multiexp<C: GlvParams>(
 
     #[cfg(not(feature = "orbits"))]
     {
-        let window_bits = glv_multiexp_window_bits::<C>(scalars.len(), num_threads)?;
-        let components = scalars
-            .iter()
-            .map(decompose::<C>)
-            .map(checked_signed_magnitudes)
-            .collect::<Option<Vec<_>>>()?;
-        let bases = multiexp_bases::<C>(bases);
+        let bases = multiexp_bases_with_threads::<C>(bases, num_threads);
         multiexp(&components, &bases, window_bits, num_threads)
     }
+}
+
+/// Attempts an exact identity test for a full-width Pasta MSM by interpreting
+/// every scalar's internal Montgomery residue as its integer value. This
+/// scales the ordinary MSM result by the Montgomery factor $R$. Because $R$
+/// is invertible modulo the prime group order, this preserves whether the
+/// result is the identity while avoiding canonical scalar conversion.
+pub(crate) fn try_multiexp_full_width_is_identity<C: GlvParams>(
+    scalars: &[C::ScalarExt],
+    bases: &[C::AffineExt],
+) -> Option<bool> {
+    assert_eq!(scalars.len(), bases.len());
+    try_large_multiexp::<C, _>(
+        scalars,
+        bases,
+        current_num_threads(),
+        decompose_montgomery::<C>,
+    )
+    .map(|sum| bool::from(sum.is_identity()))
 }
 
 /// The GLV digit window for one base point: the eight Eisenstein orbit
@@ -3657,19 +4311,7 @@ fn mixed_radix_diagonal_transpose<C: GlvParams>(
         target_slots.extend(destinations);
     }
 
-    #[cfg(feature = "multicore")]
-    let products = {
-        let threads = maybe_rayon::current_num_threads();
-        let batch_len = points.len().div_ceil(threads).max(BATCH_AFFINE_MIN_POINTS);
-        let batches: Vec<Vec<_>> = points
-            .par_chunks(batch_len)
-            .zip(scalar_refs.par_chunks(batch_len))
-            .map(|(points, scalars)| Table::<C>::mul_decomposed_pairs_affine(points, scalars))
-            .collect();
-        batches.into_iter().flatten().collect::<Vec<_>>()
-    };
-    #[cfg(not(feature = "multicore"))]
-    let products = Table::<C>::mul_decomposed_pairs_affine(&points, &scalar_refs);
+    let products = mul_decomposed_pairs_affine_parallel::<C>(&points, &scalar_refs);
     assert_eq!(products.len(), target_slots.len());
     for (product, (target_index, negate)) in products.into_iter().zip(target_slots) {
         target[target_index] = if negate { -product } else { product };
@@ -3862,33 +4504,20 @@ pub(crate) fn fft_vartime<C: GlvParams>(
         // batch as an independent Rayon task. With one worker, the repeated
         // table normalizations cost more than the transpose saves.
         if use_twiddle_major {
+            let twiddle_products = |j: usize| {
+                let points: Vec<_> = output
+                    .chunks(chunk)
+                    .map(|block| C::from(block[half + j]))
+                    .collect();
+                Table::<C>::mul_decomposed_same_scalar_affine(
+                    &points,
+                    &twiddles[j * twiddle_stride],
+                )
+            };
             #[cfg(feature = "multicore")]
-            let products: Vec<Vec<_>> = (1..half)
-                .into_par_iter()
-                .map(|j| {
-                    let points: Vec<_> = output
-                        .chunks(chunk)
-                        .map(|block| C::from(block[half + j]))
-                        .collect();
-                    Table::<C>::mul_decomposed_same_scalar_affine(
-                        &points,
-                        &twiddles[j * twiddle_stride],
-                    )
-                })
-                .collect();
+            let products = par_map_indices(half - 1, &|j| twiddle_products(j + 1));
             #[cfg(not(feature = "multicore"))]
-            let products: Vec<Vec<_>> = (1..half)
-                .map(|j| {
-                    let points: Vec<_> = output
-                        .chunks(chunk)
-                        .map(|block| C::from(block[half + j]))
-                        .collect();
-                    Table::<C>::mul_decomposed_same_scalar_affine(
-                        &points,
-                        &twiddles[j * twiddle_stride],
-                    )
-                })
-                .collect();
+            let products: Vec<Vec<_>> = (1..half).map(twiddle_products).collect();
 
             let blocks = output.len() / chunk;
             let mut right_scaled = Vec::with_capacity(output.len() / 2);
@@ -3919,19 +4548,7 @@ pub(crate) fn fft_vartime<C: GlvParams>(
             }
         }
 
-        #[cfg(feature = "multicore")]
-        let products = {
-            let threads = maybe_rayon::current_num_threads();
-            let batch_len = points.len().div_ceil(threads).max(BATCH_AFFINE_MIN_POINTS);
-            let batches: Vec<Vec<_>> = points
-                .par_chunks(batch_len)
-                .zip(scalars.par_chunks(batch_len))
-                .map(|(points, scalars)| Table::<C>::mul_decomposed_pairs_affine(points, scalars))
-                .collect();
-            batches.into_iter().flatten().collect::<Vec<_>>()
-        };
-        #[cfg(not(feature = "multicore"))]
-        let products = Table::<C>::mul_decomposed_pairs_affine(&points, &scalars);
+        let products = mul_decomposed_pairs_affine_parallel::<C>(&points, &scalars);
         let mut products = products.into_iter();
         let mut right_scaled = Vec::with_capacity(output.len() / 2);
         for block in output.chunks(chunk) {
@@ -4362,19 +4979,17 @@ fn mul_same_scalars_affine<C: GlvParams>(
     record_fft_scalar_multiplications(scalar_inputs.iter().map(Vec::len).sum());
     #[cfg(feature = "multicore")]
     {
-        scalar_inputs
-            .into_par_iter()
-            .zip(scalars.par_iter())
-            .map(|(points, scalar)| {
-                let threads = maybe_rayon::current_num_threads();
-                let batch_len = points.len().div_ceil(threads).max(BATCH_AFFINE_MIN_POINTS);
-                let batches: Vec<Vec<_>> = points
-                    .par_chunks(batch_len)
-                    .map(|points| Table::<C>::mul_decomposed_same_scalar_affine(points, scalar))
-                    .collect();
-                batches.into_iter().flatten().collect()
+        par_map_indices(scalar_inputs.len(), &|group| {
+            let (points, scalar) = (&scalar_inputs[group], &scalars[group]);
+            let threads = maybe_rayon::current_num_threads();
+            let batch_len = points.len().div_ceil(threads).max(BATCH_AFFINE_MIN_POINTS);
+            par_map_indices(points.len().div_ceil(batch_len), &|batch| {
+                let start = batch * batch_len;
+                let end = points.len().min(start + batch_len);
+                Table::<C>::mul_decomposed_same_scalar_affine(&points[start..end], scalar)
             })
-            .collect()
+            .concat()
+        })
     }
     #[cfg(not(feature = "multicore"))]
     {
@@ -4761,6 +5376,197 @@ mod tests {
         }
     }
 
+    /// Random chord additions `P_i + Q_i` (distinct x-coordinates with
+    /// overwhelming probability) on the curve of affine type `A`.
+    #[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+    fn random_chords<A: crate::arithmetic::CurveAffine>(
+        n: usize,
+        seed: u8,
+    ) -> (
+        Vec<PendingAffineAddition<A::Base>>,
+        Vec<AffinePoint<A::Base>>,
+    ) {
+        use rand::SeedableRng;
+        let mut rng = rand_xorshift::XorShiftRng::from_seed([seed; 16]);
+        let mut additions = Vec::with_capacity(n);
+        let mut points = Vec::with_capacity(n);
+        for output in 0..n {
+            let [left, right] = [0; 2].map(|_| {
+                use group::{Curve as _, Group as _};
+                let xy = A::CurveExt::random(&mut rng)
+                    .to_affine()
+                    .coordinates()
+                    .unwrap();
+                AffinePoint {
+                    x: *xy.x(),
+                    y: *xy.y(),
+                }
+            });
+            points.push(left);
+            additions.push(PendingAffineAddition {
+                output,
+                x_sum: left.x + right.x,
+                numerator: right.y - left.y,
+                denominator: right.x - left.x,
+            });
+        }
+        (additions, points)
+    }
+
+    /// One reduction level over `2n` random points: scalar (pending records
+    /// plus `batch_invert_and_add`) against the radix-2^29 `chord_level`.
+    #[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+    fn chord_level_inputs<A: crate::arithmetic::CurveAffine>(
+        n: usize,
+        seed: u8,
+    ) -> (
+        Vec<AffinePoint<A::Base>>,
+        Vec<crate::arithmetic::avx2_chord::Point29>,
+    )
+    where
+        A::Base: crate::arithmetic::avx2_chord::Avx2ChordField,
+    {
+        use crate::arithmetic::avx2_chord::{Avx2ChordField, Limbs29, Point29};
+        let (additions, points) = random_chords::<A>(n, seed);
+        let mut flat = Vec::with_capacity(2 * n);
+        for (a, left) in additions.iter().zip(&points) {
+            // Recover the right operand from the pending record.
+            let right = AffinePoint {
+                x: a.x_sum - left.x,
+                y: a.numerator + left.y,
+            };
+            flat.push(*left);
+            flat.push(right);
+        }
+        let flat29 = flat
+            .iter()
+            .map(|p| Point29 {
+                x: Limbs29::from_limbs(&p.x.chord_limbs()),
+                y: Limbs29::from_limbs(&p.y.chord_limbs()),
+            })
+            .collect();
+        (flat, flat29)
+    }
+
+    #[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+    fn scalar_level<F: Field>(flat: &[AffinePoint<F>]) -> Vec<AffinePoint<F>> {
+        let n = flat.len() / 2;
+        let mut next: Vec<AffinePoint<F>> = (0..n).map(|i| flat[2 * i]).collect();
+        let mut pending: Vec<PendingAffineAddition<F>> = (0..n)
+            .map(|i| {
+                let (l, r) = (flat[2 * i], flat[2 * i + 1]);
+                PendingAffineAddition {
+                    output: i,
+                    x_sum: l.x + r.x,
+                    numerator: r.y - l.y,
+                    denominator: r.x - l.x,
+                }
+            })
+            .collect();
+        batch_invert_and_add(&mut pending, &mut next).unwrap();
+        next
+    }
+
+    #[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+    fn chord_level_matches_scalar<A: crate::arithmetic::CurveAffine>()
+    where
+        A::Base: crate::arithmetic::avx2_chord::Avx2ChordField,
+    {
+        use crate::arithmetic::avx2_chord::{Avx2ChordField, Point29};
+        for n in (0..=40).chain([255, 1_000]) {
+            let (flat, flat29) = chord_level_inputs::<A>(n, n as u8 ^ 0x55);
+            let want = scalar_level(&flat);
+            let mut next = alloc::vec![Point29::default(); n];
+            A::Base::chord_level(
+                n,
+                |i| (2 * i, 2 * i + 1, i),
+                &flat29,
+                &mut next,
+                &mut Default::default(),
+            )
+            .unwrap();
+            for (i, (w, g)) in want.iter().zip(&next).enumerate() {
+                assert!(
+                    w.x.chord_limbs() == g.x.to_limbs() && w.y.chord_limbs() == g.y.to_limbs(),
+                    "level addition {i} of {n} differs"
+                );
+            }
+            if n > 0 {
+                let mut bad = flat29.clone();
+                bad[2 * (n / 2) + 1].x = bad[2 * (n / 2)].x;
+                let mut untouched = alloc::vec![Point29::default(); n];
+                assert!(
+                    A::Base::chord_level(
+                        n,
+                        |i| (2 * i, 2 * i + 1, i),
+                        &bad,
+                        &mut untouched,
+                        &mut Default::default(),
+                    )
+                    .is_none()
+                );
+                assert!(untouched.iter().all(|p| *p == Point29::default()));
+            }
+        }
+    }
+
+    #[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+    #[test]
+    fn chord_level_matches_scalar_pallas() {
+        chord_level_matches_scalar::<pallas::Affine>();
+    }
+
+    #[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+    #[test]
+    fn chord_level_matches_scalar_vesta() {
+        chord_level_matches_scalar::<vesta::Affine>();
+    }
+
+    /// Times one reduction level: `CHORD_SIZES` additions.
+    #[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+    #[test]
+    #[ignore]
+    fn chord_level_timing() {
+        extern crate std;
+        use crate::arithmetic::avx2_chord::{Avx2ChordField, Point29};
+        use std::time::Instant;
+        let sizes = std::env::var("CHORD_SIZES")
+            .unwrap_or_else(|_| alloc::string::String::from("64,512,4096"));
+        for n in sizes.split(',').map(|n| n.parse::<usize>().unwrap()) {
+            let (flat, flat29) = chord_level_inputs::<pallas::Affine>(n, 9);
+            let reps = (2_000_000 / n.max(1)).max(20);
+            let mut best = [f64::MAX; 2];
+            let mut next = alloc::vec![Point29::default(); n];
+            let mut scratch = Default::default();
+            for _round in 0..5 {
+                let start = Instant::now();
+                for _ in 0..reps {
+                    core::hint::black_box(scalar_level(core::hint::black_box(&flat)));
+                }
+                best[0] = best[0].min(start.elapsed().as_nanos() as f64 / (reps * n) as f64);
+                let start = Instant::now();
+                for _ in 0..reps {
+                    crate::pallas::Base::chord_level(
+                        n,
+                        |i| (2 * i, 2 * i + 1, i),
+                        core::hint::black_box(&flat29),
+                        &mut next,
+                        &mut scratch,
+                    )
+                    .unwrap();
+                    core::hint::black_box(&next);
+                }
+                best[1] = best[1].min(start.elapsed().as_nanos() as f64 / (reps * n) as f64);
+            }
+            std::eprintln!(
+                "LEVEL n={n} scalar={:.1}ns avx2={:.1}ns ratio={:.3}",
+                best[0],
+                best[1],
+                best[1] / best[0]
+            );
+        }
+    }
+
     #[test]
     fn batch_invert_and_add_two_lanes() {
         batch_invert_and_add_two_lanes_matches_individual::<crate::Fp>();
@@ -4785,6 +5591,154 @@ mod tests {
             "GLV must be selected for at least one verifier-sized MSM with \
              {num_threads} threads"
         );
+    }
+
+    fn full_width_identity_multiexp_at_boundary<C: GlvParams>() {
+        for terms in [
+            MIN_GLV_MULTIEXP_TERMS - 1,
+            MIN_GLV_MULTIEXP_TERMS,
+            MIN_GLV_MULTIEXP_TERMS + 1,
+        ] {
+            let (mut scalars, mut bases, expected) = verifier_multiexp_inputs::<C>(terms - 1);
+            assert!(!bool::from(expected.is_identity()));
+
+            // Complete the known sum to the identity while preserving the
+            // requested term count.
+            scalars.push(-C::ScalarExt::ONE);
+            bases.push(expected.to_affine());
+
+            let evaluate = |scalars: &[C::ScalarExt]| {
+                try_large_multiexp::<C, _>(scalars, &bases, 1, decompose_montgomery::<C>)
+                    .map(|sum| bool::from(sum.is_identity()))
+            };
+
+            if terms < MIN_GLV_MULTIEXP_TERMS {
+                assert_eq!(evaluate(&scalars), None);
+                continue;
+            }
+
+            assert_eq!(evaluate(&scalars), Some(true));
+
+            // Removing the cancelling term leaves the known nonidentity sum.
+            scalars[terms - 1] = C::ScalarExt::ZERO;
+            assert_eq!(evaluate(&scalars), Some(false));
+        }
+    }
+
+    #[test]
+    fn full_width_identity_multiexp_at_boundary_pallas() {
+        full_width_identity_multiexp_at_boundary::<pallas::Point>();
+    }
+
+    #[test]
+    fn full_width_identity_multiexp_at_boundary_vesta() {
+        full_width_identity_multiexp_at_boundary::<vesta::Point>();
+    }
+
+    /// The parallel scalar decomposition and base preparation, forced onto a
+    /// 4-worker pool: results match the serial path, and one undecomposable
+    /// scalar anywhere declines the whole MSM.
+    #[cfg(feature = "multicore")]
+    fn parallel_preparation_matches_and_declines<C: GlvParams>() {
+        let pool = maybe_rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            for terms in [MIN_GLV_MULTIEXP_TERMS, VERIFIER_MULTIEXP_SIZES[0]] {
+                let (scalars, bases, expected) = verifier_multiexp_inputs::<C>(terms);
+                let decompose_all = |k: &C::ScalarExt| Some(decompose::<C>(k));
+                let parallel = try_large_multiexp::<C, _>(&scalars, &bases, 4, decompose_all);
+                let serial = try_large_multiexp::<C, _>(&scalars, &bases, 1, decompose_all);
+                assert_eq!(parallel, serial, "{terms} terms");
+                assert_eq!(parallel, Some(expected), "{terms} terms");
+
+                for position in [0, terms / 2, terms - 1] {
+                    let marked = scalars[position];
+                    // A decomposition that fails, and one whose component does
+                    // not fit `checked_signed_magnitudes`.
+                    let missing = |k: &C::ScalarExt| (*k != marked).then(|| decompose::<C>(k));
+                    let too_wide = |k: &C::ScalarExt| {
+                        Some(if *k == marked {
+                            ((false, u128::MAX), (false, 0))
+                        } else {
+                            decompose::<C>(k)
+                        })
+                    };
+                    assert_eq!(
+                        try_large_multiexp::<C, _>(&scalars, &bases, 4, missing),
+                        None
+                    );
+                    assert_eq!(
+                        try_large_multiexp::<C, _>(&scalars, &bases, 4, too_wide),
+                        None
+                    );
+                }
+            }
+        });
+    }
+
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn parallel_preparation_matches_and_declines_pallas() {
+        parallel_preparation_matches_and_declines::<pallas::Point>();
+    }
+
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn parallel_preparation_matches_and_declines_vesta() {
+        parallel_preparation_matches_and_declines::<vesta::Point>();
+    }
+
+    /// A scalar whose internal limbs are congruent but not reduced declines
+    /// the Montgomery-limb path, so the caller falls back to the canonical
+    /// MSM rather than trusting a GLV split outside its input range.
+    fn full_width_identity_declines_noncanonical_scalar<C: GlvParams>(
+        from_limbs: fn([u64; 4]) -> C::ScalarExt,
+    ) {
+        let modulus = <C::ScalarExt as PrimeField>::MODULUS;
+        let modulus: [u64; 4] = core::array::from_fn(|i| {
+            let end = modulus.len() - 16 * i;
+            u64::from_str_radix(&modulus[end - 16..end], 16).unwrap()
+        });
+        let (mut scalars, mut bases, expected) =
+            verifier_multiexp_inputs::<C>(MIN_GLV_MULTIEXP_TERMS - 1);
+        scalars.push(-C::ScalarExt::ONE);
+        bases.push(expected.to_affine());
+        assert_eq!(
+            try_multiexp_full_width_is_identity::<C>(&scalars, &bases),
+            Some(true)
+        );
+
+        // Re-encode the first scalar as its reduced limbs plus the modulus:
+        // the same field element, but no longer below the modulus.
+        let limbs =
+            <C as private::Sealed>::scalar_montgomery_limbs(&scalars[0], private::CrateToken(()))
+                .unwrap();
+        let (l0, carry) = adc(limbs[0], modulus[0], 0);
+        let (l1, carry) = adc(limbs[1], modulus[1], carry);
+        let (l2, carry) = adc(limbs[2], modulus[2], carry);
+        let (l3, carry) = adc(limbs[3], modulus[3], carry);
+        assert_eq!(carry, 0);
+        scalars[0] = from_limbs([l0, l1, l2, l3]);
+
+        assert!(decompose_montgomery::<C>(&scalars[0]).is_none());
+        assert_eq!(
+            try_multiexp_full_width_is_identity::<C>(&scalars, &bases),
+            None
+        );
+        // The modulus itself encodes zero but is likewise rejected.
+        assert!(decompose_montgomery::<C>(&from_limbs(modulus)).is_none());
+    }
+
+    #[test]
+    fn full_width_identity_declines_noncanonical_scalar_pallas() {
+        full_width_identity_declines_noncanonical_scalar::<pallas::Point>(crate::Fq);
+    }
+
+    #[test]
+    fn full_width_identity_declines_noncanonical_scalar_vesta() {
+        full_width_identity_declines_noncanonical_scalar::<vesta::Point>(crate::Fp);
     }
 
     fn duplicate_base_multiexp_matches_expected<C: GlvParams>() {
@@ -4823,6 +5777,61 @@ mod tests {
     #[test]
     fn strauss_multiexp_matches_expected_vesta() {
         strauss_multiexp_matches_expected::<vesta::Point>();
+    }
+
+    #[cfg(feature = "multicore")]
+    fn with_pool(num_threads: usize, f: impl FnOnce() + Send) {
+        maybe_rayon::ThreadPoolBuilder::new()
+            .num_threads(num_threads)
+            .build()
+            .expect("test thread pool must build")
+            .install(f);
+    }
+
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn par_map_indices_returns_results_in_index_order() {
+        for num_threads in [1, 2, 8] {
+            with_pool(num_threads, || {
+                for jobs in [0usize, 1, 2, 7, 64, 1_000] {
+                    // Heap-owning results, so a bad slot write would show up
+                    // as a corrupted or double-freed value.
+                    let results = par_map_indices(jobs, &|index| std::format!("job {index}"));
+                    let expected: Vec<_> =
+                        (0..jobs).map(|index| std::format!("job {index}")).collect();
+                    assert_eq!(results, expected, "{jobs} jobs on {num_threads} threads");
+                }
+                let units = par_map_indices(5, &|_| ());
+                assert_eq!(units.len(), 5);
+            });
+        }
+    }
+
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn par_map_indices_leaks_written_results_when_a_job_panics() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        struct Counted;
+        impl Drop for Counted {
+            fn drop(&mut self) {
+                DROPS.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        with_pool(4, || {
+            let outcome = std::panic::catch_unwind(|| {
+                par_map_indices(64, &|index| {
+                    assert_ne!(index, 37, "injected job panic");
+                    Counted
+                })
+            });
+            assert!(outcome.is_err(), "the job panic must propagate");
+        });
+        // Completed results stay in the abandoned buffer: leaked, not dropped
+        // (and so never dropped twice).
+        assert_eq!(DROPS.load(Ordering::Relaxed), 0);
     }
 
     #[cfg(feature = "multicore")]
@@ -4937,8 +5946,8 @@ mod tests {
         assert_eq!(multiexp_window_bits::<pallas::Point>(5_678, 8), Some(9));
 
         assert_eq!(glv_multiexp_window_bits::<pallas::Point>(255, 1), None);
-        assert_eq!(glv_multiexp_window_bits::<pallas::Point>(2_150, 1), Some(9));
-        assert_eq!(glv_multiexp_window_bits::<vesta::Point>(5_678, 1), Some(11));
+        assert_eq!(glv_multiexp_window_bits::<pallas::Point>(2_150, 1), Some(8));
+        assert_eq!(glv_multiexp_window_bits::<vesta::Point>(5_678, 1), Some(10));
 
         assert_eq!(estimated_signed_booth_work(2_150, 256, 8, 8), Some(12_670));
         assert_eq!(
@@ -4953,24 +5962,24 @@ mod tests {
         assert_eq!(glv_multiexp_window_bits::<pallas::Point>(2_150, 8), Some(8));
         assert_eq!(glv_multiexp_window_bits::<vesta::Point>(5_678, 8), Some(9));
 
-        // At sufficiently large sizes with whole waves on every worker,
-        // doubling the term count outweighs the shorter components at both
-        // candidate widths, and an overflowing term count is never planned.
-        assert_eq!(
-            glv_multiexp_window_bits::<pallas::Point>(1_000_000, 8),
-            None
-        );
+        // Beyond the measured grids the weighted model extrapolates to GLV at
+        // a width within its candidate range; an overflowing term count is
+        // never planned.
+        let default = multiexp_window_bits::<pallas::Point>(1_000_000, 8).unwrap();
+        let width = glv_multiexp_window_bits::<pallas::Point>(1_000_000, 8).unwrap();
+        assert!((default..=default + GLV_EXTRA_WINDOW_BITS).contains(&width));
         assert_eq!(
             glv_multiexp_window_bits::<pallas::Point>(usize::MAX, 8),
             None
         );
     }
 
-    /// The planner's decisions at cells measured on Apple M4 (asm backend)
-    /// and EPYC (portable) with explicit Rayon pools. Each expected value is
-    /// the backend (and for GLV, the width) that measured fastest; every
-    /// `None` is a cell where the generic ladder measured at least as fast as
-    /// GLV at every candidate width.
+    /// The planner's decisions at cells of the timing grids
+    /// (`glv_vs_generic_timing_grid`): Apple M4 with the asm backend on 1-16
+    /// workers, and two AMD Zen 4 hosts with portable and
+    /// `-C target-cpu=native` builds on 1-8 workers. Unless noted, every
+    /// pinned decision measured within 3% of the fastest backend and width on
+    /// every grid that ran the cell.
     #[test]
     fn glv_multiexp_plan_matches_measured_cells() {
         fn plan(terms: usize, threads: usize) -> Option<usize> {
@@ -4980,46 +5989,155 @@ mod tests {
         assert_eq!(plan(255, 1), None);
         assert_eq!(plan(255, 8), None);
 
-        // Cells the single-width comparison rejected although GLV measured
-        // 4–27% faster. Widening to `w + 1` turns a partial final wave into
-        // whole waves for the 127-bit components.
-        assert_eq!(plan(2_600, 3), Some(9));
-        assert_eq!(plan(8_192, 2), Some(11));
-        assert_eq!(plan(8_192, 3), Some(11));
-        assert_eq!(plan(8_192, 4), Some(11));
-        assert_eq!(plan(16_384, 2), Some(11));
-        assert_eq!(plan(16_384, 3), Some(11));
-        assert_eq!(plan(16_384, 4), Some(11));
-        assert_eq!(plan(65_536, 2), Some(13));
+        // Cells where the unweighted model chose the generic ladder although
+        // GLV measured 1.3-1.8x faster: the weights price GLV's batched affine
+        // point visits below the generic ladder's projective ones. The 7,150-
+        // term cells are the final MSM of a 64-bundle Orchard batch.
+        assert_eq!(plan(7_150, 6), Some(11));
+        assert_eq!(plan(7_150, 12), Some(11));
+        assert_eq!(plan(2_049, 12), Some(8));
+        assert_eq!(plan(4_096, 6), Some(11));
+        // GLV at w = 10 beats the generic ladder 1.3x here, though w = 13
+        // measured faster still: the model's wave count does not capture it.
+        assert_eq!(plan(16_384, 10), Some(10));
+        assert_eq!(plan(32_768, 10), Some(13));
 
-        // Cells where both widths agree with the previous selection.
-        assert_eq!(plan(2_150, 1), Some(9));
-        assert_eq!(plan(2_600, 8), Some(8));
-        assert_eq!(plan(4_300, 1), Some(10));
-        assert_eq!(plan(8_192, 1), Some(11));
-        assert_eq!(plan(8_192, 8), Some(10));
-        assert_eq!(plan(16_384, 8), Some(10));
-        assert_eq!(plan(32_768, 1), Some(12));
-        assert_eq!(plan(32_768, 4), Some(11));
+        // Cells measured within 3% of the best on all five grids.
+        for (terms, threads, width) in [
+            (256, 1, 6),
+            (256, 4, 7),
+            (512, 4, 8),
+            (1_024, 1, 8),
+            (1_024, 6, 8),
+            (4_096, 1, 10),
+            (7_150, 2, 11),
+            (8_192, 4, 11),
+            (8_192, 6, 11),
+            (16_384, 3, 11),
+            (32_768, 2, 13),
+            (32_768, 4, 11),
+            (65_536, 2, 13),
+        ] {
+            assert_eq!(
+                plan(terms, threads),
+                Some(width),
+                "{terms} terms on {threads}"
+            );
+        }
 
-        // Cells where the generic ladder measured faster on both machines:
-        // the GLV ladder's doubled term count costs more than the halved
-        // window count saves once every worker already has whole waves.
-        assert_eq!(plan(32_768, 8), None);
-        assert_eq!(plan(65_536, 8), None);
+        // The grids disagree at the largest sizes on eight workers: GLV
+        // measured 1.3x faster on M4, the generic ladder 2-9% faster on Zen 4.
+        // The planner keeps GLV there.
+        assert_eq!(plan(32_768, 8), Some(11));
+        assert_eq!(plan(65_536, 8), Some(12));
 
-        // The planner never asks for a width the generic default would not
-        // reach within one bit, and both curves plan identically.
+        // The planner widens at most GLV_EXTRA_WINDOW_BITS past the generic
+        // default, and both curves plan identically.
         for terms in [2_600usize, 8_192, 65_536] {
             for threads in [1usize, 3, 8] {
                 let default = multiexp_window_bits::<pallas::Point>(terms, threads).unwrap();
                 if let Some(width) = plan(terms, threads) {
-                    assert!(width == default || width == default + 1);
+                    assert!((default..=default + GLV_EXTRA_WINDOW_BITS).contains(&width));
                 }
                 assert_eq!(
                     plan(terms, threads),
                     glv_multiexp_window_bits::<vesta::Point>(terms, threads)
                 );
+            }
+        }
+    }
+
+    /// Timing grid behind the GLV-versus-generic planner: the generic
+    /// Signed-Booth MSM against the GLV ladder at several widths, with the
+    /// planner's pick. `GRID_SIZES` and `GRID_THREADS` override the grid.
+    #[cfg(feature = "multicore")]
+    #[test]
+    #[ignore = "manual timing grid"]
+    fn glv_vs_generic_timing_grid() {
+        use group::{Curve, Group};
+        use rand::SeedableRng;
+        use std::time::Instant;
+        type C = pallas::Point;
+        let list = |key: &str, default: &[usize]| -> Vec<usize> {
+            std::env::var(key)
+                .ok()
+                .map(|v| v.split(',').map(|x| x.trim().parse().unwrap()).collect())
+                .unwrap_or_else(|| default.to_vec())
+        };
+        let sizes = list(
+            "GRID_SIZES",
+            &[
+                256, 512, 1_024, 2_049, 4_096, 7_150, 8_192, 16_384, 32_768, 65_536,
+            ],
+        );
+        let threads_list = list("GRID_THREADS", &[1, 2, 3, 4, 6, 8]);
+        let mut rng = rand_xorshift::XorShiftRng::from_seed([0x42; 16]);
+        let max = *sizes.iter().max().unwrap();
+        let projective = (0..max).map(|_| C::random(&mut rng)).collect::<Vec<_>>();
+        let mut all_bases = alloc::vec![pallas::Affine::identity(); max];
+        C::batch_normalize(&projective, &mut all_bases);
+        let all_scalars = (0..max)
+            .map(|_| pallas::Scalar::random(&mut rng))
+            .collect::<Vec<_>>();
+
+        fn median_ms(mut f: impl FnMut()) -> f64 {
+            for _ in 0..2 {
+                f();
+            }
+            let mut samples = Vec::new();
+            let start = Instant::now();
+            while samples.len() < 5 || (start.elapsed().as_secs_f64() < 0.4 && samples.len() < 201)
+            {
+                let t = Instant::now();
+                f();
+                samples.push(t.elapsed().as_secs_f64() * 1e3);
+            }
+            samples.sort_by(f64::total_cmp);
+            samples[samples.len() / 2]
+        }
+
+        for &n in &sizes {
+            let bases = &all_bases[..n];
+            let scalars = &all_scalars[..n];
+            for &threads in &threads_list {
+                let pool = maybe_rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap();
+                pool.install(|| {
+                    let w0 = multiexp_window_bits::<C>(n, threads).unwrap();
+                    let plan = glv_multiexp_window_bits::<C>(n, threads);
+                    let booth = median_ms(|| {
+                        core::hint::black_box(crate::arithmetic::signed_booth_multiexp(
+                            scalars, bases, threads,
+                        ));
+                    });
+                    let mut row = std::format!("GRID n={n} t={threads} w0={w0} booth={booth:.4}");
+                    let mut best = (std::string::String::from("booth"), booth);
+                    for w in w0.saturating_sub(1).max(4)..=w0 + 3 {
+                        let glv = median_ms(|| {
+                            let components = scalars
+                                .iter()
+                                .map(|k| checked_signed_magnitudes(decompose::<C>(k)).unwrap())
+                                .collect::<Vec<_>>();
+                            let prepared = multiexp_bases::<C>(bases);
+                            core::hint::black_box(multiexp::<C>(
+                                &components,
+                                &prepared,
+                                w,
+                                threads,
+                            ));
+                        });
+                        row += &std::format!(" glv{w}={glv:.4}");
+                        if glv < best.1 {
+                            best = (std::format!("glv{w}"), glv);
+                        }
+                    }
+                    let pick = plan.map_or(std::string::String::from("booth"), |w| {
+                        std::format!("glv{w}")
+                    });
+                    std::eprintln!("{row} plan={pick} best={}", best.0);
+                });
             }
         }
     }
@@ -5384,6 +6502,50 @@ mod tests {
                 multiexp_serial::<C>(&components, &bases, window_bits),
                 "parallel and serial MSMs differ at window width {window_bits}",
             );
+        }
+    }
+
+    /// The MSM against a projective sum, for `terms` random terms.
+    fn multiexp_matches_naive<C: GlvParams>(terms: usize, window_bits: usize, seed: u8) {
+        use rand::SeedableRng;
+        let mut rng = rand_xorshift::XorShiftRng::from_seed([seed; 16]);
+        let points: Vec<C> = (0..terms).map(|_| C::random(&mut rng)).collect();
+        let scalars: Vec<C::ScalarExt> =
+            (0..terms).map(|_| C::ScalarExt::random(&mut rng)).collect();
+        let want = points
+            .iter()
+            .zip(&scalars)
+            .fold(C::identity(), |acc, (p, k)| acc + *p * k);
+        let mut affine = alloc::vec![C::AffineExt::identity(); terms];
+        C::batch_normalize(&points, &mut affine);
+        let components = scalars
+            .iter()
+            .map(decompose::<C>)
+            .map(checked_signed_magnitudes)
+            .collect::<Option<Vec<_>>>()
+            .unwrap();
+        let bases = multiexp_bases::<C>(&affine);
+        assert_eq!(
+            multiexp_serial::<C>(&components, &bases, window_bits),
+            Some(want),
+            "{terms} terms at width {window_bits}"
+        );
+        #[cfg(feature = "multicore")]
+        assert_eq!(
+            multiexp_parallel::<C>(&components, &bases, window_bits),
+            Some(want),
+            "{terms} terms at width {window_bits}, parallel"
+        );
+    }
+
+    /// Window buffers are cached per thread across MSMs (`with_window_scratch`):
+    /// alternating curves, shrinking and growing sizes and widths must not
+    /// leak state from one MSM into the next.
+    #[test]
+    fn cached_window_scratch_does_not_leak_between_msms() {
+        for (terms, window_bits) in [(300, 7), (17, 3), (300, 4), (64, 9), (5, 2)] {
+            multiexp_matches_naive::<pallas::Point>(terms, window_bits, terms as u8);
+            multiexp_matches_naive::<vesta::Point>(terms, window_bits, window_bits as u8);
         }
     }
 
@@ -6505,6 +7667,85 @@ mod tests {
         for reduced in [reduced, in_place] {
             assert_affine_bucket_results_match_native::<C>(case, reduced, source);
         }
+    }
+
+    /// The radix-2^29 reducer against projective sums, with the scalar
+    /// reducer's exceptional pairs (doublings, inverse pairs, at the first
+    /// and second level) among enough random buckets that the first levels
+    /// run in AVX2.
+    #[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+    fn avx2_buckets_match_native<C: GlvParams>() {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand_xorshift::XorShiftRng::from_seed([0x29; 16]);
+        let g = C::generator();
+        let (two, three) = (g.double(), g.double() + g);
+        let exceptional: [Vec<C>; 5] = [
+            alloc::vec![g, g],
+            alloc::vec![g, -g],
+            alloc::vec![g, two, three],
+            alloc::vec![g, two, -three],
+            alloc::vec![three, three, three, three],
+        ];
+        let mut scratch = ReduceScratch29::default();
+        let mut affine = Vec::new();
+        let mut scalar_scratch = ReduceScratch::default();
+        for injected in 0..=exceptional.len() {
+            // About 520, 260, 120 and 50 additions in the first four levels, all
+            // above AVX2_MIN_LEVEL_ADDITIONS.
+            let mut buckets: Vec<Vec<C>> = (0..200)
+                .map(|_| {
+                    let len = (rng.next_u32() % 12) as usize;
+                    (0..len).map(|_| C::random(&mut rng)).collect()
+                })
+                .collect();
+            if let Some(case) = exceptional.get(injected) {
+                buckets[17] = case.clone();
+            }
+            let mut points = Vec::new();
+            let mut offsets = alloc::vec![0];
+            for bucket in &buckets {
+                for point in bucket {
+                    let (x, y) = C::affine_xy(&point.to_affine());
+                    points.push(crate::arithmetic::avx2_chord::Point29 {
+                        x: C::to29(&x, private::CrateToken(())),
+                        y: C::to29(&y, private::CrateToken(())),
+                    });
+                }
+                offsets.push(points.len());
+            }
+            let fresh = reduce_affine_buckets29::<C>(points.clone(), offsets.clone())
+                .expect("valid points always reduce");
+            // Keep both reducers' scratch across exceptional and clean calls.
+            let reused = reduce_affine_buckets29_reusing::<C>(
+                &mut points,
+                &mut offsets,
+                &mut scratch,
+                &mut affine,
+                &mut scalar_scratch,
+            )
+            .expect("valid points always reduce with reused scratch");
+            for reduced in [fresh, reused] {
+                for (index, (bucket, sum)) in buckets.iter().zip(reduced).enumerate() {
+                    let want = bucket.iter().fold(C::identity(), |acc, p| acc + p);
+                    let got = sum.map_or(C::identity(), |p| {
+                        C::from(C::affine_unchecked(p.x, p.y, private::CrateToken(())))
+                    });
+                    assert_eq!(got, want, "bucket {index} with exceptional case {injected}");
+                }
+            }
+        }
+    }
+
+    #[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+    #[test]
+    fn avx2_buckets_match_native_pallas() {
+        avx2_buckets_match_native::<pallas::Point>();
+    }
+
+    #[cfg(all(feature = "sqrt-table", pasta_curves_avx2))]
+    #[test]
+    fn avx2_buckets_match_native_vesta() {
+        avx2_buckets_match_native::<vesta::Point>();
     }
 
     fn batch_affine_buckets_match_native<C: GlvParams>() {

@@ -1934,6 +1934,8 @@ impl WebWallet {
                         ua.orchard().cloned(),
                         ua.sapling().cloned(),
                         None,
+                        None,
+                        None,
                     )
                     .map(|stripped| stripped.encode(&network))
                     .unwrap_or(snap.unified_address)

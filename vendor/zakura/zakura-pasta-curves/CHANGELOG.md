@@ -10,6 +10,114 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [5.3.0] - 2026-11-06
+
+### Changed
+
+- On x86-64 builds with AVX2 (a target that enables it, or the `x86_64-asm`
+  backend), prepared fixed-base sums, used for halo2 instance commitments,
+  reduce their points with eight-way AVX2 affine additions over a table
+  stored in AVX2 form ([#702](https://github.com/zakura-core/common/pull/702)).
+- Large GLV multiscalar multiplications now decompose their scalars and
+  prepare their bases on the Rayon pool when more than one worker is
+  available, cutting about 3% from 64-bundle Orchard batch validation at
+  7–8 workers ([#706](https://github.com/zakura-core/common/pull/706)).
+
+### Fixed
+
+- Fixed a slowdown of large multithreaded MSMs on CPUs with performance and
+  efficiency cores, such as Apple M-series, introduced by the window buffer reuse
+  ([#707](https://github.com/zakura-core/common/pull/707)).
+
+## [5.2.0] - 2026-11-04
+
+### Added
+
+- Added `CurveExt::try_prepare_fixed_base_sum` and the `PreparedFixedBaseSum`
+  trait, behind the `glv` feature: a doubling-free table for sums over a few
+  fixed bases, with `sum_batch_vartime` to evaluate many sums together. The
+  Pasta curves implement it with signed 7-bit windows over GLV half-scalars,
+  about 76 KiB per base, and batch sums through shared affine reductions. It
+  runs in variable time, so its scalars must be public
+  ([#687](https://github.com/zakura-core/common/pull/687)).
+- Added `arithmetic::best_multiexp_vartime` and
+  `arithmetic::best_multiexp_vartime_with_parallelism`, a variable-time
+  multiscalar multiplication that uses the GLV backends where they are
+  selected and a Signed-Booth bucket method otherwise, and
+  `CurveExt::try_multiexp_vartime_with_parallelism` to run the GLV backends
+  on the calling thread
+  ([#688](https://github.com/zakura-core/common/pull/688)).
+- Added `pallas::Affine::batch_from_bytes` and `vesta::Affine::batch_from_bytes`,
+  which decode many compressed points with the same per-point result as
+  `from_bytes`. For batches of eight or more they take about half the time on
+  x86-64 when the x86-64 field backend is selected or the target enables AVX2,
+  and about two thirds on Apple silicon
+  ([#690](https://github.com/zakura-core/common/pull/690)).
+- Added `CurveAffine::batch_decode`, which decodes many encodings with the
+  same per-encoding result as `from_bytes`; Pallas and Vesta decode them
+  together through `batch_from_bytes`
+  ([#693](https://github.com/zakura-core/common/pull/693)).
+- Added `CurveAffine::from_xy_unchecked`, which builds a point from
+  coordinates the caller knows are on the curve; Pallas and Vesta check only
+  in debug builds ([#696](https://github.com/zakura-core/common/pull/696)).
+
+### Changed
+
+- Enabling the `x86_64-asm` feature now also requires AVX2, which it uses for
+  batch decoding. Every Intel and AMD CPU with BMI2 and ADX, which the feature
+  already required, implements AVX2. Automatic backend selection uses AVX2
+  only when the target enables it
+  ([#690](https://github.com/zakura-core/common/pull/690)).
+- The large-MSM planner prices the GLV ladder's batched affine additions
+  below the generic ladder's projective ones, so it picks GLV (and wider
+  GLV windows) where that measures faster
+  ([#697](https://github.com/zakura-core/common/pull/697)).
+- Large GLV multiscalar multiplications reuse their window buffers, and with
+  `multicore` keep them per thread (up to 8 MiB each) across calls, instead
+  of reallocating them for every window; on Linux this avoids page faults
+  that cost 25-30% of the MSM
+  ([#703](https://github.com/zakura-core/common/pull/703)).
+
+## [5.0.0] - 2026-11-02
+
+### Added
+
+- Added `CurveExt::try_multiexp_full_width_is_identity_vartime`, an optional
+  exact variable-time identity test optimized for public full-width scalar
+  multiscalar multiplications
+  ([#292](https://github.com/zakura-core/common/pull/292)).
+
+### Changed
+
+- Improve prepared multi-scalar multiplication performance on Apple AArch64
+  targets with the `aarch64-asm` feature enabled
+  ([#547](https://github.com/zakura-core/common/pull/547)).
+- Removed `bits` from the default features; enable it explicitly for the
+  `PrimeFieldBits` implementations ([#626](https://github.com/zakura-core/common/pull/626)).
+- Restore build-time x86-64 assembly selection. Baseline builds use portable
+  Rust; assembly requires BMI2 and ADX compiler target features or the explicit
+  assembly feature. The portable override retains precedence
+  ([#661](https://github.com/zakura-core/common/pull/661)).
+- Reduced the release build time of the `multicore` GLV code by compiling its
+  Rayon pipelines once per result type instead of once per call site
+  ([#653](https://github.com/zakura-core/common/pull/653)).
+- Improved deferred inner-product performance on supported AArch64 targets
+  with the `aarch64-asm` feature enabled
+  ([#522](https://github.com/zakura-core/common/pull/522)).
+
+### Fixed
+
+- Select x86-64 assembly automatically on CPUs with BMI2 and ADX, retaining
+  portable arithmetic on unsupported CPUs and the explicit portable override
+  ([#657](https://github.com/zakura-core/common/pull/657)).
+
+## [3.0.0] - 2026-10-13
+
+### Changed
+
+- Raised the minimum supported Rust version from 1.91 to 1.97
+  ([#567](https://github.com/zakura-core/common/pull/567)).
+
 ## [2.2.0] - 2026-09-30
 
 ### Changed

@@ -47,10 +47,12 @@ pub fn warm_orchard_proving_key() -> bool {
     use orchard::circuit::OrchardCircuitVersion;
     use zcash_primitives::transaction::builder::cached_orchard_proving_key;
 
-    let v2 = cached_orchard_proving_key(OrchardCircuitVersion::FixedPostNu6_2);
-    let _ = v2.prepare_proving();
-    let v3 = cached_orchard_proving_key(OrchardCircuitVersion::PostNu6_3);
-    let _ = v3.prepare_proving();
+    if let Ok(v2) = cached_orchard_proving_key(OrchardCircuitVersion::FixedPostNu6_2) {
+        let _ = v2.prepare_proving();
+    }
+    if let Ok(v3) = cached_orchard_proving_key(OrchardCircuitVersion::PostNu6_3) {
+        let _ = v3.prepare_proving();
+    }
     ORCHARD_PK_READY.store(true, std::sync::atomic::Ordering::Relaxed);
     true
 }
@@ -74,7 +76,10 @@ fn usk_from_mnemonic(wallet: &super::WebWallet, mnemonic: &str) -> Result<Unifie
     let zip = Zip32AccountId::try_from(wallet.account_index()).unwrap_or(Zip32AccountId::ZERO);
     let usk = UnifiedSpendingKey::from_seed(&wallet.network(), &seed, zip)
         .map_err(|e| EngineError::Message(format!("USK: {e:?}")))?;
-    let derived = usk.to_unified_full_viewing_key().encode(&wallet.network());
+    let derived = usk
+        .to_unified_full_viewing_key()
+        .encode(&wallet.network())
+        .map_err(|e| EngineError::Message(format!("ufvk: {e}")))?;
     crate::keys::derived_ufvk_covers(wallet.network(), &derived, wallet.ufvk()).map_err(|e| {
         EngineError::Message(format!("{e} (account index {})", wallet.account_index()))
     })?;

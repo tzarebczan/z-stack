@@ -1,6 +1,6 @@
 {
   "git": {
-    "sha1": "b6cf4cefe38fdccc6d2b0dc868f7d6ef01683413"
+    "sha1": "b25795ad4e8c125a0cf82a67af156d7307a4ed9c"
   },
   "path_in_vcs": "crates/jubjub"
 }

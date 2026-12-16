@@ -143,7 +143,7 @@ impl ScanIdentity {
         Self::with_keys(
             ufvks
                 .iter()
-                .map(|(id, key)| (*id, key.encode(&ZNetwork::Mainnet)))
+                .filter_map(|(id, key)| key.encode(&ZNetwork::Mainnet).ok().map(|e| (*id, e)))
                 .collect(),
             nfs,
         )

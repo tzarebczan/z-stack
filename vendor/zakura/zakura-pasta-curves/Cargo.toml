@@ -11,9 +11,9 @@
 
 [package]
 edition = "2024"
-rust-version = "1.91"
+rust-version = "1.97"
 name = "zakura-pasta-curves"
-version = "2.2.0"
+version = "7.0.1-rc.3"
 authors = [
     "Dev Ojha <ValarDragon@users.noreply.github.com>",
     "Sean Bowe <ewillbefull@gmail.com>",
@@ -54,10 +54,7 @@ alloc = [
     "blake2b_simd",
 ]
 bits = ["ff/bits"]
-default = [
-    "bits",
-    "sqrt-table",
-]
+default = ["sqrt-table"]
 deferred = []
 glv = ["alloc"]
 gpu = [
@@ -88,8 +85,18 @@ name = "pasta_curves"
 path = "src/lib.rs"
 
 [[test]]
+name = "batch_decompress"
+path = "tests/batch_decompress.rs"
+
+[[test]]
 name = "build_script"
 path = "tests/build_script.rs"
+
+[[bench]]
+name = "decompress"
+path = "benches/decompress.rs"
+harness = false
+required-features = ["sqrt-table"]
 
 [[bench]]
 name = "deferred"

@@ -108,7 +108,7 @@ fn balance_candidates(
     target: u32,
     network: Network,
 ) -> rusqlite::Result<Vec<(TxId, BlockHeight)>> {
-    let expiry = zcash_primitives::transaction::builder::DEFAULT_TX_EXPIRY_DELTA;
+    let expiry = zcash_primitives::transaction::builder::NU8_DEFAULT_TX_EXPIRY_DELTA;
     let sql = format!("SELECT DISTINCT t.txid,t.mined_height,length(t.raw)
         FROM transactions t JOIN transparent_received_outputs u ON u.transaction_id=t.id_tx
         WHERE t.tx_index IS NULL

@@ -15,7 +15,7 @@ exclude = ["vendor/zakura", "vendor/pir"]
 [workspace.package]
 version = "0.1.0-alpha.16"
 edition = "2021"
-rust-version = "1.91"
+rust-version = "1.98"
 license = "Apache-2.0"
 repository = "https://github.com/tzarebczan/z-stack"
 authors = ["tzarebczan"]
@@ -23,15 +23,16 @@ authors = ["tzarebczan"]
 [workspace.dependencies]
 # --- Zakura Common (crypto) — keep use-paths upstream-shaped via package rename ---
 # Use one published Common release across the native and browser engines.
-orchard = { version = "=2.2.0", package = "zakura-orchard", default-features = false }
-zcash_keys = { version = "=2.2.0", package = "zakura-keys", default-features = false }
-zcash_primitives = { version = "=2.2.0", package = "zakura-primitives", default-features = false }
-zcash_proofs = { version = "=2.2.0", package = "zakura-proofs", default-features = false }
+orchard = { version = "=7.0.1-rc.3", package = "zakura-orchard", default-features = false }
+zcash_keys = { version = "=7.0.1-rc.3", package = "zakura-keys", default-features = false }
+zcash_primitives = { version = "=7.0.1-rc.3", package = "zakura-primitives", default-features = false }
+zcash_proofs = { version = "=7.0.1-rc.3", package = "zakura-proofs", default-features = false }
 
 # --- Zakura wallet-libraries ---
-zcash_client_backend = { version = "=0.1.0-rc7", package = "zakura-client-backend", default-features = false }
-zcash_client_sqlite = { version = "=0.1.0-rc7", package = "zakura-client-sqlite", default-features = false }
-pczt = { version = "=0.1.0-rc4", package = "zakura-pczt", default-features = false }
+zcash_client_backend = { version = "=0.2.0-rc.8", package = "zakura-client-backend", default-features = false }
+zcash_client_sqlite = { version = "=0.2.0-rc.8", package = "zakura-client-sqlite", default-features = false }
+pczt = { version = "=0.2.0-rc.8", package = "zakura-pczt", default-features = false }
+zakura-pq-keys = { version = "=0.2.0-rc.7", default-features = false }
 
 # --- Workspace crates ---
 z-engine = { path = "crates/z-engine", default-features = false }

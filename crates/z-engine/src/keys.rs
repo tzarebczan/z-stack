@@ -383,7 +383,9 @@ pub fn account_from_mnemonic(
         network,
         account_index,
         unified_address: ua.encode(&network),
-        ufvk: ufvk.encode(&network),
+        ufvk: ufvk
+            .encode(&network)
+            .map_err(|e| EngineError::Message(format!("ufvk: {e}")))?,
         transparent_address,
     })
 }
@@ -431,7 +433,9 @@ pub fn account_from_ufvk(
         network,
         account_index,
         unified_address: ua.encode(&network),
-        ufvk: ufvk.encode(&network),
+        ufvk: ufvk
+            .encode(&network)
+            .map_err(|e| EngineError::Message(format!("ufvk: {e}")))?,
         transparent_address,
     })
 }

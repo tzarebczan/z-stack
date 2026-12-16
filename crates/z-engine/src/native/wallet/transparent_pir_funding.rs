@@ -71,7 +71,6 @@ where
             account,
             target,
             anchor,
-            &db.pool_migration_params(),
             confirmations,
             CoinbaseFilter::AllTransparentOutputs,
         )
@@ -96,13 +95,6 @@ impl<D: InputSource> InputSource for FundingInputs<'_, D> {
     ) -> std::result::Result<Option<ReceivedNote<Self::NoteRef, Note>>, Self::Error> {
         self.db
             .get_spendable_note(txid, protocol, index, target, lock)
-    }
-    fn anchor_computable(
-        &self,
-        protocol: ShieldedPool,
-        height: BlockHeight,
-    ) -> std::result::Result<bool, Self::Error> {
-        self.db.anchor_computable(protocol, height)
     }
     fn select_spendable_notes(
         &self,

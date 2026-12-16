@@ -112,7 +112,7 @@ impl WebWallet {
     /// A hardware account never spends with a seed, so only its exact UFVK
     /// identifies it.
     fn identifies_account(&self, ufvk: &UnifiedFullViewingKey) -> Result<bool, String> {
-        if ufvk.encode(&self.network) == self.ufvk() {
+        if ufvk.encode(&self.network).ok().as_deref() == Some(self.ufvk()) {
             return Ok(true);
         }
         if self.hardware.is_some() {
@@ -257,30 +257,6 @@ impl InputSource for WebWallet {
             }
         }
         Ok(None)
-    }
-
-    fn anchor_computable(
-        &self,
-        protocol: ShieldedPool,
-        height: BlockHeight,
-    ) -> Result<bool, Self::Error> {
-        let tree = match protocol {
-            ShieldedPool::Sapling => {
-                return Ok(self
-                    .sapling_tree
-                    .store()
-                    .get_checkpoint(&height)
-                    .map_err(|e| format!("{e:?}"))?
-                    .is_some())
-            }
-            ShieldedPool::Ironwood => &self.ironwood_tree,
-            _ => &self.orchard_tree,
-        };
-        Ok(tree
-            .store()
-            .get_checkpoint(&height)
-            .map_err(|e| format!("{e:?}"))?
-            .is_some())
     }
 
     fn select_spendable_notes(
@@ -774,7 +750,7 @@ impl WalletRead for WebWallet {
             return Ok(None);
         }
         match Address::decode(&self.network, self.unified_address()) {
-            Some(Address::Unified(ua)) => Ok(Some(ua)),
+            Some(Address::Unified(ua)) => Ok(Some(*ua)),
             _ => Ok(None),
         }
     }
@@ -1324,7 +1300,7 @@ impl WalletWrite for WebWallet {
         let ua = self.next_unified_address().map_err(|e| e.to_string())?;
         match Address::decode(&self.network, &ua) {
             Some(Address::Unified(u)) => Ok(Some((
-                u,
+                *u,
                 DiversifierIndex::from(self.next_diversifier.saturating_sub(1)),
             ))),
             _ => Ok(None),
