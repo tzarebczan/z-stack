@@ -20,7 +20,7 @@ fn transaction(height: u32, coinbase: bool, shielded: bool) -> Transaction {
             TxVersion::V4
         }
         BranchId::Nu5 | BranchId::Nu6 | BranchId::Nu6_1 | BranchId::Nu6_2 => TxVersion::V5,
-        BranchId::Nu6_3 | BranchId::Nu7 => TxVersion::V6,
+        BranchId::Nu6_3 | BranchId::Nu7 | BranchId::Nu8 => TxVersion::V6,
     };
     let mut number = height.to_le_bytes().to_vec();
     while number.last() == Some(&0) {

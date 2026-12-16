@@ -13,7 +13,8 @@ fn late_first_note_preserves_recent_empty_height_prefix() {
             ZNetwork::Regtest,
             zcash_client_sqlite::util::SystemClock,
             rand::rand_core::UnwrapErr(rand::rngs::SysRng),
-        );
+        )
+            .with_transparent_ledger_mode(zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public);
         zcash_client_sqlite::wallet::init::init_wallet_db(&mut db, None).unwrap();
         let seed = secrecy::SecretVec::new(vec![7; 32]);
         let (account, _) = db
@@ -160,7 +161,8 @@ fn old_note_checkpoint_fixture_with_blocks() -> (
         ZNetwork::Regtest,
         zcash_client_sqlite::util::SystemClock,
         rand::rand_core::UnwrapErr(rand::rngs::SysRng),
-    );
+    )
+            .with_transparent_ledger_mode(zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public);
     zcash_client_sqlite::wallet::init::init_wallet_db(&mut db, None).unwrap();
     let seed = secrecy::SecretVec::new(vec![7; 32]);
     let birthday = AccountBirthday::from_parts(empty_state(0), None);
@@ -863,7 +865,8 @@ fn external_receipt_spend_or_account_change_blocks_stale_persist_and_final_flush
             ZNetwork::Regtest,
             zcash_client_sqlite::util::SystemClock,
             rand::rand_core::UnwrapErr(rand::rngs::SysRng),
-        );
+        )
+            .with_transparent_ledger_mode(zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public);
         if change == "account" {
             other
                 .create_account(

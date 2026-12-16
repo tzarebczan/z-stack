@@ -7,7 +7,6 @@
 //! transparent outputs with a BIP-32 derivation are refused (the web wallet
 //! neither spends transparent funds from a device nor sends change there).
 
-use ff::PrimeField;
 use orchard::{
     bundle::BundleVersion,
     note::{NoteVersion, Rho},

@@ -705,7 +705,8 @@ impl NativeWallet {
             self.network,
             SystemClock,
             new_rng(),
-        );
+        )
+            .with_transparent_ledger_mode(zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public);
         let result = operation(&mut wdb, &tx).map_err(EngineError::from)?;
         drop(wdb);
         tx.commit().map_err(database)?;

@@ -69,37 +69,35 @@ pub(crate) fn test_ufvk(seed: u8) -> UnifiedFullViewingKey {
 }
 
 pub(crate) fn pay_orchard(block: &mut CompactBlock, ufvk: &UnifiedFullViewingKey) {
-    use orchard::{
-        builder::{Builder, BundleType},
-        bundle::BundleVersion,
-    };
-    let version = BundleVersion::orchard_v2();
-    let mut builder = Builder::new(
-        BundleType::DEFAULT,
-        version,
-        version.default_flags(),
-        orchard::Anchor::empty_tree(),
-    )
-    .unwrap();
-    builder
-        .add_output(
-            None,
-            ufvk.orchard()
-                .unwrap()
-                .address_at(0u32, zip32::Scope::External),
-            orchard::value::NoteValue::from_raw(50_000),
-            [0; 512],
-        )
-        .unwrap();
-    let (bundle, _) = builder
-        .build::<i64>(rand::rand_core::UnwrapErr(rand::rngs::SysRng))
-        .unwrap()
-        .unwrap();
+    // Synthetic Orchard-pool action: real note encryption for trial decrypt,
+    // no proving. Post-NU6.3 the builder cannot construct Orchard-pool outputs
+    // for unrelated receivers at all (cross-address transfers are disabled),
+    // so fixtures use the orchard crate's compact test helper directly.
+    use orchard::note_encryption::testing::fake_compact_action;
+    use orchard::value::NoteValue;
+    use zcash_client_backend::proto::compact_formats::CompactOrchardAction;
+    use zcash_note_encryption::ShieldedOutput;
+    let mut rng = rand::rand_core::UnwrapErr(rand::rngs::SysRng);
+    let fvk = ufvk.orchard().unwrap();
+    // A fabricated spend nullifier; bytes are arbitrary for compact fixtures.
+    let nullifier = orchard::note::Nullifier::from_bytes(&[7u8; 32]).unwrap();
+    let (action, _) = fake_compact_action(
+        &mut rng,
+        nullifier,
+        fvk.address_at(0u32, zip32::Scope::External),
+        NoteValue::from_raw(50_000),
+        Some(fvk.to_ovk(zip32::Scope::External)),
+    );
     block
         .vtx
         .push(zcash_client_backend::proto::compact_formats::CompactTx {
             txid: vec![block.height as u8; 32],
-            actions: bundle.actions().iter().map(Into::into).collect(),
+            actions: vec![CompactOrchardAction {
+                nullifier: action.nullifier().to_bytes().to_vec(),
+                cmx: action.cmx().to_bytes().to_vec(),
+                ephemeral_key: <orchard::note_encryption::CompactAction as ShieldedOutput<orchard::note_encryption::OrchardDomain, 52>>::ephemeral_key(&action).0.to_vec(),
+                ciphertext: <orchard::note_encryption::CompactAction as ShieldedOutput<orchard::note_encryption::OrchardDomain, 52>>::enc_ciphertext(&action).to_vec(),
+            }],
             ..Default::default()
         });
 }

@@ -117,7 +117,11 @@ zcash_keys = { workspace = true, default-features = false, features = [
     "sapling",
     "transparent-inputs",
 ] }
-zcash_primitives = { workspace = true, default-features = false, features = ["std"] }
+zcash_primitives = { workspace = true, default-features = false, features = [
+    "std",
+    # ZIP 317 marginal-fee override: NU7 halves the marginal fee.
+    "non-standard-fees",
+] }
 zcash_protocol = { package = "zakura-protocol", version = "=7.0.1-rc.3", default-features = false, features = ["std"] }
 zcash_address = { package = "zakura-address", version = "=7.0.1-rc.3", default-features = false, features = ["std"] }
 zip32 = { version = "=0.2.1", default-features = false }
@@ -165,6 +169,9 @@ pczt = { workspace = true, optional = true, default-features = false, features =
     "signer",
     "spend-finalizer",
     "tx-extractor",
+    # ZIP 374 PCZT v3 for NU8 PQ transparent payments. Native-only use; the module
+    # compiles wasm-safe (no I/O), so it costs the wasm blob little.
+    "v3",
 ] }
 zcash_client_sqlite = { workspace = true, optional = true }
 transparent = { version = "=7.0.1-rc.3", package = "zakura-transparent", optional = true, default-features = false, features = ["transparent-inputs"] }
@@ -186,6 +193,8 @@ getrandom = { version = "0.2", features = ["js"] }
 time = { version = "0.3.22", default-features = false, features = ["std", "wasm-bindgen"] }
 
 [dev-dependencies]
+orchard = { workspace = true, default-features = false, features = ["test-dependencies"] }
+nonempty = "0.11"
 axum = "0.7"
 transparent-filter = { git = "https://github.com/valargroup/wallet-pir", rev = "c9262e8431b4caa7cf2e2c55edbf0084c1f2ddb2" }
 transparent-shard-server = { git = "https://github.com/valargroup/wallet-pir", rev = "c9262e8431b4caa7cf2e2c55edbf0084c1f2ddb2" }
@@ -209,3 +218,8 @@ required-features = ["native", "cli"]
 [[example]]
 name = "enhance_wallet_fixture"
 required-features = ["native", "private-enhance"]
+
+# Native-only PQ transparent (ZIP 333) plumbing; keep out of the wasm blob.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+uuid = { version = "1", features = ["v4"] }
+zakura-pq-keys = { workspace = true, default-features = false }

@@ -16,6 +16,7 @@ pub use recovery_blocks::{verify_regtest_recovery_blocks, VerifiedRegtestRecover
 pub use recovery_cancellation::RecoveryCancellation;
 mod memo_status;
 mod payments;
+mod pq;
 mod shared_memos;
 #[cfg(feature = "transparent-pir")]
 mod transparent_pir;
@@ -71,6 +72,7 @@ use zcash_address::ZcashAddress;
 use zcash_client_backend::{
     data_api::{
         enhance_pir::{EnhancePirRead, EnhancementMode, TransactionEnhancementWork},
+        transparent_ledger::TransparentLedgerMode,
         status::{TransactionStatusMode, TransactionStatusRead, TransactionStatusWork},
         wallet::decrypt_and_store_transaction,
         wallet::{
@@ -689,10 +691,15 @@ fn open_wallet_connection_with_durability(
 
 fn open_wallet_db_with_durability(path: &Path, network: ZNetwork, durable: bool) -> Result<Db> {
     let conn = open_wallet_connection_with_durability(path, durable)?;
+    // Public transparent discovery is the z-engine default. A wallet that opts
+    // into private transparent retrieval applies `PrivateRequired` durably on
+    // top; PQ transparent discovery then refuses rather than leaking addresses.
     Ok(
         WalletDb::from_connection(conn, network, SystemClock, new_rng())
+            .with_transparent_ledger_mode(zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public)
             .with_enhancement_mode(EnhancementMode::Standard)
-            .with_status_mode(TransactionStatusMode::Public),
+            .with_status_mode(TransactionStatusMode::Public)
+            .with_transparent_ledger_mode(TransparentLedgerMode::Public),
     )
 }
 
@@ -5262,7 +5269,7 @@ mod tests {
     /// `restore_ufvk_with_birthday` imports it), and not to another seed.
     #[test]
     fn orchard_only_ufvk_account_is_found_by_its_seed_ufvk() {
-        use zcash_address::unified::{Encoding, Fvk, Ufvk};
+        use zcash_address::unified::{Encoding, Fvk, Ufvk, Uitem};
         let seed_ufvk = |phrase: &str| {
             let seed = bip39::Mnemonic::parse_normalized(phrase)
                 .unwrap()
@@ -5276,7 +5283,10 @@ mod tests {
         );
         let orchard_only = UnifiedFullViewingKey::decode(
             &ZNetwork::Regtest,
-            &Ufvk::try_from_items(vec![Fvk::Orchard(full.orchard().unwrap().to_bytes())])
+            &Ufvk::try_from_items(
+                zcash_address::unified::Revision::R0,
+                vec![Uitem::Data(Fvk::Orchard(full.orchard().unwrap().to_bytes()))],
+            )
                 .unwrap()
                 .encode(&zcash_protocol::consensus::NetworkType::Regtest),
         )
@@ -5804,7 +5814,7 @@ mod tests {
             .unwrap(),
             NativeWallet::restore_ufvk(
                 &root,
-                &ufvk.encode(&ZNetwork::Regtest),
+                &ufvk.encode(&ZNetwork::Regtest).unwrap(),
                 ZNetwork::Regtest,
                 Some(server),
                 1,

@@ -831,7 +831,7 @@ mod tests {
         let record = EnhanceRecord::from_parts(EnhanceRecordParts {
             enc_ciphertext_suffix: ciphertext[52..].try_into().unwrap(),
             cv_net: cv.to_bytes(),
-            out_ciphertext: enc.encrypt_outgoing_plaintext(&cv, &cmx, &mut rand_08::thread_rng()),
+            out_ciphertext: enc.encrypt_outgoing_plaintext(&cv, &cmx, &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng)),
             has_transparent_inputs: false,
             has_transparent_outputs: false,
             metadata: EnhanceTransactionMetadata::new(HEIGHT + 500, fee).unwrap(),

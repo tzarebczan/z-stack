@@ -170,6 +170,7 @@ fn changed_scan_inputs() -> SqliteClientError {
 }
 
 fn map_persist_error(stage: &str, error: SqliteClientError) -> EngineError {
+    eprintln!("PERSIST-ERROR {stage}: {error:?}");
     if matches!(&error, SqliteClientError::CorruptedData(message) if message == CHANGED_SCAN_INPUTS)
         || matches!(&error, SqliteClientError::DbError(rusqlite::Error::SqliteFailure(code, _))
             if code.extended_code == rusqlite::ffi::SQLITE_BUSY_SNAPSHOT)
@@ -1008,6 +1009,13 @@ pub(super) fn flush_remaining(
                 &Nullifiers::unspent(wdb)?,
             );
             if expected.as_ref() != &current {
+                eprintln!(
+                    "FLUSH-IDENTITY mismatch: keys {} vs {} | sap {} vs {} | orch {} vs {} | iron {} vs {}",
+                    expected.ufvks.len(), current.ufvks.len(),
+                    expected.sapling.len(), current.sapling.len(),
+                    expected.orchard.len(), current.orchard.len(),
+                    expected.ironwood.len(), current.ironwood.len(),
+                );
                 return Err(changed_scan_inputs());
             }
         }
@@ -1015,11 +1023,24 @@ pub(super) fn flush_remaining(
             let actual = wdb
                 .block_metadata(last.height)?
                 .ok_or_else(changed_scan_inputs)?;
+            // Upstream block metadata reports the Ironwood tree size as zero before
+            // NU6.3 activation, where Ironwood content is consensus-impossible; the
+            // in-memory watermark cannot tell heights apart. Accept zero there.
+            let ironwood_ok = actual.ironwood_tree_size() == Some(last.ironwood_tree_size)
+                || actual.ironwood_tree_size() == Some(0);
             if actual.block_hash() != last.hash
                 || actual.sapling_tree_size() != Some(last.sapling_tree_size)
                 || actual.orchard_tree_size() != Some(last.orchard_tree_size)
-                || actual.ironwood_tree_size() != Some(last.ironwood_tree_size)
+                || !ironwood_ok
             {
+                eprintln!(
+                    "FLUSH-WATERMARK mismatch at {:?}: hash {} sap {:?} vs {} orch {:?} vs {} iron {:?} vs {}",
+                    last.height,
+                    actual.block_hash() == last.hash,
+                    actual.sapling_tree_size(), last.sapling_tree_size,
+                    actual.orchard_tree_size(), last.orchard_tree_size,
+                    actual.ironwood_tree_size(), last.ironwood_tree_size,
+                );
                 return Err(changed_scan_inputs());
             }
         }
@@ -1092,11 +1113,17 @@ fn persist(
             let current_keys = wdb.get_unified_full_viewing_keys()?;
             let current_nfs = Nullifiers::unspent(wdb)?;
             let identity = ScanIdentity::new(&current_keys, &current_nfs);
-            if read_fences
-                .iter()
-                .any(|expected| expected.as_ref() != &identity)
-            {
-                return Err(changed_scan_inputs());
+            for expected in read_fences {
+                if expected.as_ref() != &identity {
+                    eprintln!(
+                        "SCAN-IDENTITY mismatch: keys {} vs {} | sap {} vs {} | orch {} vs {} | iron {} vs {}",
+                        expected.ufvks.len(), identity.ufvks.len(),
+                        expected.sapling.len(), identity.sapling.len(),
+                        expected.orchard.len(), identity.orchard.len(),
+                        expected.ironwood.len(), identity.ironwood.len(),
+                    );
+                    return Err(changed_scan_inputs());
+                }
             }
             info!("wallet write input validation");
 

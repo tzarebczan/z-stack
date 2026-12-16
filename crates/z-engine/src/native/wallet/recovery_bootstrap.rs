@@ -273,7 +273,7 @@ impl NativeWallet {
             birthday_height: 1,
             account_index,
             validator_rpc: None,
-            ufvk: Some(ufvk.encode(&ZNetwork::Regtest)),
+            ufvk: Some(ufvk.encode(&ZNetwork::Regtest).unwrap()),
             view_only: false,
             unlock_policy: auth.unlock_policy,
             os_unlock: auth.windows_credential,

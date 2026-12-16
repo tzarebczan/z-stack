@@ -90,6 +90,7 @@ fn scanned_fixture(private_only: bool, public_memo: &str, sparse: bool, enrolled
             },
             |sapling| sapling,
             |orchard| orchard,
+            |pq| pq,
         )
         .freeze()
         .unwrap();
@@ -550,6 +551,7 @@ async fn rediscovery_row_decode_error_keeps_authenticated_empty_memo_unknown() {
     conn.pragma_update(None, "query_only", true).unwrap();
     let changes = conn.total_changes();
     let db = WalletDb::from_connection(&conn, Network::Regtest, SystemClock, new_rng())
+            .with_transparent_ledger_mode(zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public)
         .with_enhancement_mode(EnhancementMode::PrivateIronwood);
     assert!(db
         .transaction_enhancement_work()

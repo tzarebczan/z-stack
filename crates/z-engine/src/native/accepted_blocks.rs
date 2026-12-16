@@ -408,7 +408,7 @@ mod tests {
                     TxVersion::V4
                 }
                 BranchId::Nu5 | BranchId::Nu6 | BranchId::Nu6_1 | BranchId::Nu6_2 => TxVersion::V5,
-                BranchId::Nu6_3 | BranchId::Nu7 => TxVersion::V6,
+                BranchId::Nu6_3 | BranchId::Nu7 | BranchId::Nu8 => TxVersion::V6,
             };
             let coinbase = tx(height, true, branch, version);
             let payment = tx(height, false, branch, version);

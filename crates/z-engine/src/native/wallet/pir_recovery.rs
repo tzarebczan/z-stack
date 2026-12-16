@@ -595,7 +595,8 @@ impl NativeWallet {
                 tx.execute_batch("CREATE TABLE IF NOT EXISTS ext_coffer_pir_recovery_v1(id INTEGER PRIMARY KEY CHECK(id=1), blocked INTEGER NOT NULL CHECK(blocked IN (0,1)), generation INTEGER NOT NULL, receipt BLOB);")?;
                 let db = WalletDb::from_connection(
                     &*tx, self.network, SystemClock, new_rng(),
-                );
+                )
+            .with_transparent_ledger_mode(zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public);
                 // Table creation is transaction-local. Validate the full allocated
                 // native scope before committing either schema or enrollment.
                 native_scope_in_connection(&db, &tx, 1)?.identity()?;

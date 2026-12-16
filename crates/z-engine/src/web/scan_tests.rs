@@ -230,7 +230,7 @@ fn scanning_detects_orchard_notes_at_a_chosen_diversifier_index() {
     let mut w = wallet(REGTEST_FAUCET_MNEMONIC);
     let index = 7_340_033u128;
     let at = crate::keys::unified_address_at(
-        &w.decode_ufvk().unwrap().encode(&Network::Regtest),
+        &w.decode_ufvk().unwrap().encode(&Network::Regtest).unwrap(),
         Network::Regtest,
         crate::keys::UaReceiverSet::Orchard,
         index,

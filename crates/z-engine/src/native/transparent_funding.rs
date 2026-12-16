@@ -561,7 +561,8 @@ mod tests {
             Network::Regtest,
             zcash_client_sqlite::util::SystemClock,
             rand::rand_core::UnwrapErr(rand::rngs::SysRng),
-        );
+        )
+            .with_transparent_ledger_mode(zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public);
         let seed = secrecy::SecretVec::new(vec![7; 32]);
         zcash_client_sqlite::wallet::init::init_wallet_db(
             &mut db,

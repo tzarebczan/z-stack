@@ -1177,58 +1177,104 @@ pub(crate) fn shielded_memo_transaction(
     ironwood: bool,
 ) -> Vec<u8> {
     use orchard::{
-        builder::{Builder, BundleType},
-        bundle::{Authorized as OrchardAuthorized, BundleVersion},
-        Anchor, Proof,
+        Action as OrchardAction,
+        bundle::{Authorized as OrchardAuthorized, Bundle, BundleVersion},
+        note::{ExtractedNoteCommitment, NoteVersion, Nullifier, TransmittedNoteCiphertext},
+        note_encryption::{IronwoodDomain, IronwoodNoteEncryption, OrchardDomain, OrchardNoteEncryption},
+        primitives::redpallas::{self, SpendAuth},
+        value::{NoteValue, ValueCommitTrapdoor, ValueCommitment, ValueSum},
+        Anchor, Note, Proof,
     };
+    use zcash_note_encryption::Domain;
     use zcash_primitives::transaction::{Authorized, TransactionData, TxVersion};
     use zcash_protocol::{consensus::BranchId, value::ZatBalance};
 
+    // Post-NU6.3 the builder refuses Orchard-pool outputs to unrelated
+    // receivers (cross-address transfers are consensus-disabled there), so
+    // the decryption fixture fabricates the action directly: real note
+    // encryption for the recipient (and the sender's OVK recovery path),
+    // inert signatures/proof bytes.
+    let mut rng = rand::rand_core::UnwrapErr(rand::rngs::SysRng);
+    let sender_ovk = sender
+        .decode_ufvk()
+        .unwrap()
+        .orchard()
+        .unwrap()
+        .to_ovk(Scope::External);
+    let recipient_address = recipient
+        .decode_ufvk()
+        .unwrap()
+        .orchard()
+        .unwrap()
+        .address_at(0u32, Scope::External);
+    let mut memo_bytes = [0; 512];
+    memo_bytes[..memo.len()].copy_from_slice(memo.as_bytes());
     let version = if ironwood {
         BundleVersion::ironwood_v3()
     } else {
-        BundleVersion::orchard_v2()
+        BundleVersion::orchard_v3()
     };
-    let mut builder = Builder::new(
-        BundleType::Transactional {
-            bundle_required: false,
-            pad_to_minimum: None,
-        },
-        version,
-        version.default_flags(),
-        Anchor::empty_tree(),
+    let note_version = if ironwood {
+        NoteVersion::V3
+    } else {
+        NoteVersion::V2
+    };
+    let nf_old = Nullifier::from_bytes(&[9u8; 32]).unwrap();
+    // rho is a free-form 32-byte value for fixture purposes; derive nf_old from it.
+    let rho = orchard::note::Rho::from_bytes(&[9u8; 32]).unwrap();
+    let rseed = loop {
+        let mut bytes = [0u8; 32];
+        rand::rand_core::Rng::fill_bytes(&mut rng, &mut bytes);
+        if let Some(rseed) = Option::<orchard::note::RandomSeed>::from(
+            orchard::note::RandomSeed::from_bytes(bytes, &rho),
+        ) {
+            break rseed;
+        }
+    };
+    let note = Note::from_parts(
+        recipient_address,
+        NoteValue::from_raw(value),
+        rho,
+        rseed,
+        note_version,
     )
     .unwrap();
-    let mut memo_bytes = [0; 512];
-    memo_bytes[..memo.len()].copy_from_slice(memo.as_bytes());
-    builder
-        .add_output(
-            Some(
-                sender
-                    .decode_ufvk()
-                    .unwrap()
-                    .orchard()
-                    .unwrap()
-                    .to_ovk(Scope::External),
-            ),
-            recipient
-                .decode_ufvk()
-                .unwrap()
-                .orchard()
-                .unwrap()
-                .address_at(0u32, Scope::External),
-            orchard::value::NoteValue::from_raw(value),
-            memo_bytes,
-        )
+    let cmx = ExtractedNoteCommitment::from(note.commitment());
+    let value_sum = ValueSum::default();
+    let cv_net = ValueCommitment::derive(value_sum, ValueCommitTrapdoor::from_bytes([0u8; 32]).unwrap());
+    let encrypted_note = if ironwood {
+        let encryptor = IronwoodNoteEncryption::new(Some(sender_ovk), note, memo_bytes);
+        TransmittedNoteCiphertext {
+            epk_bytes: IronwoodDomain::epk_bytes(encryptor.epk()).0,
+            enc_ciphertext: encryptor.encrypt_note_plaintext(),
+            out_ciphertext: encryptor.encrypt_outgoing_plaintext(&cv_net, &cmx, &mut rng),
+        }
+    } else {
+        let encryptor = OrchardNoteEncryption::new(Some(sender_ovk), note, memo_bytes);
+        TransmittedNoteCiphertext {
+            epk_bytes: OrchardDomain::epk_bytes(encryptor.epk()).0,
+            enc_ciphertext: encryptor.encrypt_note_plaintext(),
+            out_ciphertext: encryptor.encrypt_outgoing_plaintext(&cv_net, &cmx, &mut rng),
+        }
+    };
+    let rk = redpallas::VerificationKey::<SpendAuth>::try_from(cmx.to_bytes()).unwrap();
+    let action = OrchardAction::from_parts(nf_old, rk, cmx, encrypted_note, cv_net, ())
         .unwrap();
-    let (bundle, _) = builder.build::<ZatBalance>(rand::rng()).unwrap().unwrap();
-    let proof_size = Proof::expected_proof_size(bundle.actions().len());
-    // Decryption fixture: real action encryption/OVK recovery, inert signatures
-    // and canonical-size proof bytes; no consensus verification is performed.
-    let bundle = bundle.map_authorization(
+    let proof_size = Proof::expected_proof_size(1);
+    let actions = nonempty::NonEmpty::from_vec(vec![action]).unwrap();
+    let bundle = Bundle::from_parts(
+        actions,
+        version.default_flags(),
+        ZatBalance::zero(),
+        Anchor::empty_tree(),
+        orchard::bundle::EffectsOnly,
+        version,
+    )
+    .unwrap()
+    .map_authorization(
         &mut (),
-        |_, _, _| [0; 64].into(),
-        |_, _| OrchardAuthorized::from_parts(Proof::new(vec![0; proof_size]), [0; 64].into()),
+        |_, _, _| [0u8; 64].into(),
+        |_, _| OrchardAuthorized::from_parts(Proof::new(vec![0; proof_size]), [0u8; 64].into()),
     );
     let tx = if ironwood {
         TransactionData::<Authorized>::from_parts_v6(
@@ -1258,6 +1304,7 @@ pub(crate) fn shielded_memo_transaction(
     tx.write(&mut raw).unwrap();
     raw
 }
+
 
 #[cfg(feature = "native")]
 #[test]
@@ -3766,10 +3813,13 @@ const ORCHARD_ONLY_PHRASE: &str =
 /// Orchard-only UFVK for `phrase`'s ZIP-32 account 0: the viewing key an app
 /// that exports only Orchard viewing hands `restoreUfvk`.
 fn orchard_only_ufvk(phrase: &str) -> String {
-    use zcash_address::unified::{Encoding, Fvk, Ufvk};
+    use zcash_address::unified::{Encoding, Fvk, Ufvk, Uitem};
     let full = account_from_mnemonic(phrase, Network::Regtest, 0).unwrap();
     let full = UnifiedFullViewingKey::decode(&Network::Regtest, &full.ufvk).unwrap();
-    Ufvk::try_from_items(vec![Fvk::Orchard(full.orchard().unwrap().to_bytes())])
+    Ufvk::try_from_items(
+        zcash_address::unified::Revision::R0,
+        vec![Uitem::Data(Fvk::Orchard(full.orchard().unwrap().to_bytes()))],
+    )
         .unwrap()
         .encode(&NetworkType::Regtest)
 }
@@ -3966,7 +4016,7 @@ fn orchard_only_ufvk_wallet_refuses_a_tex_send_without_changing_state() {
 /// identifies the account when it carries every stored item, identical.
 #[test]
 fn account_lookup_and_seed_validation_accept_a_covering_seed_ufvk() {
-    use zcash_address::unified::{Encoding, Fvk, Ufvk};
+    use zcash_address::unified::{Encoding, Fvk, Ufvk, Uitem};
     use zcash_client_backend::data_api::{Account, WalletRead};
     let id = |w: &WebWallet, ufvk: &UnifiedFullViewingKey| {
         w.get_account_for_ufvk(ufvk).unwrap().map(|a| a.id())
@@ -3979,10 +4029,13 @@ fn account_lookup_and_seed_validation_accept_a_covering_seed_ufvk() {
     // This phrase's Orchard item with another seed's Sapling item.
     let mixed = UnifiedFullViewingKey::decode(
         &Network::Regtest,
-        &Ufvk::try_from_items(vec![
-            Fvk::Orchard(full.orchard().unwrap().to_bytes()),
-            Fvk::Sapling(foreign.sapling().unwrap().to_bytes()),
-        ])
+        &Ufvk::try_from_items(
+            zcash_address::unified::Revision::R0,
+            vec![
+                zcash_address::unified::Uitem::Data(Fvk::Orchard(full.orchard().unwrap().to_bytes())),
+                zcash_address::unified::Uitem::Data(Fvk::Sapling(foreign.sapling().unwrap().to_bytes())),
+            ],
+        )
         .unwrap()
         .encode(&NetworkType::Regtest),
     )
