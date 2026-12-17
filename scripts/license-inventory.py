@@ -78,6 +78,7 @@ fallbacks = {
     "equihash": "librustzcash-",
     "tonic-prost-build": "tonic-",
     "zakura-pczt": "pczt-librustzcash-",
+    "zakura-filters": "zakura-filters-",
     "zakura-pir-enhance-types": "pir-enhance-types-",
     "zcash_script": "zcash_script-",
     **{name: "transparent-wallet-pir-" for name in git_sources},

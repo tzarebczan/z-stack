@@ -58,5 +58,9 @@
   {
     "file": "hex_lit-MITNFA.txt",
     "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/MITNFA.txt"
+  },
+  {
+    "file": "zakura-filters-CC0.txt",
+    "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/CC0-1.0.txt"
   }
 ]
