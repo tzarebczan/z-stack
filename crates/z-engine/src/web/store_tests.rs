@@ -1181,13 +1181,14 @@ pub(crate) fn shielded_memo_transaction(
     ironwood: bool,
 ) -> Vec<u8> {
     use orchard::{
-        Action as OrchardAction,
         bundle::{Authorized as OrchardAuthorized, Bundle, BundleVersion},
         note::{ExtractedNoteCommitment, NoteVersion, Nullifier, TransmittedNoteCiphertext},
-        note_encryption::{IronwoodDomain, IronwoodNoteEncryption, OrchardDomain, OrchardNoteEncryption},
+        note_encryption::{
+            IronwoodDomain, IronwoodNoteEncryption, OrchardDomain, OrchardNoteEncryption,
+        },
         primitives::redpallas::{self, SpendAuth},
         value::{NoteValue, ValueCommitTrapdoor, ValueCommitment, ValueSum},
-        Anchor, Note, Proof,
+        Action as OrchardAction, Anchor, Note, Proof,
     };
     use zcash_note_encryption::Domain;
     use zcash_primitives::transaction::{Authorized, TransactionData, TxVersion};
@@ -1245,7 +1246,10 @@ pub(crate) fn shielded_memo_transaction(
     .unwrap();
     let cmx = ExtractedNoteCommitment::from(note.commitment());
     let value_sum = ValueSum::default();
-    let cv_net = ValueCommitment::derive(value_sum, ValueCommitTrapdoor::from_bytes([0u8; 32]).unwrap());
+    let cv_net = ValueCommitment::derive(
+        value_sum,
+        ValueCommitTrapdoor::from_bytes([0u8; 32]).unwrap(),
+    );
     let encrypted_note = if ironwood {
         let encryptor = IronwoodNoteEncryption::new(Some(sender_ovk), note, memo_bytes);
         TransmittedNoteCiphertext {
@@ -1262,8 +1266,7 @@ pub(crate) fn shielded_memo_transaction(
         }
     };
     let rk = redpallas::VerificationKey::<SpendAuth>::try_from(cmx.to_bytes()).unwrap();
-    let action = OrchardAction::from_parts(nf_old, rk, cmx, encrypted_note, cv_net, ())
-        .unwrap();
+    let action = OrchardAction::from_parts(nf_old, rk, cmx, encrypted_note, cv_net, ()).unwrap();
     let proof_size = Proof::expected_proof_size(1);
     let actions = nonempty::NonEmpty::from_vec(vec![action]).unwrap();
     let bundle = Bundle::from_parts(
@@ -1308,7 +1311,6 @@ pub(crate) fn shielded_memo_transaction(
     tx.write(&mut raw).unwrap();
     raw
 }
-
 
 #[cfg(feature = "native")]
 #[test]
@@ -3822,10 +3824,12 @@ fn orchard_only_ufvk(phrase: &str) -> String {
     let full = UnifiedFullViewingKey::decode(&Network::Regtest, &full.ufvk).unwrap();
     Ufvk::try_from_items(
         zcash_address::unified::Revision::R0,
-        vec![Uitem::Data(Fvk::Orchard(full.orchard().unwrap().to_bytes()))],
+        vec![Uitem::Data(Fvk::Orchard(
+            full.orchard().unwrap().to_bytes(),
+        ))],
     )
-        .unwrap()
-        .encode(&NetworkType::Regtest)
+    .unwrap()
+    .encode(&NetworkType::Regtest)
 }
 
 /// The full UFVK the backend derives from `phrase`'s spending key, which is
@@ -4036,8 +4040,12 @@ fn account_lookup_and_seed_validation_accept_a_covering_seed_ufvk() {
         &Ufvk::try_from_items(
             zcash_address::unified::Revision::R0,
             vec![
-                zcash_address::unified::Uitem::Data(Fvk::Orchard(full.orchard().unwrap().to_bytes())),
-                zcash_address::unified::Uitem::Data(Fvk::Sapling(foreign.sapling().unwrap().to_bytes())),
+                zcash_address::unified::Uitem::Data(Fvk::Orchard(
+                    full.orchard().unwrap().to_bytes(),
+                )),
+                zcash_address::unified::Uitem::Data(Fvk::Sapling(
+                    foreign.sapling().unwrap().to_bytes(),
+                )),
             ],
         )
         .unwrap()

@@ -23,24 +23,24 @@ use bip39::Mnemonic;
 use secrecy::{ExposeSecret, SecretVec};
 use serde::{Deserialize, Serialize};
 use zakura_pq_keys::{
-    PqKeyIndex, PqKeyPolicy, PqSignRequest, PqSigner, SeedPqSigner, external_discovery_end,
+    external_discovery_end, PqKeyIndex, PqKeyPolicy, PqSignRequest, PqSigner, SeedPqSigner,
 };
 use zcash_client_backend::data_api::read_history_transaction;
 use zcash_client_backend::pq_transparent::payment::{
-    Change, Destination, PaymentAmount, SelectedCoin, propose,
+    propose, Change, Destination, PaymentAmount, SelectedCoin,
 };
 use zcash_client_backend::pq_transparent::PqTransparentReceiver;
 use zcash_keys::keys::UnifiedSpendingKey;
-use zcash_primitives::transaction::Transaction;
 use zcash_primitives::transaction::fees::zip317 as prim_zip317;
 use zcash_primitives::transaction::pq::pczt::KeyOrigin;
 use zcash_primitives::transaction::v7::pq_outpoint;
+use zcash_primitives::transaction::Transaction;
 use zcash_protocol::consensus::{BlockHeight, BranchId, NetworkUpgrade, Parameters};
 use zcash_protocol::value::Zatoshis;
 use zip32::AccountId;
 
-use crate::Network;
 use crate::error::{EngineError, Result};
+use crate::Network;
 
 fn failed(message: impl Into<String>) -> EngineError {
     EngineError::Message(message.into())
@@ -130,7 +130,11 @@ fn parse_tx(bytes: &[u8], network: &Network, target: BlockHeight) -> Result<Tran
             "pq transaction encoding: {e} (branch {:?} at {target}, {} bytes, head {})",
             BranchId::for_height(network, target),
             bytes.len(),
-            bytes.iter().take(16).map(|b| format!("{b:02x}")).collect::<String>()
+            bytes
+                .iter()
+                .take(16)
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
         ))
     })
 }
@@ -142,8 +146,8 @@ fn key_record_zero(
     account_index: u32,
     target: BlockHeight,
 ) -> Result<zakura_pq_keys::PqPublicKeyRecord> {
-    let mut signer = SeedPqSigner::new(seed, network, target)
-        .map_err(|e| failed(format!("pq_signer: {e}")))?;
+    let mut signer =
+        SeedPqSigner::new(seed, network, target).map_err(|e| failed(format!("pq_signer: {e}")))?;
     let account = account_id(account_index)?;
     let policy = PqKeyPolicy::first_slice();
     let range = PqKeyIndex::ZERO..external_discovery_end([]);
@@ -159,7 +163,9 @@ fn check_nu8(network: &Network, target: BlockHeight) -> Result<()> {
     if network.is_nu_active(NetworkUpgrade::Nu8, target) {
         Ok(())
     } else {
-        Err(failed("pq_nu8_inactive: NU8 consensus rules are not active at the target height"))
+        Err(failed(
+            "pq_nu8_inactive: NU8 consensus rules are not active at the target height",
+        ))
     }
 }
 
@@ -170,18 +176,13 @@ impl crate::web::WebWallet {
     ///
     /// Bonsai keygen is deterministic and cheap enough to recompute per call;
     /// nothing is persisted about keys.
-    pub fn pq_receiver_encoded(
-        &self,
-        mnemonic: &str,
-        target_height: u32,
-    ) -> Result<String> {
+    pub fn pq_receiver_encoded(&self, mnemonic: &str, target_height: u32) -> Result<String> {
         let target = BlockHeight::from_u32(target_height);
         check_nu8(&self.network(), target)?;
         let seed = seed_from_mnemonic(mnemonic)?;
         let key = key_record_zero(&seed, &self.network(), self.account_index(), target)?;
-        let receiver =
-            PqTransparentReceiver::from_provisioned_key(&self.network(), &key, target)
-                .map_err(|e| failed(format!("pq receiver: {e:?}")))?;
+        let receiver = PqTransparentReceiver::from_provisioned_key(&self.network(), &key, target)
+            .map_err(|e| failed(format!("pq receiver: {e:?}")))?;
         let unified = zcash_keys::address::UnifiedAddress::from_pq_transparent_receiver(
             receiver.scheme(),
             *receiver.commitment(),
@@ -205,12 +206,9 @@ impl crate::web::WebWallet {
     /// A coin is spent when any transaction in the window carries a PQ input
     /// whose outpoint references it; the scan does not need key material, so
     /// it runs without the mnemonic.
-    pub fn pq_scan(
-        &self,
-        commitment_hex: &str,
-        history_json: &str,
-    ) -> Result<String> {
-        let commitment: [u8; 32] = unhex(commitment_hex).ok()
+    pub fn pq_scan(&self, commitment_hex: &str, history_json: &str) -> Result<String> {
+        let commitment: [u8; 32] = unhex(commitment_hex)
+            .ok()
             .and_then(|v| <[u8; 32]>::try_from(v.as_slice()).ok())
             .ok_or_else(|| failed("pq commitment encoding"))?;
         #[derive(Deserialize)]
@@ -233,10 +231,7 @@ impl crate::web::WebWallet {
             let bytes = unhex(&row.tx_hex)?;
             let tx = parse_tx(&bytes, &self.network(), parse_branch)?;
             let txid_display = tx.txid().to_string();
-            let vout_count = tx
-                .transparent_bundle()
-                .map(|b| b.vout.len())
-                .unwrap_or(0) as u32;
+            let vout_count = tx.transparent_bundle().map(|b| b.vout.len()).unwrap_or(0) as u32;
             // Funding outputs for our commitment.
             if let Some(parts) = tx.pq_parts() {
                 for (j, out) in parts.outputs().iter().enumerate() {
@@ -293,7 +288,11 @@ impl crate::web::WebWallet {
         amount_zat: u64,
         scan: &PqScanResult,
         target: BlockHeight,
-    ) -> Result<(zcash_client_backend::pq_transparent::payment::QuotedPayment, Vec<Transaction>, zakura_pq_keys::PqPublicKeyRecord)> {
+    ) -> Result<(
+        zcash_client_backend::pq_transparent::payment::QuotedPayment,
+        Vec<Transaction>,
+        zakura_pq_keys::PqPublicKeyRecord,
+    )> {
         let recipient = Destination::from_payment_address(&self.network(), target, to)
             .map_err(|e| failed(format!("pq_recipient: {e:?}")))?
             .ok_or_else(|| {
@@ -304,8 +303,9 @@ impl crate::web::WebWallet {
         let seed = seed_from_mnemonic(mnemonic)?;
         let key = key_record_zero(&seed, &self.network(), self.account_index(), target)?;
         let commitment = {
-            let receiver = PqTransparentReceiver::from_provisioned_key(&self.network(), &key, target)
-                .map_err(|e| failed(format!("pq receiver: {e:?}")))?;
+            let receiver =
+                PqTransparentReceiver::from_provisioned_key(&self.network(), &key, target)
+                    .map_err(|e| failed(format!("pq receiver: {e:?}")))?;
             *receiver.commitment()
         };
         let mut selected: Vec<SelectedCoin> = Vec::new();
@@ -320,11 +320,10 @@ impl crate::web::WebWallet {
             if tx.txid().to_string() != coin.txid {
                 return Err(failed("pq funding order mismatch: rescan before sending"));
             }
-            let parts = tx.pq_parts().ok_or_else(|| failed("pq funding has no outputs"))?;
-            let vout_count = tx
-                .transparent_bundle()
-                .map(|b| b.vout.len())
-                .unwrap_or(0);
+            let parts = tx
+                .pq_parts()
+                .ok_or_else(|| failed("pq funding has no outputs"))?;
+            let vout_count = tx.transparent_bundle().map(|b| b.vout.len()).unwrap_or(0);
             let j = coin
                 .outpoint_n
                 .checked_sub(vout_count as u32)
@@ -368,8 +367,7 @@ impl crate::web::WebWallet {
             Zatoshis::from_u64(marginal_fee(&self.network(), target))
                 .map_err(|_| failed("pq_amount_invalid"))?,
         );
-        let value =
-            Zatoshis::from_u64(amount_zat).map_err(|_| failed("pq_amount_invalid"))?;
+        let value = Zatoshis::from_u64(amount_zat).map_err(|_| failed("pq_amount_invalid"))?;
         let quote = propose(
             &self.network(),
             target,
@@ -474,7 +472,6 @@ fn coin_type(network: &Network) -> u32 {
     network.coin_type()
 }
 
-
 #[cfg(all(test, feature = "native"))]
 mod tests {
     use super::*;
@@ -498,17 +495,33 @@ mod tests {
     #[test]
     fn pq_scan_matches_live_chain_coins() {
         let w = wallet();
-        let receiver: serde_json::Value = serde_json::from_str(
-            &w.pq_receiver_encoded(REGTEST_FAUCET_MNEMONIC, 242).unwrap(),
-        )
-        .unwrap();
+        let receiver: serde_json::Value =
+            serde_json::from_str(&w.pq_receiver_encoded(REGTEST_FAUCET_MNEMONIC, 242).unwrap())
+                .unwrap();
         let commitment = receiver["commitmentHex"].as_str().unwrap();
-        assert!(receiver["unifiedAddress"].as_str().unwrap().starts_with("t"), "pq-only rev2 ua");
-        let scan: serde_json::Value = serde_json::from_str(&w.pq_scan(commitment, HISTORY_JSON).unwrap()).unwrap();
+        assert!(
+            receiver["unifiedAddress"]
+                .as_str()
+                .unwrap()
+                .starts_with("t"),
+            "pq-only rev2 ua"
+        );
+        let scan: serde_json::Value =
+            serde_json::from_str(&w.pq_scan(commitment, HISTORY_JSON).unwrap()).unwrap();
         let coins = scan["coins"].as_array().unwrap();
-        assert_eq!(coins.len(), 4, "four commitment-matching outputs across the fixture: {scan}");
-        let spent: Vec<_> = coins.iter().filter(|c| c["spent"].as_bool().unwrap()).collect();
-        let unspent: Vec<_> = coins.iter().filter(|c| !c["spent"].as_bool().unwrap()).collect();
+        assert_eq!(
+            coins.len(),
+            4,
+            "four commitment-matching outputs across the fixture: {scan}"
+        );
+        let spent: Vec<_> = coins
+            .iter()
+            .filter(|c| c["spent"].as_bool().unwrap())
+            .collect();
+        let unspent: Vec<_> = coins
+            .iter()
+            .filter(|c| !c["spent"].as_bool().unwrap())
+            .collect();
         assert_eq!(spent.len(), 2);
         assert_eq!(unspent.len(), 2);
         // Both live coins are the outputs of the h241 self-funding: the 1 ZEC
@@ -520,31 +533,38 @@ mod tests {
                 "7e42b9997f83a5807505098db75c3cbf3bee2a909e6c45c50e6d0615dd61080e"
             );
         }
-        let values: Vec<u64> = unspent.iter().map(|c| c["valueZat"].as_u64().unwrap()).collect();
-        assert!(values.contains(&100_000_000) && values.contains(&89_976_000), "{values:?}");
+        let values: Vec<u64> = unspent
+            .iter()
+            .map(|c| c["valueZat"].as_u64().unwrap())
+            .collect();
+        assert!(
+            values.contains(&100_000_000) && values.contains(&89_976_000),
+            "{values:?}"
+        );
         assert_eq!(scan["spendableZat"].as_u64().unwrap(), 189_976_000);
     }
 
     #[test]
     fn pq_quote_and_sign_round_trip_live_fixture() {
         let w = wallet();
-        let receiver: serde_json::Value = serde_json::from_str(
-            &w.pq_receiver_encoded(REGTEST_FAUCET_MNEMONIC, 242).unwrap(),
-        )
-        .unwrap();
+        let receiver: serde_json::Value =
+            serde_json::from_str(&w.pq_receiver_encoded(REGTEST_FAUCET_MNEMONIC, 242).unwrap())
+                .unwrap();
         let commitment = receiver["commitmentHex"].as_str().unwrap().to_string();
         let scan_json = w.pq_scan(&commitment, HISTORY_JSON).unwrap();
         // Pay 0.5 ZEC back to our own PQ-only address: receiver-type check and
         // change math both exercise the real proposal path.
         let to = receiver["unifiedAddress"].as_str().unwrap().to_string();
         let quote: serde_json::Value = serde_json::from_str(
-            &w.pq_quote(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, &scan_json, 242).unwrap(),
+            &w.pq_quote(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, &scan_json, 242)
+                .unwrap(),
         )
         .unwrap();
         assert_eq!(quote["recipientZat"].as_u64().unwrap(), 50_000_000);
         assert!(quote["pcztHex"].as_str().unwrap().len() > 200);
         let signed: serde_json::Value = serde_json::from_str(
-            &w.pq_sign(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, &scan_json, 242).unwrap(),
+            &w.pq_sign(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, &scan_json, 242)
+                .unwrap(),
         )
         .unwrap();
         let tx_hex = signed["txHex"].as_str().unwrap();
@@ -552,10 +572,16 @@ mod tests {
         assert!(signed["txid"].as_str().unwrap().len() == 64);
         // The signed transaction parses back as a NU8 v7 transaction with one
         // authorized PQ input.
-        let bytes = (0..tx_hex.len()).step_by(2).map(|i| u8::from_str_radix(&tx_hex[i..i + 2], 16).unwrap()).collect::<Vec<_>>();
+        let bytes = (0..tx_hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&tx_hex[i..i + 2], 16).unwrap())
+            .collect::<Vec<_>>();
         let tx = read_history_transaction(&bytes, BranchId::Nu8).unwrap();
         let parts = tx.pq_parts().expect("v7 pq parts");
-        assert!(!parts.inputs().is_empty(), "at least one authorized PQ input");
+        assert!(
+            !parts.inputs().is_empty(),
+            "at least one authorized PQ input"
+        );
         assert!(parts.outputs().len() >= 2, "payment + change");
     }
 }

@@ -490,7 +490,9 @@ impl<'a> NativePirStore<'a> {
         }
         read.commit().map_err(io)?;
         let db = WalletDb::from_connection(conn, wallet.network, SystemClock, new_rng())
-            .with_transparent_ledger_mode(zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public);
+            .with_transparent_ledger_mode(
+                zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public,
+            );
         Ok(Self {
             db,
             state,

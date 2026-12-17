@@ -9,6 +9,7 @@ fn main() {
         .expect("faucet account");
     let ufvk = acct.ufvk().expect("ufvk");
     let transparent = ufvk.transparent().expect("transparent receiver").clone();
-    let ua = UnifiedAddress::from_receivers(None, None, Some(transparent)).expect("transparent-only UA");
+    let ua =
+        UnifiedAddress::from_receivers(None, None, Some(transparent)).expect("transparent-only UA");
     println!("{}", ua.encode(&NetworkType::Regtest));
 }

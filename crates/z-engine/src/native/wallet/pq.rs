@@ -15,6 +15,7 @@
 use super::*;
 
 use tonic::transport::Channel;
+use zakura_pq_keys::{PqSignRequest, PqSigner, SeedPqSigner};
 use zcash_client_backend::{
     pq_transparent::{
         self as pq_payment_api,
@@ -26,7 +27,6 @@ use zcash_client_sqlite::wallet::pq_transparent::{IssuedReceiver, PqTransparentS
 use zcash_primitives::transaction::fees::zip317 as prim_zip317;
 use zcash_primitives::transaction::pq::pczt::KeyOrigin;
 use zcash_protocol::consensus::{NetworkConstants, NetworkUpgrade, Parameters};
-use zakura_pq_keys::{PqSignRequest, PqSigner, SeedPqSigner};
 
 fn failed(code: &str) -> EngineError {
     EngineError::Message(code.into())
@@ -321,12 +321,21 @@ impl NativeWallet {
         db: &mut SyncDb,
         account: AccountUuid,
         target: BlockHeight,
-    ) -> Result<(Vec<SelectedCoin>, Vec<zcash_primitives::transaction::Transaction>, Vec<(transparent::keys::TransparentKeyScope, transparent::keys::NonHardenedChildIndex)>)> {
+    ) -> Result<(
+        Vec<SelectedCoin>,
+        Vec<zcash_primitives::transaction::Transaction>,
+        Vec<(
+            transparent::keys::TransparentKeyScope,
+            transparent::keys::NonHardenedChildIndex,
+        )>,
+    )> {
         use zcash_client_backend::data_api::locking::{LockFilter, LockedInputPolicy};
         let mut selected: Vec<SelectedCoin> = vec![];
         let mut funding: Vec<zcash_primitives::transaction::Transaction> = vec![];
-        let mut legacy: Vec<(transparent::keys::TransparentKeyScope, transparent::keys::NonHardenedChildIndex)> =
-            vec![];
+        let mut legacy: Vec<(
+            transparent::keys::TransparentKeyScope,
+            transparent::keys::NonHardenedChildIndex,
+        )> = vec![];
         let confirmations = crate::confirmations_policy(self.network);
         let coins = db
             .spendable_pq_transparent_coins(account, target, confirmations)
@@ -350,12 +359,7 @@ impl NativeWallet {
                 outpoint: coin.outpoint.clone(),
                 coin: coin.output.clone(),
                 public_key: coin.key.public_key,
-                origin: key_origin_for(
-                    seed_fingerprint,
-                    self.network,
-                    account_index,
-                    &coin.key,
-                ),
+                origin: key_origin_for(seed_fingerprint, self.network, account_index, &coin.key),
             });
         }
         // Legacy transparent inputs: receivers only, never coinbase. Mixed inputs
@@ -428,7 +432,9 @@ impl NativeWallet {
         let recipient = Destination::from_payment_address(&self.network, target, to)
             .map_err(|e| failed(&format!("pq_recipient: {e:?}")))?
             .ok_or_else(|| {
-                failed("pq_recipient_shielded: use the reviewed payment flow for shielded recipients")
+                failed(
+                    "pq_recipient_shielded: use the reviewed payment flow for shielded recipients",
+                )
             })?;
         let (selected, _funding, _legacy) = self.select_inputs(&mut db, account, target)?;
         if selected.is_empty() {
@@ -451,11 +457,10 @@ impl NativeWallet {
                 _ => None,
             })
         };
-        let rule = prim_zip317::FeeRule::standard()
-            .with_marginal_fee(
-                Zatoshis::from_u64(marginal_fee(self.network, target))
-                    .map_err(|_| failed("pq_amount_invalid"))?,
-            );
+        let rule = prim_zip317::FeeRule::standard().with_marginal_fee(
+            Zatoshis::from_u64(marginal_fee(self.network, target))
+                .map_err(|_| failed("pq_amount_invalid"))?,
+        );
         let value = amount
             .map(Zatoshis::from_u64)
             .transpose()
@@ -494,7 +499,9 @@ impl NativeWallet {
         let recipient = Destination::from_payment_address(&self.network, target, to)
             .map_err(|e| failed(&format!("pq_recipient: {e:?}")))?
             .ok_or_else(|| {
-                failed("pq_recipient_shielded: use the reviewed payment flow for shielded recipients")
+                failed(
+                    "pq_recipient_shielded: use the reviewed payment flow for shielded recipients",
+                )
             })?;
         let (selected, funding, legacy) = self.select_inputs(&mut db, account, target)?;
         if selected.is_empty() {
@@ -527,11 +534,10 @@ impl NativeWallet {
                 _ => None,
             })
         };
-        let rule = prim_zip317::FeeRule::standard()
-            .with_marginal_fee(
-                Zatoshis::from_u64(marginal_fee(self.network, target))
-                    .map_err(|_| failed("pq_amount_invalid"))?,
-            );
+        let rule = prim_zip317::FeeRule::standard().with_marginal_fee(
+            Zatoshis::from_u64(marginal_fee(self.network, target))
+                .map_err(|_| failed("pq_amount_invalid"))?,
+        );
         let value = Zatoshis::from_u64(amount).map_err(|_| failed("pq_amount_invalid"))?;
         let quote = pq_payment_api::payment::propose(
             &self.network,
@@ -614,11 +620,8 @@ impl NativeWallet {
             .map_err(|e| EngineError::WalletDb(format!("pq broadcast check: {e}")))?;
         drop(db);
 
-        let tx = Transaction::read(
-            &raw[..],
-            BranchId::for_height(&self.network, target),
-        )
-        .map_err(|_| failed("pq transaction invalid"))?;
+        let tx = Transaction::read(&raw[..], BranchId::for_height(&self.network, target))
+            .map_err(|_| failed("pq transaction invalid"))?;
         let txid = tx.txid().to_string();
 
         // Broadcast over the wallet's verified submission path. An unknown

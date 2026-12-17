@@ -336,15 +336,18 @@ pub fn hardware_prove(pczt: &[u8]) -> Result<Vec<u8>> {
     }
     if prover.requires_orchard_proof() {
         prover = prover
-            .create_orchard_proof(cached_orchard_proving_key(circuit).map_err(|e| {
-                EngineError::Message(format!("Orchard proving key: {e:?}"))
-            })?)
+            .create_orchard_proof(
+                cached_orchard_proving_key(circuit)
+                    .map_err(|e| EngineError::Message(format!("Orchard proving key: {e:?}")))?,
+            )
             .map_err(|e| EngineError::Message(format!("Orchard proof: {e:?}")))?;
     }
     if prover.requires_ironwood_proof() {
         prover = prover
-            .create_ironwood_proof(cached_orchard_proving_key(OrchardCircuitVersion::PostNu6_3)
-                .map_err(|e| EngineError::Message(format!("Ironwood proving key: {e:?}")))?)
+            .create_ironwood_proof(
+                cached_orchard_proving_key(OrchardCircuitVersion::PostNu6_3)
+                    .map_err(|e| EngineError::Message(format!("Ironwood proving key: {e:?}")))?,
+            )
             .map_err(|e| EngineError::Message(format!("Ironwood proof: {e:?}")))?;
     }
     serialize(prover.finish())

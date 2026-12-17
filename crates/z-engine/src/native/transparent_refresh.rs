@@ -83,7 +83,9 @@ mod tests {
             zcash_client_sqlite::util::SystemClock,
             rand::rand_core::UnwrapErr(rand::rngs::SysRng),
         )
-            .with_transparent_ledger_mode(zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public)
+        .with_transparent_ledger_mode(
+            zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public,
+        )
     }
 
     struct Pair {

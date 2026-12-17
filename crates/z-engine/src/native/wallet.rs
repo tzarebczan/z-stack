@@ -72,8 +72,8 @@ use zcash_address::ZcashAddress;
 use zcash_client_backend::{
     data_api::{
         enhance_pir::{EnhancePirRead, EnhancementMode, TransactionEnhancementWork},
-        transparent_ledger::TransparentLedgerMode,
         status::{TransactionStatusMode, TransactionStatusRead, TransactionStatusWork},
+        transparent_ledger::TransparentLedgerMode,
         wallet::decrypt_and_store_transaction,
         wallet::{
             create_proposed_transactions,
@@ -696,7 +696,9 @@ fn open_wallet_db_with_durability(path: &Path, network: ZNetwork, durable: bool)
     // top; PQ transparent discovery then refuses rather than leaking addresses.
     Ok(
         WalletDb::from_connection(conn, network, SystemClock, new_rng())
-            .with_transparent_ledger_mode(zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public)
+            .with_transparent_ledger_mode(
+                zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public,
+            )
             .with_enhancement_mode(EnhancementMode::Standard)
             .with_status_mode(TransactionStatusMode::Public)
             .with_transparent_ledger_mode(TransparentLedgerMode::Public),
@@ -4288,8 +4290,15 @@ impl NativeWallet {
         to: &str,
         amount_zatoshis: u64,
     ) -> Result<Vec<String>> {
-        self.send_with_policy_unshield(auth, to, amount_zatoshis, None, shielded_spend_policy(), true)
-            .await
+        self.send_with_policy_unshield(
+            auth,
+            to,
+            amount_zatoshis,
+            None,
+            shielded_spend_policy(),
+            true,
+        )
+        .await
     }
 
     pub async fn send(
@@ -5317,10 +5326,12 @@ mod tests {
             &ZNetwork::Regtest,
             &Ufvk::try_from_items(
                 zcash_address::unified::Revision::R0,
-                vec![Uitem::Data(Fvk::Orchard(full.orchard().unwrap().to_bytes()))],
+                vec![Uitem::Data(Fvk::Orchard(
+                    full.orchard().unwrap().to_bytes(),
+                ))],
             )
-                .unwrap()
-                .encode(&zcash_protocol::consensus::NetworkType::Regtest),
+            .unwrap()
+            .encode(&zcash_protocol::consensus::NetworkType::Regtest),
         )
         .unwrap();
         let dir = tempfile::tempdir().unwrap();

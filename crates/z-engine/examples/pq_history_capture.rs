@@ -21,12 +21,23 @@ fn to_hex(bytes: &[u8]) -> String {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let server = args.get(1).cloned().unwrap_or_else(|| "http://127.0.0.1:8137".into());
+    let server = args
+        .get(1)
+        .cloned()
+        .unwrap_or_else(|| "http://127.0.0.1:8137".into());
     let address = args.get(2).cloned().expect("watch address");
     let start: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1);
-    let end: u64 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(u32::MAX as u64);
+    let end: u64 = args
+        .get(4)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(u32::MAX as u64);
     let mut client = CompactTxStreamerClient::connect(server).await?;
-    let height = |height| Some(BlockId { height, hash: vec![] });
+    let height = |height| {
+        Some(BlockId {
+            height,
+            hash: vec![],
+        })
+    };
     let filter = TransparentAddressBlockFilter {
         address,
         range: Some(BlockRange {

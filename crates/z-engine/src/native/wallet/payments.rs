@@ -251,7 +251,9 @@ mod tests {
             )
             .unwrap();
             let mut db = WalletDb::from_connection(conn, wallet.network, SystemClock, new_rng())
-            .with_transparent_ledger_mode(zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public);
+                .with_transparent_ledger_mode(
+                zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public,
+            );
             let result = db.transactionally_with_extension(|_, ext| -> anyhow::Result<()> {
                 transaction_review_binding(ext, ID)?;
                 ext.execute("INSERT INTO ext_fixture_reservations VALUES(1)", [])?;
@@ -372,7 +374,9 @@ mod tests {
             SystemClock,
             new_rng(),
         )
-            .with_transparent_ledger_mode(zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public);
+        .with_transparent_ledger_mode(
+            zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public,
+        );
         db.transactionally_with_extension(|wdb, ext| -> anyhow::Result<()> {
             super::super::recovery_guard::transaction_recovery_ready(wdb, ext)?;
             transaction_review_binding(ext, ID)?;
@@ -552,7 +556,9 @@ mod tests {
         );
         prepare(&conn);
         let mut db = WalletDb::from_connection(conn, wallet.network, SystemClock, new_rng())
-            .with_transparent_ledger_mode(zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public);
+            .with_transparent_ledger_mode(
+                zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public,
+            );
         let before = db.chain_height().unwrap();
         let result = db.transactionally_with_extension(|wdb, ext| -> anyhow::Result<()> {
             wdb.update_chain_tip(20.into())?;
@@ -775,7 +781,9 @@ impl NativeWallet {
         drop(db);
         let conn = connection(self)?;
         let mut db = WalletDb::from_connection(conn, self.network, SystemClock, new_rng())
-            .with_transparent_ledger_mode(zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public);
+            .with_transparent_ledger_mode(
+                zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public,
+            );
         db.transactionally_with_extension(|wdb,ext|->anyhow::Result<()> {
             super::recovery_guard::transaction_recovery_ready(wdb,ext)?;
             #[cfg(feature = "transparent-pir")]
@@ -874,7 +882,9 @@ impl NativeWallet {
         drop(db);
         let conn = connection(self)?;
         let mut db = WalletDb::from_connection(conn, self.network, SystemClock, new_rng())
-            .with_transparent_ledger_mode(zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public);
+            .with_transparent_ledger_mode(
+                zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public,
+            );
         db.transactionally_with_extension(|wdb, ext| -> anyhow::Result<()> {
             super::recovery_guard::transaction_recovery_ready(wdb, ext)?;
             #[cfg(feature = "transparent-pir")]
@@ -992,7 +1002,9 @@ impl NativeWallet {
         drop(db);
         let conn = connection(self)?;
         let mut db = WalletDb::from_connection(conn, self.network, SystemClock, new_rng())
-            .with_transparent_ledger_mode(zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public);
+            .with_transparent_ledger_mode(
+                zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public,
+            );
         db.transactionally_with_extension(|wdb, ext| -> anyhow::Result<()> {
             super::recovery_guard::transaction_recovery_ready(wdb, ext)?;
             #[cfg(feature = "transparent-pir")]
@@ -1091,7 +1103,9 @@ impl NativeWallet {
             return Err(failed("payment_review_expired"));
         }
         let mut db = WalletDb::from_connection(conn, self.network, SystemClock, new_rng())
-            .with_transparent_ledger_mode(zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public);
+            .with_transparent_ledger_mode(
+                zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public,
+            );
         let proto = ProposalProto::decode(bytes.as_slice())
             .map_err(|_| failed("payment_storage_failed"))?;
         let prover = crate::params::local_tx_prover()?;
