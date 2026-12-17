@@ -805,6 +805,61 @@ impl WasmWallet {
         Ok(serde_json::json!({ "txid": txid, "hex": z_engine::web::to_hex(&raw) }).to_string())
     }
 
+    /// ZIP 333 PQ transparent receive details for this wallet (NU8): the
+    /// PQ-only unified address, the single-receiver address the transport
+    /// watches with `GetTaddressTransactions`, and the output commitment the
+    /// scan matches. Key index 0 only. Returns a JSON object.
+    #[wasm_bindgen(js_name = pqReceiver)]
+    pub fn pq_receiver(&self, mnemonic: &str, target_height: u32) -> Result<String, JsValue> {
+        self.inner
+            .pq_receiver_encoded(mnemonic, target_height)
+            .map_err(js_err)
+    }
+
+    /// Scan raw receiver-history transactions (`[{height, txHex}]` JSON, from
+    /// `GetTaddressTransactions` on the watch address) and return every PQ
+    /// coin of this commitment with its spent state. No key material needed.
+    #[wasm_bindgen(js_name = pqScan)]
+    pub fn pq_scan(&self, commitment_hex: &str, history_json: &str) -> Result<String, JsValue> {
+        self.inner
+            .pq_scan(commitment_hex, history_json)
+            .map_err(js_err)
+    }
+
+    /// Quote a PQ transparent payment against scan output. Returns amounts
+    /// for review plus the unsigned PCZT hex `pqSign` consumes.
+    #[wasm_bindgen(js_name = pqQuote)]
+    pub fn pq_quote(
+        &self,
+        mnemonic: &str,
+        to: &str,
+        amount_zat: u64,
+        scan_json: &str,
+        target_height: u32,
+    ) -> Result<String, JsValue> {
+        self.inner
+            .pq_quote(mnemonic, to, amount_zat, scan_json, target_height)
+            .map_err(js_err)
+    }
+
+    /// Sign a confirmed PQ quote and return `{ txHex, txid }`. The caller
+    /// MUST persist `txHex` in the encrypted store before broadcasting: the
+    /// signed bytes are the reserve-first recovery object (`pqResubmit`
+    /// replays them after an uncertain broadcast).
+    #[wasm_bindgen(js_name = pqSign)]
+    pub fn pq_sign(
+        &self,
+        mnemonic: &str,
+        to: &str,
+        amount_zat: u64,
+        scan_json: &str,
+        target_height: u32,
+    ) -> Result<String, JsValue> {
+        self.inner
+            .pq_sign(mnemonic, to, amount_zat, scan_json, target_height)
+            .map_err(js_err)
+    }
+
     /// Max orchard sendable (own UA if `to` is empty). Returns `{ maxSendZat, maxSendZec, feeZat, feeZec }`.
     #[wasm_bindgen(js_name = maxSend)]
     pub fn max_send(&mut self, to: Option<String>) -> Result<String, JsValue> {

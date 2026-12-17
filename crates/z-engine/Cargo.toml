@@ -179,6 +179,9 @@ zcash_script = { version = "=0.0.4", package = "zakura-zcash-script", optional =
 ff = { version = "0.14", optional = true, default-features = false }
 blake2b_simd = { version = "1", optional = true }
 zcash_note_encryption = { version = "=7.0.1-rc.3", package = "zakura-note-encryption" }
+# ZIP 333 PQ key derivation and signing. Pure crypto, wasm-safe: the wasm PQ
+# transparent module signs in the browser worker.
+zakura-pq-keys = { workspace = true, default-features = false }
 
 sha2 = { version = "0.10", optional = true }
 tempfile = { version = "3", optional = true }
@@ -219,7 +222,11 @@ required-features = ["native", "cli"]
 name = "enhance_wallet_fixture"
 required-features = ["native", "private-enhance"]
 
-# Native-only PQ transparent (ZIP 333) plumbing; keep out of the wasm blob.
+# Native-only PQ transparent (ZIP 333) proposal persistence; keep out of the
+# wasm blob (the wasm wallet's reserve object is the signed bytes themselves).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 uuid = { version = "1", features = ["v4"] }
-zakura-pq-keys = { workspace = true, default-features = false }
+
+[[example]]
+name = "pq_history_capture"
+required-features = ["native", "lwd"]

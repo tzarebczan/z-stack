@@ -17,6 +17,7 @@ mod private_enhance;
 mod prove;
 mod public_data;
 pub use private_enhance::PrivateEnhanceRequest;
+mod pq;
 mod scan;
 mod store;
 #[cfg(all(test, feature = "native"))]
