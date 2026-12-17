@@ -613,11 +613,20 @@ impl NativeWallet {
             .map_err(|e| EngineError::WalletDb(format!("pq commit: {e}")))?;
 
         // Re-verify freshness and extract the committed bytes for broadcast.
-        let mut client = self.connect_pq_channel().await?;
+        // Every failure past the commit must carry the proposal id: the signed
+        // payment and its reservations are durable, and `pq_resubmit` is the
+        // only recovery path, so an error without the id would strand funds.
+        let committed = |context: &str| {
+            EngineError::Message(format!("pq_committed_unresubmitted:{proposal_id}:{context}"))
+        };
+        let mut client = self
+            .connect_pq_channel()
+            .await
+            .map_err(|_| committed("pq channel unavailable"))?;
         let raw = db
             .pq_transparent_payment_for_broadcast(proposal_id, &mut client)
             .await
-            .map_err(|e| EngineError::WalletDb(format!("pq broadcast check: {e}")))?;
+            .map_err(|e| committed(&format!("broadcast check: {e}")))?;
         drop(db);
 
         let tx = Transaction::read(&raw[..], BranchId::for_height(&self.network, target))
@@ -639,7 +648,9 @@ impl NativeWallet {
                     "pq_broadcast_uncertain:{proposal_id}"
                 )))
             }
-            Err(error) => Err(error),
+            Err(error) => Err(EngineError::Message(format!(
+                "pq_committed_unresubmitted:{proposal_id}:{error}"
+            ))),
         }
     }
 
