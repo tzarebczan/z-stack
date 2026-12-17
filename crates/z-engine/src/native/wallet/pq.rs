@@ -292,6 +292,24 @@ impl NativeWallet {
         }
     }
 
+    /// The PQ-only receiver for this account. Unlike [`Self::pq_address`], which
+    /// pairs the PQ receiver with a shielded receiver so shielded-capable
+    /// senders use the shielded flow, this carries no shielded receiver and is
+    /// the target for migrations and senders that must pay PQ transparent.
+    pub fn pq_receiver(&self, auth: &SeedAuth) -> Result<String> {
+        self.pq_provision(auth)?;
+        let (mut db, account) = self.open_pq_db()?;
+        match db
+            .issue_pq_transparent_receiver(account)
+            .map_err(|e| EngineError::WalletDb(format!("pq receiver: {e}")))?
+        {
+            IssuedReceiver::Fresh(address) | IssuedReceiver::Reused(address) => Ok(address),
+            IssuedReceiver::RefillRequired => Err(failed("pq_refill_required")),
+            IssuedReceiver::SyncRequired => Err(failed("pq_sync_required")),
+            _ => Err(failed("pq_address_unavailable")),
+        }
+    }
+
     /// Select spendable PQ coins and legacy transparent outputs for the primary
     /// account at `target`. Mirrors the upstream reference integration: PQ coins
     /// come from the discovery index (raw funding transaction verified against

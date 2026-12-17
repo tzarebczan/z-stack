@@ -4280,6 +4280,18 @@ impl NativeWallet {
             .await
     }
 
+    /// Explicit unshielding send to a transparent or unified receiver, for
+    /// operators and regtest fixtures. Not part of the default payment flow.
+    pub async fn send_unshielding(
+        &self,
+        auth: &SeedAuth,
+        to: &str,
+        amount_zatoshis: u64,
+    ) -> Result<Vec<String>> {
+        self.send_with_policy_unshield(auth, to, amount_zatoshis, None, shielded_spend_policy(), true)
+            .await
+    }
+
     pub async fn send(
         &self,
         auth: &SeedAuth,
@@ -4315,9 +4327,29 @@ impl NativeWallet {
         memo: Option<&str>,
         policy: SpendPolicy,
     ) -> Result<Vec<String>> {
+        self.send_with_policy_unshield(auth, to, amount_zatoshis, memo, policy, false)
+            .await
+    }
+
+    /// `send_with_policy` with an explicit operator override for transparent
+    /// destinations. Unshielding is consensus-valid (only coinbase must be
+    /// shielded first) and required for migrations, exchange withdrawals and
+    /// regtest fixtures; it stays out of the product default and the wasm
+    /// surface because a transparent output is public.
+    async fn send_with_policy_unshield(
+        &self,
+        auth: &SeedAuth,
+        to: &str,
+        amount_zatoshis: u64,
+        memo: Option<&str>,
+        policy: SpendPolicy,
+        allow_transparent: bool,
+    ) -> Result<Vec<String>> {
         let _lease = self.network_operation_lease()?;
         self.ensure_recovery_selection_ready()?;
-        crate::keys::assert_shielded_send_dest(to, crate::keys::SendDestPolicy::Shielded)?;
+        if !allow_transparent {
+            crate::keys::assert_shielded_send_dest(to, crate::keys::SendDestPolicy::Shielded)?;
+        }
         let db = self.open_db()?;
         let account = Self::primary_account_id(&db)?;
         let seed = self.load_seed(auth)?;

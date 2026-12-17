@@ -111,6 +111,10 @@ enum Cmd {
         mnemonic: Option<String>,
         #[arg(long)]
         mnemonic_stdin: bool,
+        /// Print the PQ-only receiver (no paired shielded receiver): the migration
+        /// target for legacy transparent funds.
+        #[arg(long)]
+        pq_only: bool,
     },
     /// Quote a payment funded by PQ transparent and legacy transparent coins.
     PqQuote {
@@ -152,6 +156,10 @@ enum Cmd {
         amount: u64,
         #[arg(long)]
         memo: Option<String>,
+        /// Permit a transparent or transparent-only receiver (unshielding).
+        /// The output is public; use only for migrations and regtest fixtures.
+        #[arg(long)]
+        unshield: bool,
         /// One-shot BIP-39 for a view-only wallet. Prefer `--mnemonic-stdin`.
         #[arg(long)]
         mnemonic: Option<String>,
@@ -516,6 +524,7 @@ async fn main() -> anyhow::Result<()> {
         Cmd::PqAddress {
             mnemonic,
             mnemonic_stdin,
+            pq_only,
         } => {
             let mut auth = auth;
             auth.mnemonic = take_one_shot_mnemonic(mnemonic, mnemonic_stdin)?;
@@ -523,7 +532,11 @@ async fn main() -> anyhow::Result<()> {
                 anyhow::bail!("provide --passphrase, --windows-credential, or --mnemonic-stdin");
             }
             let wallet = NativeWallet::open(&wallet_dir)?;
-            println!("{}", wallet.pq_address(&auth)?);
+            if pq_only {
+                println!("{}", wallet.pq_receiver(&auth)?);
+            } else {
+                println!("{}", wallet.pq_address(&auth)?);
+            }
         }
         Cmd::PqQuote { to, amount } => {
             let wallet = NativeWallet::open(&wallet_dir)?;
@@ -549,6 +562,7 @@ async fn main() -> anyhow::Result<()> {
             to,
             amount,
             memo,
+            unshield,
             mnemonic,
             mnemonic_stdin,
         } => {
@@ -558,7 +572,11 @@ async fn main() -> anyhow::Result<()> {
                 anyhow::bail!("provide --passphrase, --windows-credential, or --mnemonic-stdin");
             }
             let wallet = NativeWallet::open(&wallet_dir)?;
-            let txids = wallet.send(&auth, &to, amount, memo.as_deref()).await?;
+            let txids = if unshield {
+                wallet.send_unshielding(&auth, &to, amount).await?
+            } else {
+                wallet.send(&auth, &to, amount, memo.as_deref()).await?
+            };
             for t in txids {
                 println!("sent txid: {t}");
             }

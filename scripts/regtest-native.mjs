@@ -34,6 +34,7 @@ const dir = resolve(process.env.Z_STACK_REGTEST_DIR || join(homedir(), ".local",
 const zainoImage = process.env.Z_STACK_NU7_ZAINO_IMAGE;
 const nu63 = Number(process.env.Z_STACK_REGTEST_NU6_3 || 150);
 const nu7 = process.env.Z_STACK_REGTEST_NU7 === undefined ? undefined : Number(process.env.Z_STACK_REGTEST_NU7);
+const nu8 = process.env.Z_STACK_REGTEST_NU8 === undefined ? undefined : Number(process.env.Z_STACK_REGTEST_NU8);
 const binDir = join(homedir(), ".local", "share", "z-stack", "mainnet", "bin");
 const FAUCET_TADDR = "tmV1zYhR2xisn6VWdCNKHpeD4S7L1U1nPH6"; // keys::REGTEST_FAUCET_TRANSPARENT
 
@@ -111,6 +112,7 @@ NU6 = 2
 "NU6.2" = 2
 "NU6.3" = ${nu63}
 ${nu7 === undefined ? "" : `NU7 = ${nu7}`}
+${nu8 === undefined ? "" : `NU8 = ${nu8}`}
 
 # Zakura requires a lockbox disbursement in the NU6.1 activation block. The
 # regtest lockbox is empty (NU6 and NU6.1 share height 2), so disburse zero.
@@ -189,6 +191,12 @@ if (!Number.isInteger(nu63) || nu63 < 3) {
 if (nu7 !== undefined && (!Number.isInteger(nu7) || nu7 <= nu63 || nu7 > 0xffff_ffff)) {
   throw new Error("Z_STACK_REGTEST_NU7 must be an integer after NU6.3 and within uint32");
 }
+if (nu8 !== undefined && (!Number.isInteger(nu8) || nu8 <= (nu7 ?? nu63) || nu8 > 0xffff_ffff)) {
+  throw new Error("Z_STACK_REGTEST_NU8 must be an integer after NU7 (or NU6.3) and within uint32");
+}
+if (nu8 !== undefined && nu7 === undefined) {
+  throw new Error("Z_STACK_REGTEST_NU8 requires Z_STACK_REGTEST_NU7: NU8 consensus requires NU7 active");
+}
 if (zainoImage && running("zaino")) throw new Error("Native Zaino is running; run down before switching to a container");
 if (!zainoImage && existsSync(join(dir, "zaino.container"))) throw new Error("Container Zaino exists; run down before switching to a binary");
 if (zainoImage) containerRunning(dir, zainoImage);
@@ -200,6 +208,7 @@ if (fresh) {
   for (const d of ["zakura", "zaino", "peer"]) rmSync(join(dir, d), { recursive: true, force: true });
   rmSync(join(dir, "nu63"), { force: true });
   rmSync(join(dir, "nu7"), { force: true });
+  rmSync(join(dir, "nu8"), { force: true });
 }
 const recorded = existsSync(join(dir, "nu63")) ? Number(readFileSync(join(dir, "nu63"), "utf8")) : undefined;
 if (recorded !== undefined && recorded !== nu63) {
@@ -210,12 +219,17 @@ const recordedNu7 = existsSync(join(dir, "nu7")) ? readFileSync(join(dir, "nu7")
 if (recorded !== undefined && recordedNu7 !== String(nu7 ?? "unscheduled")) {
   throw new Error("this chain has a different NU7 schedule; restore its setting or use --fresh");
 }
+const recordedNu8 = existsSync(join(dir, "nu8")) ? readFileSync(join(dir, "nu8"), "utf8") : "unscheduled";
+if (recorded !== undefined && recordedNu8 !== String(nu8 ?? "unscheduled")) {
+  throw new Error("this chain has a different NU8 schedule; restore its setting or use --fresh");
+}
 for (const d of ["zakura", "zaino", "peer", "logs"]) mkdirSync(join(dir, d), { recursive: true });
 mkdirSync(join(dir, "identity"), { recursive: true, mode: 0o700 });
 writeFileSync(join(dir, "zakura.toml"), zakuraConfig());
 writeFileSync(join(dir, "zaino.toml"), zainoConfig());
 writeFileSync(join(dir, "nu63"), String(nu63));
 writeFileSync(join(dir, "nu7"), String(nu7 ?? "unscheduled"));
+writeFileSync(join(dir, "nu8"), String(nu8 ?? "unscheduled"));
 
 if (!running("zakura")) start("zakura", zakurad, ["-c", join(dir, "zakura.toml"), "start"]);
 let info = await waitForZebra();
@@ -234,6 +248,10 @@ if (scheduled !== nu63) {
 const scheduledNu7 = Object.values(info.upgrades ?? {}).find((u) => u.name === "NU7")?.activationheight;
 if (scheduledNu7 !== nu7) {
   throw new Error(`validator reports NU7 at ${scheduledNu7}, expected ${nu7 ?? "unscheduled"}; match the client and validator schedules`);
+}
+const scheduledNu8 = Object.values(info.upgrades ?? {}).find((u) => u.name === "NU8")?.activationheight;
+if (scheduledNu8 !== nu8) {
+  throw new Error(`validator reports NU8 at ${scheduledNu8}, expected ${nu8 ?? "unscheduled"}; match the client and validator schedules`);
 }
 if ((Number(info.blocks) || 0) < 2) await generate(2 - (Number(info.blocks) || 0));
 if (zainoImage) startContainer(dir, zainoImage);
