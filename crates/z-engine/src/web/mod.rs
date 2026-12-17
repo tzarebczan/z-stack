@@ -483,7 +483,8 @@ mod tests {
             pending_shielded
         );
         assert_eq!(
-            after.orchard_pending + after.ironwood_pending, 0,
+            after.orchard_pending + after.ironwood_pending,
+            0,
             "pending shielded balance should clear once the compact block is applied"
         );
         let hist = w.history(5);

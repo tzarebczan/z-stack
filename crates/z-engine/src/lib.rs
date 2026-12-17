@@ -258,9 +258,7 @@ pub fn regtest_nu8_height() -> Option<u32> {
     {
         let tls = REGTEST_NU8_TLS.with(|c| c.get());
         if tls != 0 {
-            return Some(tls).filter(|h| {
-                regtest_nu7_height().is_some_and(|nu7| *h > nu7)
-            });
+            return Some(tls).filter(|h| regtest_nu7_height().is_some_and(|nu7| *h > nu7));
         }
     }
     let height = REGTEST_NU8.load(std::sync::atomic::Ordering::Relaxed);

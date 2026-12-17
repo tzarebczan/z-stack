@@ -2267,7 +2267,10 @@ fn future_subtree_roots_cannot_move_scanned_anchor() {
     let actual_size = w.ironwood_next;
     let expected_root = w
         .ironwood_tree
-        .root(OrchardTree::root_addr() /* ironwood tree uses the orchard circuit tree type */, Position::from(actual_size))
+        .root(
+            OrchardTree::root_addr(), /* ironwood tree uses the orchard circuit tree type */
+            Position::from(actual_size),
+        )
         .unwrap();
     let first_root = w
         .ironwood_tree
@@ -3515,7 +3518,11 @@ fn explicit_transparent_send_proves_exact_output_with_only_shielded_inputs() {
             orchard::circuit::OrchardCircuitVersion::PostNu6_3,
         );
         ironwood.verify_proof(&vk).unwrap();
-        assert_eq!(shielded_available(&w.balance()), 0, "spent notes are reserved");
+        assert_eq!(
+            shielded_available(&w.balance()),
+            0,
+            "spent notes are reserved"
+        );
         let expected_change = funded - 10_000_000 - fee;
         assert_eq!(w.balance().total_pending, expected_change);
         let reloaded = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
@@ -3977,7 +3984,11 @@ fn orchard_only_ufvk_wallet_sends_shielded_with_its_phrase() {
         .unwrap();
     let tx = verified_tx(&w, &raw);
     assert!(tx.transparent_bundle().is_none());
-    assert_eq!(shielded_available(&w.balance()), 0, "spent note is reserved");
+    assert_eq!(
+        shielded_available(&w.balance()),
+        0,
+        "spent note is reserved"
+    );
     assert!(w.balance().total_pending > 0, "change is pending");
     assert_eq!(
         w.history_matching(1, None, Some(&tx.txid().to_string()))
@@ -4074,7 +4085,3 @@ fn orchard_only_ufvk_wallet_refuses_a_tex_send_without_changing_state() {
     );
     assert_eq!(shielded_available(&w.balance()), 50_000_000);
 }
-
-
-
-

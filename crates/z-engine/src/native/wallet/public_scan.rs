@@ -862,8 +862,6 @@ mod tests {
         assert_witnesses(&wallet);
     }
 
-
-
     #[test]
     fn incremental_refuses_missing_overlap_or_native_frontier() {
         let blocks = encrypted_publication();
