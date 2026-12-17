@@ -617,7 +617,9 @@ impl NativeWallet {
         // payment and its reservations are durable, and `pq_resubmit` is the
         // only recovery path, so an error without the id would strand funds.
         let committed = |context: &str| {
-            EngineError::Message(format!("pq_committed_unresubmitted:{proposal_id}:{context}"))
+            EngineError::Message(format!(
+                "pq_committed_unresubmitted:{proposal_id}:{context}"
+            ))
         };
         let mut client = self
             .connect_pq_channel()
