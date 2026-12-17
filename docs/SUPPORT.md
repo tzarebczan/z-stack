@@ -26,7 +26,7 @@ security findings; the contact is documented there.
 The engine uses Zakura Common 2.2.0's NU7 schedule: testnet activation is
 **4,465,026**; mainnet activation remains unset. Transaction construction,
 proof circuit selection and date-based birthdays follow that schedule.
-See [consensus and dependency details](UPSTREAM.md#nu7-consensus).
+See [consensus and dependency details](UPSTREAM.md#nu7--nu8-consensus).
 A reachable server or empty-wallet sync does not establish funded compatibility.
 Use an isolated NU7-enabled regtest for reproducible acceptance; a public faucet
 and light server must follow the same chain before testing a funded round trip.
