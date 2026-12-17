@@ -501,6 +501,27 @@ export type WasmClient = Omit<EngineClient, "getWallet"> & {
     amountZec: string,
     opts?: { maxFeeZat?: string; beforeBroadcast?: () => boolean; beforeSubmit?: import("./hardware").HardwareSendOptions["beforeSubmit"] },
   ): Promise<WalletSnapshot & { txid?: string; txids?: string[] }>;
+  /** PQ transparent receiving surface (NU8+). See `pqSend` for the reserve contract. */
+  pqReceive(mnemonic: string, targetHeight: number): Promise<{ unifiedAddress: string; watchAddress: string; commitmentHex: string }>;
+  /** Scan the transparent-address history for PQ coins. No key material needed. */
+  pqScan(watchAddress: string, commitmentHex: string): Promise<{
+    coins: Array<{ txid: string; outpointN: number; height: number; valueZat: number; spent: boolean }>;
+    fundingTxsHex: string[];
+    spendableZat: number;
+  }>;
+  /**
+   * Send a PQ transparent payment from PQ-coin inputs only (v1). Persists the
+   * signed bytes as a reserve before broadcast; uncertainty surfaces as
+   * `pq_broadcast_uncertain:{txid}` and the exact bytes must be resubmitted
+   * with `pqResubmit` — never rebuilt (hash-based signatures are single-use).
+   */
+  pqSend(mnemonic: string, to: string, amountZat: string | number, targetHeight: number): Promise<{ txid: string; outcome: string }>;
+  /** Persisted unconfirmed PQ spends. */
+  pqReserves(): Promise<Array<{ txid: string; txHex: string; targetHeight: number; createdAt: number }>>;
+  /** Re-broadcast a reserved PQ spend's exact bytes. */
+  pqResubmit(txid: string): Promise<string>;
+  /** Drop a reserve once a scan confirms the spend. */
+  pqDropReserve(txid: string): Promise<void>;
   /** Change automatic memo fetching for this client; already-sent requests cannot be undone. */
   setMemoFetch(mode: import("./privacy-policy").MemoPolicy): void;
   setTransparentScan(mode: TransparentScanMode): void;

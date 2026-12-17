@@ -95,6 +95,16 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
   estimateTexFee?: (to: string, amountZec: string) => Promise<string>;
   supportsTransparentSend?: () => Promise<boolean>;
   maxSend: (to?: string) => Promise<string>;
+  /**
+   * PQ transparent surface (NU8+). `pqScan` needs no key material. `pqSign`
+   * returns the reserve object: its `txHex` MUST be persisted before
+   * broadcast; it is the only copy of the spend. v1 uses the index-0
+   * external key only and never mixes legacy transparent inputs.
+   */
+  pqReceiver?: (mnemonic: string, targetHeight: number) => Promise<string>;
+  pqScan?: (commitmentHex: string, historyJson: string) => Promise<string>;
+  pqQuote?: (mnemonic: string, to: string, amountZat: string, scanJson: string, targetHeight: number) => Promise<string>;
+  pqSign?: (mnemonic: string, to: string, amountZat: string, scanJson: string, targetHeight: number) => Promise<string>;
   snapshotJson: (server: string, summaryOnly?: boolean) => Promise<string>;
   toSnapshot: () => Promise<Uint8Array>;
   persistenceSnapshot: (binary?: boolean) => Promise<{ bytes: Uint8Array; previewJson: string }>;
@@ -227,6 +237,10 @@ type WalletHandle = HardwareWalletHandle & {
   subtreeRootsStart?: (protocol: string) => number;
   transparentAddress: () => string | undefined;
   transparentScanScope?: () => string;
+  pqReceiver?: (mnemonic: string, targetHeight: number) => string;
+  pqScan?: (commitmentHex: string, historyJson: string) => string;
+  pqQuote?: (mnemonic: string, to: string, amountZat: string, scanJson: string, targetHeight: number) => string;
+  pqSign?: (mnemonic: string, to: string, amountZat: string, scanJson: string, targetHeight: number) => string;
 };
 
 function parseRawTxs(json: unknown): string[] {
@@ -466,6 +480,26 @@ export function localScanSession(
       const cur = w();
       if (typeof cur.maxSend !== "function") throw new Error("this wasm build cannot estimate max send");
       return cur.maxSend(to);
+    },
+    pqReceiver: async (mnemonic, targetHeight) => {
+      const cur = w();
+      if (typeof cur.pqReceiver !== "function") throw new Error("this wasm build has no PQ transparent support");
+      return cur.pqReceiver(mnemonic, targetHeight);
+    },
+    pqScan: async (commitmentHex, historyJson) => {
+      const cur = w();
+      if (typeof cur.pqScan !== "function") throw new Error("this wasm build has no PQ transparent support");
+      return cur.pqScan(commitmentHex, historyJson);
+    },
+    pqQuote: async (mnemonic, to, amountZat, scanJson, targetHeight) => {
+      const cur = w();
+      if (typeof cur.pqQuote !== "function") throw new Error("this wasm build has no PQ transparent support");
+      return cur.pqQuote(mnemonic, to, amountZat, scanJson, targetHeight);
+    },
+    pqSign: async (mnemonic, to, amountZat, scanJson, targetHeight) => {
+      const cur = w();
+      if (typeof cur.pqSign !== "function") throw new Error("this wasm build has no PQ transparent support");
+      return cur.pqSign(mnemonic, to, amountZat, scanJson, targetHeight);
     },
     snapshotJson: async (server, summaryOnly) => {
       const cur = w();
@@ -758,6 +792,7 @@ export async function attachScanWorker(
     wasmBasePath?: string;
     regtestNu63Height?: number;
     regtestNu7Height?: number;
+    regtestNu8Height?: number;
   },
   spawn?: () => Worker,
 ): Promise<(ScanRuntime & { scanWorker: true }) | null> {
@@ -794,6 +829,7 @@ async function attachScanWorkerInner(
     wasmBasePath?: string;
     regtestNu63Height?: number;
     regtestNu7Height?: number;
+    regtestNu8Height?: number;
   },
 ): Promise<(ScanRuntime & { scanWorker: true }) | null> {
   worker = spawned;
@@ -833,6 +869,7 @@ async function attachScanWorkerInner(
         wasmBasePath: opts.wasmBasePath,
         ...(opts.regtestNu63Height ? { regtestNu63Height: opts.regtestNu63Height } : {}),
         ...(opts.regtestNu7Height ? { regtestNu7Height: opts.regtestNu7Height } : {}),
+        ...(opts.regtestNu8Height ? { regtestNu8Height: opts.regtestNu8Height } : {}),
       },
       undefined,
       90_000,
@@ -1115,6 +1152,22 @@ export function workerScanSession(): ScanSession | null {
     },
     maxSend: async (to) => {
       const data = await sessionRpc("maxSend", { to });
+      return String(data.json ?? "{}");
+    },
+    pqReceiver: async (mnemonic, targetHeight) => {
+      const data = await sessionRpc("pqReceiver", { mnemonic, targetHeight });
+      return String(data.json ?? "{}");
+    },
+    pqScan: async (commitmentHex, historyJson) => {
+      const data = await sessionRpc("pqScan", { commitmentHex, historyJson });
+      return String(data.json ?? "{}");
+    },
+    pqQuote: async (mnemonic, to, amountZat, scanJson, targetHeight) => {
+      const data = await sessionRpc("pqQuote", { mnemonic, to, amountZat, scanJson, targetHeight });
+      return String(data.json ?? "{}");
+    },
+    pqSign: async (mnemonic, to, amountZat, scanJson, targetHeight) => {
+      const data = await sessionRpc("pqSign", { mnemonic, to, amountZat, scanJson, targetHeight });
       return String(data.json ?? "{}");
     },
     snapshotJson: async (server, summaryOnly) => {

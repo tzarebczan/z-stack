@@ -34,7 +34,7 @@ import {
   readSavedSnapshotKey
 } from "./snapshot-storage";
 import { beginWalletOperation, cancelWalletOperation, captureWalletOperation, type WalletOperation } from "./wallet-lifecycle";
-import { abortable, readWalletGeneration, walletStorageAvailable, type WalletGeneration } from "./wallet-storage";
+import { abortable, readWalletGeneration, walletStorageAvailable, walletTransaction, type WalletGeneration } from "./wallet-storage";
 import type { RootsPoll } from './subtree-roots';
 import type { WasmClientContext } from './wasm-client-context';
 import * as runtime from './wasm-client-runtime';
@@ -42,7 +42,7 @@ import { createSpendingController } from './wasm-client-spending';
 import { assertSpendingConsensus } from './spend-consensus';
 import { createStorageController } from './wasm-client-storage';
 import { createSyncController } from './wasm-client-sync';
-export { attachWasmBindings, cancelWasmSync, configureRegtestNu63Height, configureRegtestNu7Height, configureWasmWorkerBasePath, forgetWasmWallet, isDuplicateBroadcastError, orchardProvingKeyReady, peekSnapshotBytes, peekWasmWallet, prewarmOrchardProvingKey, prewarmProveWorker, reorgRestartFrom, setWasmSpendingSeed, startScanWorker, submitVerdict, wasmCapabilities } from './wasm-client-runtime';
+export { attachWasmBindings, cancelWasmSync, configureRegtestNu63Height, configureRegtestNu7Height, configureRegtestNu8Height, configureWasmWorkerBasePath, forgetWasmWallet, isDuplicateBroadcastError, orchardProvingKeyReady, peekSnapshotBytes, peekWasmWallet, prewarmOrchardProvingKey, prewarmProveWorker, reorgRestartFrom, setWasmSpendingSeed, startScanWorker, submitVerdict, wasmCapabilities } from './wasm-client-runtime';
 export type { WasmClient, WasmClientOpts, WasmProgress } from './wasm-client-runtime';
 
 /**
@@ -817,6 +817,132 @@ export function createWasmClient(
       } catch (e) {
         throw WalletError.fromUnknown(e);
       }
+    },
+    /**
+     * PQ transparent receiving (NU8+). Returns the PQ-only unified address,
+     * its transparent watch address and the scan commitment. v1 derives the
+     * index-0 external key only; the keys are pure functions of the phrase,
+     * so nothing here is persisted.
+     */
+    pqReceive: async (mnemonic, targetHeight) => {
+      if (!currentSession() && !(await loadIfNeeded())) throw WalletError.fromMessage("no wasm wallet");
+      const source = session!;
+      if (typeof source.pqReceiver !== "function") throw new WalletError("unknown", "this wasm build has no PQ transparent support");
+      try {
+        const raw = await source.pqReceiver(mnemonic, Math.max(1, targetHeight | 0));
+        return JSON.parse(raw) as { unifiedAddress: string; watchAddress: string; commitmentHex: string };
+      } catch (e) { throw WalletError.fromUnknown(e); }
+    },
+    /**
+     * Scan the light server's full transparent history for PQ coins paying the
+     * wallet. Pure pattern matching over `GetTaddressTransactions`; no key
+     * material involved. History is re-scanned whole each time, so reorgs
+     * need no incremental rollback handling.
+     */
+    pqScan: async (watchAddress, commitmentHex) => {
+      if (!currentSession() && !(await loadIfNeeded())) throw WalletError.fromMessage("no wasm wallet");
+      const source = session!;
+      if (typeof source.pqScan !== "function") throw new WalletError("unknown", "this wasm build has no PQ transparent support");
+      const fetchRows = transport.tAddressTransactions;
+      if (!fetchRows) throw new WalletError("unknown", "this block transport cannot serve transparent address history");
+      const rows = await fetchRows(watchAddress.trim());
+      try {
+        const raw = await source.pqScan(commitmentHex.trim(), JSON.stringify(rows));
+        return JSON.parse(raw) as {
+          coins: Array<{ txid: string; outpointN: number; height: number; valueZat: number; spent: boolean }>;
+          fundingTxsHex: string[];
+          spendableZat: number;
+        };
+      } catch (e) { throw WalletError.fromUnknown(e); }
+    },
+    /**
+     * Send a PQ transparent payment. v1: PQ-coin inputs only (no legacy
+     * transparent mixing), index-0 external key. The signed transaction is
+     * persisted as a reserve BEFORE broadcast — it is the only copy of the
+     * spend (hash-based signatures single-use per key). If broadcast's
+     * outcome is uncertain, the reserve stays; resubmit the same bytes with
+     * `pqResubmit`, never rebuild. The reserve clears itself once a scan
+     * confirms the inputs spent.
+     */
+    pqSend: async (mnemonic, to, amountZat, targetHeight) => {
+      if (!currentSession() && !(await loadIfNeeded())) throw WalletError.fromMessage("no wasm wallet");
+      const operation = sessionOperation!;
+      const source = session!;
+      assertSource(operation, source);
+      if (typeof source.pqReceiver !== "function" || typeof source.pqSign !== "function" || typeof source.pqScan !== "function") {
+        throw new WalletError("unknown", "this wasm build has no PQ transparent support");
+      }
+      const fetchRows = transport.tAddressTransactions;
+      if (!fetchRows) throw new WalletError("unknown", "this block transport cannot serve transparent address history");
+      if (!transport.submit) throw new WalletError("unknown", "this block transport cannot broadcast (use the loopback /lwd proxy)");
+      const receiver = JSON.parse(await source.pqReceiver(mnemonic, targetHeight)) as { unifiedAddress: string; watchAddress: string; commitmentHex: string };
+      const rows = await fetchRows(receiver.watchAddress, operation.signal);
+      assertSource(operation, source);
+      const scanJson = await source.pqScan(receiver.commitmentHex, JSON.stringify(rows));
+      const signed = JSON.parse(await source.pqSign(mnemonic, to.trim(), String(amountZat), scanJson, targetHeight)) as { txHex: string; txid: string };
+      // Reserve-first: the signed bytes must be durable before the network
+      // ever sees them. A hash-based signature is single-use for its key;
+      // losing these bytes after broadcast means the spend cannot be
+      // resubmitted. key/value live in the wallet store (encrypted for apps
+      // that use encryptWalletStore).
+      const reserve = { txid: signed.txid, txHex: signed.txHex, targetHeight, createdAt: Date.now() };
+      await walletTransaction("readwrite", (tx) => {
+        tx.store.put(reserve, `pq-reserve:${signed.txid}`);
+        tx.request(tx.store.get("pq-reserve:index"), (indexValue: unknown) => {
+          const index = Array.isArray(indexValue) ? (indexValue as string[]) : [];
+          if (!index.includes(signed.txid)) index.push(signed.txid);
+          tx.store.put(index, "pq-reserve:index");
+          tx.result(undefined);
+        });
+      });
+      assertSource(operation, source);
+      let outcome: string;
+      try {
+        outcome = await transport.submit(signed.txHex, operation.signal);
+      } catch (error) {
+        // Uncertain broadcast: the reserve persists for `pqReserves` /
+        // `pqResubmit`. Never rebuild the payment.
+        throw new WalletError("broadcast_failed", `pq_broadcast_uncertain:${signed.txid}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      return { txid: signed.txid, outcome };
+    },
+    /** Persisted unconfirmed PQ spends. Resubmit these exact bytes; never rebuild. */
+    pqReserves: async () => {
+      type Row = { txid: string; txHex: string; targetHeight: number; createdAt: number };
+      if (!walletStorageAvailable()) return [];
+      return walletTransaction("readonly", (tx) => {
+        tx.request(tx.store.get("pq-reserve:index"), (indexValue: unknown) => {
+          const index = Array.isArray(indexValue) ? (indexValue as string[]) : [];
+          const rows: Row[] = [];
+          if (index.length === 0) { tx.result(rows); return; }
+          let remaining = index.length;
+          for (const txid of index) {
+            tx.request(tx.store.get(`pq-reserve:${txid}`), (value: unknown) => {
+              if (value && typeof value === "object" && typeof (value as Row).txHex === "string") rows.push(value as Row);
+              if (--remaining === 0) tx.result(rows);
+            });
+          }
+        });
+      });
+    },
+    /** Re-broadcast a reserved PQ spend after an uncertain broadcast. */
+    pqResubmit: async (txid) => {
+      if (!transport.submit) throw new WalletError("unknown", "this block transport cannot broadcast (use the loopback /lwd proxy)");
+      const reserves = await (client.pqReserves?.() ?? Promise.resolve([]));
+      const hit = reserves.find((r) => r.txid === txid);
+      if (!hit) throw new WalletError("unknown", `no PQ reserve ${txid}`);
+      return transport.submit(hit.txHex);
+    },
+    /** Drop the reserve once a scan shows its inputs spent (caller confirms first). */
+    pqDropReserve: async (txid) => {
+      await walletTransaction("readwrite", (tx) => {
+        tx.store.delete(`pq-reserve:${txid}`);
+        tx.request(tx.store.get("pq-reserve:index"), (indexValue: unknown) => {
+          const index = Array.isArray(indexValue) ? (indexValue as string[]).filter((t) => t !== txid) : [];
+          tx.store.put(index, "pq-reserve:index");
+          tx.result(undefined);
+        });
+      });
     },
     inspectAddress: async (encoded) => {
       const inspect = runtime.requireBindings().inspectAddress;

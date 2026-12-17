@@ -104,6 +104,8 @@ export interface SdkInitOptions {
   regtestNu63Height?: number;
   /** Regtest only: optional NU7 height, strictly after NU6.3. Unscheduled by default. */
   regtestNu7Height?: number;
+  /** Regtest only: optional NU8 height, strictly after NU7. Unscheduled by default. */
+  regtestNu8Height?: number;
 }
 
 /** Hard cap on `initThreadPool` size (wasm linear memory / stack). */
@@ -206,6 +208,7 @@ type WasmBindings = {
   orchardProvingKeyReady?: () => boolean;
   setRegtestNu63Height?: (height: number) => void;
   setRegtestNu7Height?: (height: number) => void;
+  setRegtestNu8Height?: (height: number) => void;
 };
 
 let wasm: WasmBindings | null = null;
@@ -290,6 +293,7 @@ async function loadBindings(): Promise<WasmBindings> {
   wasmPromise = loadBindingsInner().then((mod) => {
     if (initOpts.regtestNu63Height) mod.setRegtestNu63Height?.(initOpts.regtestNu63Height);
     if (initOpts.regtestNu7Height) mod.setRegtestNu7Height?.(initOpts.regtestNu7Height);
+    if (initOpts.regtestNu8Height) mod.setRegtestNu8Height?.(initOpts.regtestNu8Height);
     return mod;
   });
   try {
@@ -301,10 +305,11 @@ async function loadBindings(): Promise<WasmBindings> {
 }
 
 async function loadBindingsInner(): Promise<WasmBindings> {
-  const { configureWasmWorkerBasePath, configureRegtestNu63Height, configureRegtestNu7Height } = await import("./wasm-client");
+  const { configureWasmWorkerBasePath, configureRegtestNu63Height, configureRegtestNu7Height, configureRegtestNu8Height } = await import("./wasm-client");
   configureWasmWorkerBasePath(initOpts.wasmBasePath);
   configureRegtestNu63Height(initOpts.regtestNu63Height);
   configureRegtestNu7Height(initOpts.regtestNu7Height);
+  configureRegtestNu8Height(initOpts.regtestNu8Height);
   const wantMt = initOpts.preferMulticore !== false && !initOpts.wasmModule && !initOpts.wasmBasePath && sabAvailable();
   const threads = resolveThreadCount();
   try {
@@ -321,6 +326,7 @@ async function loadBindingsInner(): Promise<WasmBindings> {
           wasmBasePath: initOpts.wasmBasePath,
           regtestNu63Height: initOpts.regtestNu63Height,
           regtestNu7Height: initOpts.regtestNu7Height,
+          regtestNu8Height: initOpts.regtestNu8Height,
         });
         const st = await loadSingleThread();
         wasm = st;
@@ -408,7 +414,7 @@ function requireWasm(): WasmBindings {
  */
 export async function initialize(opts: SdkInitOptions = {}): Promise<WasmRuntime> {
   const requested = { ...opts };
-  for (const key of ["regtestNu63Height", "regtestNu7Height"] as const) {
+  for (const key of ["regtestNu63Height", "regtestNu7Height", "regtestNu8Height"] as const) {
     const height = requested[key];
     if (height !== undefined && (!Number.isInteger(height) || height < (key === "regtestNu63Height" ? 2 : 3) || height > 0xffff_ffff)) {
       throw new WalletError("invalid_birthday", `Invalid ${key}.`);
@@ -417,6 +423,9 @@ export async function initialize(opts: SdkInitOptions = {}): Promise<WasmRuntime
   const nu63Height = requested.regtestNu63Height ?? ((wasm || wasmPromise) ? initOpts.regtestNu63Height : undefined) ?? 1_000_000;
   if (requested.regtestNu7Height !== undefined && requested.regtestNu7Height <= nu63Height) {
     throw new WalletError("invalid_birthday", "Regtest NU7 must activate after NU6.3.");
+  }
+  if (requested.regtestNu8Height !== undefined && requested.regtestNu7Height !== undefined && requested.regtestNu8Height <= requested.regtestNu7Height) {
+    throw new WalletError("invalid_birthday", "Regtest NU8 must activate after NU7.");
   }
   const effective = (options: SdkInitOptions, key: keyof SdkInitOptions) =>
     key === "threads" ? resolveThreadCount(options) :

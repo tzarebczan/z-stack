@@ -16,6 +16,7 @@ type InitMod = {
   orchardProvingKeyReady?: () => boolean;
   setRegtestNu63Height?: (height: number) => void;
   setRegtestNu7Height?: (height: number) => void;
+  setRegtestNu8Height?: (height: number) => void;
   WasmWallet: {
     create: (network: string, mnemonic: string, birthday: number, accountIndex: number) => Wallet;
     fromSnapshot: (bytes: Uint8Array) => Wallet;
@@ -95,6 +96,10 @@ type Wallet = HardwareWalletHandle & {
   transparentAddress: () => string | undefined;
   transparentScanScope?: () => string;
   unifiedAddress: () => string;
+  pqReceiver?: (mnemonic: string, targetHeight: number) => string;
+  pqScan?: (commitmentHex: string, historyJson: string) => string;
+  pqQuote?: (mnemonic: string, to: string, amountZat: string, scanJson: string, targetHeight: number) => string;
+  pqSign?: (mnemonic: string, to: string, amountZat: string, scanJson: string, targetHeight: number) => string;
 };
 
 type Req = {
@@ -134,6 +139,7 @@ type Req = {
   thresholdZat?: number;
   regtestNu63Height?: number;
   regtestNu7Height?: number;
+  regtestNu8Height?: number;
   device?: string;
   seedFingerprint?: string;
   action?: HardwareAction;
@@ -150,6 +156,12 @@ type Req = {
   heldSeed?: boolean;
   /** Drop the held phrase once this proof finishes (each-spend unlock policy). */
   dropSeed?: boolean;
+  /** PQ transparent operations. */
+  targetHeight?: number;
+  amountZat?: string;
+  scanJson?: string;
+  commitmentHex?: string;
+  historyJson?: string;
 };
 
 let wasm: InitMod | null = null;
@@ -255,6 +267,7 @@ async function handle(msg: Req): Promise<void> {
           progress => post({ id: msg.id, progress: true, ...progress }));
         if (msg.regtestNu63Height) wasm.setRegtestNu63Height?.(msg.regtestNu63Height);
         if (msg.regtestNu7Height) wasm.setRegtestNu7Height?.(msg.regtestNu7Height);
+        if (msg.regtestNu8Height) wasm.setRegtestNu8Height?.(msg.regtestNu8Height);
         const caps = JSON.parse(needWasm().WasmWallet.capabilities()) as {
           simd?: boolean;
           orchardCircuit?: boolean;
@@ -549,6 +562,25 @@ async function handle(msg: Req): Promise<void> {
         const w = needWallet();
         if (typeof w.maxSend !== "function") throw new Error("this wasm build cannot estimate max send");
         post({ id: msg.id, json: w.maxSend(msg.to) });
+        return;
+      }
+      case "pqReceiver":
+      case "pqQuote":
+      case "pqSign": {
+        const w = needWallet();
+        if (typeof w.pqReceiver !== "function") throw new Error("this wasm build has no PQ transparent support");
+        const json = msg.op === "pqReceiver"
+          ? w.pqReceiver(msg.mnemonic ?? "", msg.targetHeight ?? 0)
+          : msg.op === "pqQuote"
+            ? w.pqQuote!(msg.mnemonic ?? "", msg.to ?? "", msg.amountZat ?? "", msg.scanJson ?? "{}", msg.targetHeight ?? 0)
+            : w.pqSign!(msg.mnemonic ?? "", msg.to ?? "", msg.amountZat ?? "", msg.scanJson ?? "{}", msg.targetHeight ?? 0);
+        post({ id: msg.id, json });
+        return;
+      }
+      case "pqScan": {
+        const w = needWallet();
+        if (typeof w.pqScan !== "function") throw new Error("this wasm build has no PQ transparent support");
+        post({ id: msg.id, json: w.pqScan(msg.commitmentHex ?? "", msg.historyJson ?? "[]") });
         return;
       }
       case "prove": {

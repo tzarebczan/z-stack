@@ -28,6 +28,10 @@ export function configureRegtestNu7Height(height?: number): void {
   runtimeState.workerRegtestNu7 = height;
 }
 
+export function configureRegtestNu8Height(height?: number): void {
+  runtimeState.workerRegtestNu8 = height;
+}
+
 export function configureRegtestNu63Height(height?: number): void {
   runtimeState.workerRegtestNu63 = height;
 }
@@ -103,6 +107,7 @@ export async function startScanWorker(opts: {
   wasmBasePath?: string;
   regtestNu63Height?: number;
   regtestNu7Height?: number;
+  regtestNu8Height?: number;
 }): Promise<Awaited<ReturnType<typeof attachScanWorker>>> {
   if (!canUseScanWorker()) return null;
   try {
@@ -140,6 +145,7 @@ export function workerCall(payload: Record<string, unknown>, transfer?: Transfer
       const regtest = {
         ...(runtimeState.workerRegtestNu63 ? { regtestNu63Height: runtimeState.workerRegtestNu63 } : {}),
         ...(runtimeState.workerRegtestNu7 ? { regtestNu7Height: runtimeState.workerRegtestNu7 } : {}),
+        ...(runtimeState.workerRegtestNu8 ? { regtestNu8Height: runtimeState.workerRegtestNu8 } : {}),
       };
       w.postMessage({ id, wasmBasePath: runtimeState.workerWasmBasePath, ...regtest, ...payload }, transfer ?? []);
     } catch (e) {

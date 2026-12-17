@@ -110,6 +110,16 @@ export type BlockTransport = {
     maxEntries?: number,
   ) => Promise<Array<{ completingHeight: number; rootHash: string }>>;
   /**
+   * Full raw transactions touching a transparent or PQ watch address
+   * (`GetTaddressTransactions`), oldest first. PQ transparent scanning in the
+   * WASM wallet matches the key commitment against these. Absent when the
+   * transport cannot serve transparent address history.
+   */
+  tAddressTransactions?: (
+    address: string,
+    signal?: AbortSignal,
+  ) => Promise<Array<{ height: number; txHex: string }>>;
+  /**
    * Compact-block stream for start..=end. Pages one HTTP `/lwd/blocks` at
    * the 8,000-block HTTP cap and applies `page` blocks as the body arrives.
    * WASM `runSync` does **not** use this — it prefetches overlapping
@@ -497,6 +507,19 @@ function decodeSubtreeRoot(buf: Uint8Array): { completingHeight: number; rootHas
     throw new Error("invalid subtree root response");
   }
   return { completingHeight: height, rootHash: toHex(hash) };
+}
+
+/** `TransparentAddressBlockFilter`: range=1 (BlockRange), address=2 (string). */
+function encodeTaddressFilter(address: string): Uint8Array {
+  const addr = new TextEncoder().encode(address);
+  const range = encodeBlockRange(1, 0xffffffff);
+  return new Uint8Array([0x0a, range.length, ...range, 0x12, addr.length, ...addr]);
+}
+
+function toHexLocal(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i++) s += bytes[i]!.toString(16).padStart(2, "0");
+  return s;
 }
 
 function shieldedProtocol(protocol: "sapling" | "orchard" | "ironwood"): number {
@@ -1238,6 +1261,28 @@ export function grpcWebTransport(lwdUrl: string, opts: GrpcWebTransportOpts = {}
         { messages: maxEntries > 0 ? maxEntries : RESPONSE_MESSAGE_MAX },
       );
       return msgs.map(decodeSubtreeRoot);
+    },
+    tAddressTransactions: async (address, signal) => {
+      const msgs = await call(
+        "GetTaddressTransactions",
+        encodeTaddressFilter(address),
+        180_000,
+        signal,
+        { messages: RESPONSE_MESSAGE_MAX },
+      );
+      const rows: Array<{ height: number; txHex: string }> = [];
+      for (const msg of msgs) {
+        // RawTransaction: data=1 (bytes), height=2 (uint64).
+        const fields = protoFieldsOf(msg, true);
+        const data = fields.find((f) => f.field === 1)?.value;
+        const height = fields.find((f) => f.field === 2)?.value;
+        if (!(data instanceof Uint8Array) || data.length === 0 || typeof height !== "number") {
+          throw new Error("invalid transparent history response");
+        }
+        rows.push({ height, txHex: toHexLocal(data) });
+      }
+      rows.sort((a, b) => a.height - b.height);
+      return rows;
     },
     submit: async (rawHex, signal) => {
       // Past a validator's own 120 s limit; a timeout is an unknown outcome,
