@@ -736,7 +736,7 @@ async fn frontier_replay_restore_wipe_spend() -> anyhow::Result<()> {
 /// turnstile. `pnpm regtest:native:up` starts such a validator (NU6.3 at 150);
 /// export the same `Z_STACK_REGTEST_NU6_3` for this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs regtest with early NU6.3 (pnpm regtest:native:up)"]
+#[ignore = "unreachable premise under NU8: construction refuses new Orchard outputs at any height, so no pre-activation Orchard-only wallet can be funded anymore; rewrite with seeded legacy-Orchard fixture data (docs/TRANSPARENT-PIR-DEFERRED.md precedent). Needs regtest with early NU6.3 (pnpm regtest:native:up)"]
 async fn ironwood_turnstile_shield_send() -> anyhow::Result<()> {
     exercise_ironwood_roundtrip().await
 }
