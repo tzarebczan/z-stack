@@ -13,8 +13,8 @@ Zakura and upstream Orchard implementations in one wallet.
 | `zcash_keys` | `zakura-keys` | `=2.2.0` | workspace |
 | `zcash_primitives` | `zakura-primitives` | `=2.2.0` | workspace |
 | `zcash_proofs` | `zakura-proofs` | `=2.2.0` | workspace, optional native proving |
-| `zcash_client_backend` | `zakura-client-backend` | `0.1.0-rc7` | workspace |
-| `zcash_client_sqlite` | `zakura-client-sqlite` | `0.1.0-rc7` | workspace, native |
+| `zcash_client_backend` | `zakura-client-backend` | `0.2.0-rc.8` | workspace |
+| `zcash_client_sqlite` | `zakura-client-sqlite` | `0.2.0-rc.8` | workspace, native |
 | `pczt` | `zakura-pczt` | `0.1.0-rc4` | workspace, hardware/native |
 | `sapling` | `zakura-sapling-crypto` | `=2.2.0` | z-engine |
 | `jubjub` | `zakura-jubjub` | `=2.2.0` | z-engine, patched |
@@ -29,36 +29,33 @@ is the compatibility policy; the lockfile is the full dependency graph. Review
 both on a bump. Source projects: [Zakura Common](https://github.com/zakura-core/common)
 and [wallet libraries](https://github.com/zakura-core/wallet-libraries).
 
-## NU7 consensus
+## NU7 / NU8 consensus
 
-The pinned Common 2.2.0 schedule activates NU7 on testnet at **4,465,026**,
-with branch ID `0x77190ad9`. Its Mainnet activation was still unscheduled.
-The application-owned `z_engine::Network` now supplies the finalized Mainnet
-activation at **3,543,405**, as specified in
-[ZIP 259](https://github.com/zcash/zips/blob/main/zips/zip-0259.md).
-The existing NU7 transaction and Orchard implementations remain in the pinned
-crates. No cryptographic implementation or dependency family changes.
-Remove this schedule override when upgrading the complete Common/wallet family
-to a release that includes the finalized schedule. Browser spending compares
-the Rust-selected branch with light-server metadata before proving and again
-before submission; mismatches stop without broadcasting.
-Do not replace protocol, address or transparent aliases with upstream crates:
-similarly named types from another release can carry a different schedule.
+Common **7.0.1-rc.3** carries the finalized schedules. Mainnet: NU7 at
+**3,543,405** (ZIP 259), NU8 at **3,685,000** (ZIP 280, branch id `0x42e13092`).
+No application-owned override remains in `z_engine::Network`; regtest heights
+come from `Z_STACK_REGTEST_NU6_3` / `Z_STACK_REGTEST_NU7` /
+`Z_STACK_REGTEST_NU8` and must match the validator's `NU6_3`/`NU7`/`NU8`
+config keys.
 
-[Zakura 1.6.0](https://github.com/zakura-core/zakura/releases/tag/v1.6.0)
-implements the corresponding validator rules. NU7 uses a 25-second target
-spacing; date-based birthday helpers account for both sides of activation and
-retain the same time safety margin. Dates remain approximate; use an exact
-birthday height when available.
+### NU8 behavioural changes carried by the upgrade
 
-NSM fee recycling is a validator/coinbase rule. The wallet pays its quoted
-transaction fee once; there is no additional wallet-side NSM charge or deposit.
-The SDK continues using the wallet libraries' conventional fee rule; a lower
-validator admission threshold is not a new wallet fee policy.
-
-The optional [NU7 light-server fixture](../infra/nu7/README.md) adapts pinned
-Zaino source to published Zakura node crates for isolated acceptance. It is
-separate from the SDK dependency graph and is not a production server release.
+- Transaction versions **1-6 are consensus-invalid** after NU8 activation;
+  the builder emits v7 (`NhV5` sighash) and the Lightwalletd gRPC client
+  negotiates HTTP/2 by default. Validators must run zakurad **1.10.1** or
+  later (1.10.0 has no `NU8` config key; zcashd/zcashd-sidecar does not
+  parse v7 coinbase).
+- Shielding and change route to the **Ironwood** (OrchardZSA) pool from
+  NU6.3; Orchard-to-Orchard cross-address construction is permanently
+  disabled after NU6.3 (except same-address orchard self-sends). Shielded
+  construction is refused entirely before NU6.3 activation, so pre-upgrade
+  regtest fixtures must activate NU6.3 at height 2.
+- **PQ transparent** (ZIP 333 family, Bonsai hash-based signatures) lands in
+  wallet-libraries 0.2.0-rc.8 / `zakura-pq-keys` 0.2.0-rc.7. See
+  `docs/PQ-TRANSPARENT.md` for the z-engine integration contract.
+- zainod (through 0.10.1) cannot parse v7 transactions. Use
+  [zingod](https://github.com/zingolabs/zingod) 1.3.0
+  (`zingodevops/zingod` image) as the regtest/mainnet indexer.
 
 ## Build and integration boundaries
 
