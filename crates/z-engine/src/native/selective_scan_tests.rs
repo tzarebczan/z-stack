@@ -72,9 +72,7 @@ pub(crate) fn pay_orchard(block: &mut CompactBlock, ufvk: &UnifiedFullViewingKey
     // Synthetic Orchard-pool action: real note encryption for trial decrypt,
     // no proving. Post-NU6.3 the builder cannot construct Orchard-pool outputs
     // for unrelated receivers at all (cross-address transfers are disabled),
-    // so fixtures use the orchard crate's compact test helper directly. One
-    // action per payment, matching the pre-upgrade fixture shape that scan
-    // position arithmetic is calibrated against.
+    // so fixtures use the orchard crate's compact test helper directly.
     use orchard::note_encryption::testing::fake_compact_action;
     use orchard::value::NoteValue;
     use zcash_client_backend::proto::compact_formats::CompactOrchardAction;
@@ -84,8 +82,11 @@ pub(crate) fn pay_orchard(block: &mut CompactBlock, ufvk: &UnifiedFullViewingKey
     // A fabricated spend nullifier; vary it per block height so a wallet
     // fixture does not fake-spend the same note twice, and keep only bytes
     // that parse as valid points (scanning rejects invalid encodings).
+    // pallas field elements require a canonical little-endian repr whose
+    // most-significant byte is below the modulus high byte; keep it under
+    // 0x20 so every byte30 iteration parses instead of looping forever.
     let mut nf_bytes = [7u8; 32];
-    nf_bytes[31] = (block.height % 256) as u8;
+    nf_bytes[31] = (block.height % 32) as u8;
     let nullifier = loop {
         if let Some(nf) = Option::<orchard::note::Nullifier>::from(
             orchard::note::Nullifier::from_bytes(&nf_bytes),
@@ -101,16 +102,43 @@ pub(crate) fn pay_orchard(block: &mut CompactBlock, ufvk: &UnifiedFullViewingKey
         NoteValue::from_raw(50_000),
         Some(fvk.to_ovk(zip32::Scope::External)),
     );
+    // Pre-NU6.3 builder fixtures always carried a second padding action in
+    // the same Orchard bundle, and scan position arithmetic is calibrated
+    // against that two-action shape. Emit the same padding here: a dummy
+    // note to an unrelated key that this wallet cannot detect, matching the
+    // builder's undetectable zero-value padding.
+    let mut pad_nf_bytes = [9u8; 32];
+    pad_nf_bytes[31] = (block.height % 32) as u8;
+    let pad_nullifier = loop {
+        if let Some(nf) = Option::<orchard::note::Nullifier>::from(
+            orchard::note::Nullifier::from_bytes(&pad_nf_bytes),
+        ) {
+            break nf;
+        }
+        pad_nf_bytes[30] = pad_nf_bytes[30].wrapping_add(1);
+    };
+    let pad_recipient = test_ufvk(9)
+        .orchard()
+        .unwrap()
+        .address_at(0u32, zip32::Scope::External);
+    let (padding, _) = fake_compact_action(
+        &mut rng,
+        pad_nullifier,
+        pad_recipient,
+        NoteValue::from_raw(1),
+        None,
+    );
+    let compact_action = |action: &orchard::note_encryption::CompactAction| CompactOrchardAction {
+        nullifier: action.nullifier().to_bytes().to_vec(),
+        cmx: action.cmx().to_bytes().to_vec(),
+        ephemeral_key: <orchard::note_encryption::CompactAction as ShieldedOutput<orchard::note_encryption::OrchardDomain, 52>>::ephemeral_key(action).0.to_vec(),
+        ciphertext: <orchard::note_encryption::CompactAction as ShieldedOutput<orchard::note_encryption::OrchardDomain, 52>>::enc_ciphertext(action).to_vec(),
+    };
     block
         .vtx
         .push(zcash_client_backend::proto::compact_formats::CompactTx {
             txid: vec![block.height as u8; 32],
-            actions: vec![CompactOrchardAction {
-                nullifier: action.nullifier().to_bytes().to_vec(),
-                cmx: action.cmx().to_bytes().to_vec(),
-                ephemeral_key: <orchard::note_encryption::CompactAction as ShieldedOutput<orchard::note_encryption::OrchardDomain, 52>>::ephemeral_key(&action).0.to_vec(),
-                ciphertext: <orchard::note_encryption::CompactAction as ShieldedOutput<orchard::note_encryption::OrchardDomain, 52>>::enc_ciphertext(&action).to_vec(),
-            }],
+            actions: vec![compact_action(&action), compact_action(&padding)],
             ..Default::default()
         });
 }
@@ -320,6 +348,7 @@ fn context_reuses_keys_and_nullifiers_and_skips_empty_key_setup() {
     assert!(Arc::ptr_eq(&old.nullifiers, &context.nullifiers));
 }
 
+
 #[test]
 fn row_frontier_uses_compact_previous_hash_when_empty_frontier_height_is_stale() {
     let ufvk = test_ufvk(7);
@@ -410,7 +439,7 @@ fn coalesced_adjacent_active_runs_persist_real_notes_and_witnesses() {
         .get_target_and_anchor_heights(std::num::NonZeroU32::MIN)
         .unwrap()
         .unwrap();
-    assert_eq!(u32::from(anchor), 12);
+    assert_eq!(u32::from(anchor), 11);
     let notes = db
         .select_spendable_notes(
             account,

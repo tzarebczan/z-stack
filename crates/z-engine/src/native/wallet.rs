@@ -3605,7 +3605,11 @@ impl NativeWallet {
 
     async fn recover_spend_checkpoints(&self, scanned: u32) -> Result<()> {
         let confirmations = crate::confirmations_policy(self.network).trusted();
-        let expected = scanned.saturating_sub(confirmations.get() - 1);
+        // Upstream anchors the spend frontier at target - 1 - confirmations
+        // (ZIP 218 depth measured behind the chain tip); the earliest spend
+        // target is scanned + 1, so the required checkpoint is scanned -
+        // confirmations.
+        let expected = scanned.saturating_sub(confirmations.get());
         // A new wallet cannot have a spendable receipt before its birthday.
         if scanned < self.meta.birthday_height || expected < self.meta.birthday_height {
             return Ok(());

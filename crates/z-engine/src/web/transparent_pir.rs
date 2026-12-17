@@ -615,6 +615,11 @@ mod tests {
     use z_transparent_pir_v2::Coverage;
 
     pub(super) fn wallet() -> WebWallet {
+        // These fixture chains are two or three blocks tall, so Ironwood must
+        // activate early. Pin it on this thread; the process-wide default of
+        // 1_000_000 would make shielded construction impossible at fixture
+        // heights, and a process-wide write would leak into parallel tests.
+        crate::set_regtest_nu6_3_height_for_thread(2);
         let mut w = WebWallet::from_account(
             account_from_mnemonic(REGTEST_FAUCET_MNEMONIC, Network::Regtest, 0).unwrap(),
             1,

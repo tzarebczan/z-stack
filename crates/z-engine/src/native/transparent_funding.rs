@@ -577,7 +577,10 @@ mod tests {
         );
         let (account, _) = db.create_account("test", &seed, &birthday, None).unwrap();
         db.update_chain_tip(199.into()).unwrap();
-        db.with_orchard_tree_mut(|tree| tree.checkpoint(199.into()))
+        // ZIP-218 anchor depth under rc.8 resolves the max checkpoint at or
+        // below `target - 1 - confirmations` (198 for a 199 tip): a checkpoint
+        // at the tip itself never qualifies, so classify no longer starts.
+        db.with_orchard_tree_mut(|tree| tree.checkpoint(100.into()))
             .unwrap();
         let addresses: Vec<_> = db
             .get_transparent_receivers(account, true, true)

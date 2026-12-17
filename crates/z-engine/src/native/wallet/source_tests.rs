@@ -1165,7 +1165,10 @@ async fn detached_validator_worker_keeps_policy_owner(operation: &'static str) {
         let mut db = wallet.open_db().unwrap();
         let account = NativeWallet::primary_account_id(&db).unwrap();
         db.update_chain_tip(199.into()).unwrap();
-        db.with_orchard_tree_mut(|tree| tree.checkpoint(199.into()))
+        // ZIP-218 anchor depth under rc.8 needs a checkpoint at or below
+        // `target - 1 - confirmations` (198 for a 199 tip); a checkpoint at
+        // the tip never qualifies.
+        db.with_orchard_tree_mut(|tree| tree.checkpoint(100.into()))
             .unwrap();
         let addresses = db.get_transparent_receivers(account, true, true).unwrap();
         let address = addresses.keys().next().unwrap();

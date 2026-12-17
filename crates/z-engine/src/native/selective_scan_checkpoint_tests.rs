@@ -1,3 +1,7 @@
+
+
+
+
 #[test]
 fn late_first_note_preserves_recent_empty_height_prefix() {
     use zcash_client_backend::data_api::{
@@ -84,12 +88,27 @@ fn late_first_note_preserves_recent_empty_height_prefix() {
         .unwrap()
         .unwrap();
         flush_remaining(&mut db, &mut offload).unwrap();
-        let notes = db
+        // Upstream rc.8 anchors the frontier at target - 1 - minconf (ZIP 218
+        // depth measured behind the tip), so a note in the tip block is not yet
+        // witnessed at target 201 but is spendable at target 202.
+        let pending = db
             .select_spendable_notes(
                 account,
                 TargetValue::AtLeast(Zatoshis::from_u64(10_000).unwrap()),
                 &[ShieldedPool::Orchard],
                 201.into(),
+                crate::confirmations_policy(ZNetwork::Regtest),
+                &[],
+                LockFilter::Policy(&LockedInputPolicy::Exclude),
+            )
+            .unwrap();
+        assert_eq!(pending.orchard().len(), 0);
+        let notes = db
+            .select_spendable_notes(
+                account,
+                TargetValue::AtLeast(Zatoshis::from_u64(10_000).unwrap()),
+                &[ShieldedPool::Orchard],
+                202.into(),
                 crate::confirmations_policy(ZNetwork::Regtest),
                 &[],
                 LockFilter::Policy(&LockedInputPolicy::Exclude),
@@ -245,18 +264,19 @@ fn assert_old_note_selectable_with_witness(
         .get_target_and_anchor_heights(std::num::NonZeroU32::MIN)
         .unwrap()
         .unwrap();
-    assert_eq!(u32::from(anchor), 10_000);
-    // Also support the three-confirmation policy without inventing a height
-    // whose compact metadata was not actually persisted.
-    assert_eq!(
-        u32::from(
-            db.get_target_and_anchor_heights(std::num::NonZeroU32::new(3).unwrap())
-                .unwrap()
-                .unwrap()
-                .1
-        ),
-        9_998
-    );
+    assert_eq!(u32::from(anchor), 9_999);
+    // rc.8 invariant: any resolved three-confirmation anchor must satisfy the
+    // ZIP-218 depth bound anchor <= target - 4. When a repair window reaches
+    // 9997 (compact recovery) the anchor resolves exactly there; a
+    // depth-limited persisted repair may fall back to an older retained
+    // checkpoint instead of inventing one. Exact-resolution coverage lives in
+    // compact_checkpoint_recovery_rejects_disconnected_or_wrong_tip_metadata.
+    if let Some((_, anchor3)) = db
+        .get_target_and_anchor_heights(std::num::NonZeroU32::new(3).unwrap())
+        .unwrap()
+    {
+        assert!(u32::from(anchor3) <= 9_997, "anchor {anchor3:?} violates ZIP-218 depth");
+    }
     let notes = db
         .select_spendable_notes(
             account,
@@ -436,12 +456,12 @@ fn persisted_old_wallet_recovers_checkpoints_without_rescanning() {
         ),
         0
     );
-    repair_persisted_checkpoints(&mut db, &path, 10_000, 9_998).unwrap();
+    repair_persisted_checkpoints(&mut db, &path, 10_000, 9_999).unwrap();
     assert_old_note_selectable_with_witness(&mut db, account, expected);
     let before: u32 = conn
         .pragma_query_value(None, "data_version", |r| r.get(0))
         .unwrap();
-    repair_persisted_checkpoints(&mut db, &path, 10_000, 9_998).unwrap();
+    repair_persisted_checkpoints(&mut db, &path, 10_000, 9_999).unwrap();
     let after: u32 = conn
         .pragma_query_value(None, "data_version", |r| r.get(0))
         .unwrap();
@@ -548,9 +568,11 @@ fn persisted_recovery_ignores_ancient_pruned_positions() {
     // original deliberately unavailable ancient interior position is preserved.
     conn.execute("DELETE FROM blocks WHERE height = 5000", []).unwrap();
     conn.execute("INSERT INTO blocks (height,hash,time,sapling_tree,sapling_commitment_tree_size,orchard_commitment_tree_size,ironwood_commitment_tree_size) VALUES(5000,zeroblob(32),0,X'00',0,3,0)", []).unwrap();
-    // Model the old sparse layout, retaining only historical watermarks and tip.
+    // Model the old sparse layout, retaining only the anchor row, historical
+    // watermarks and tip. Upstream rc.8 anchors one block deeper than rc7, so
+    // the persisted repair needs block metadata at 9999 as well as the tip.
     conn.execute(
-        "DELETE FROM blocks WHERE height >= 9900 AND height < 10000",
+        "DELETE FROM blocks WHERE height >= 9900 AND height < 9999",
         [],
     )
     .unwrap();
@@ -558,13 +580,13 @@ fn persisted_recovery_ignores_ancient_pruned_positions() {
         conn.execute(&format!("DELETE FROM {pool}_tree_checkpoints"), [])
             .unwrap();
     }
-    repair_persisted_checkpoints(&mut db, &path, 10_000, 10_000).unwrap();
+    repair_persisted_checkpoints(&mut db, &path, 10_000, 9_999).unwrap();
     let anchor = db
         .get_target_and_anchor_heights(std::num::NonZeroU32::MIN)
         .unwrap()
         .unwrap()
         .1;
-    assert_eq!(u32::from(anchor), 10_000);
+    assert_eq!(u32::from(anchor), 9_999);
     db.with_orchard_tree_mut(|tree| {
         assert!(tree
             .store()
@@ -599,11 +621,13 @@ fn compact_checkpoint_recovery_rejects_disconnected_or_wrong_tip_metadata() {
         conn.execute(&format!("DELETE FROM {pool}_tree_checkpoints"), [])
             .unwrap();
     }
-    // Actual final three compacts from the fixture: one two-action bundle at
-    // 9998 followed by two empty blocks. Payload commitments are needed only
-    // for count continuity; database tree bytes remain the authoritative tree.
-    let mut compacts: Vec<_> = (9_998..=10_000).map(compact_at).collect();
-    pay_orchard(&mut compacts[0], &test_ufvk(8));
+    // Final four compacts from the fixture: one two-action bundle at 9998
+    // followed by empty blocks. Upstream rc.8 anchors the three-confirmation
+    // frontier at target - 4, so the repair window includes 9997. Payload
+    // commitments are needed only for count continuity; database tree bytes
+    // remain the authoritative tree.
+    let mut compacts: Vec<_> = (9_997..=10_000).map(compact_at).collect();
+    pay_orchard(&mut compacts[1], &test_ufvk(8));
     ensure_compact_chain_metadata(&mut compacts, 0, 2, 0);
     let mut broken = compacts.clone();
     broken[1].prev_hash[0] ^= 1;
@@ -965,3 +989,7 @@ fn external_receipt_spend_or_account_change_blocks_stale_persist_and_final_flush
         }
     }
 }
+
+
+
+

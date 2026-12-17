@@ -161,12 +161,46 @@ pub const REGTEST_NU6_3_DEFAULT: u32 = 1_000_000;
 /// 0 until first read or set.
 static REGTEST_NU6_3: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+// Test-only per-thread override. Parallel Rust tests share one process, so a
+// global activation write from one fixture would leak into another test's
+// consensus boundary. WASM exposes only the process-wide setter; native test
+// code uses `set_regtest_nu6_3_height_for_thread`, which wins over the
+// process-wide value on the calling thread only.
+#[cfg(test)]
+thread_local! {
+    static REGTEST_NU6_3_TLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static REGTEST_NU7_TLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static REGTEST_NU8_TLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Pin the regtest NU6.3 height on this thread only (test isolation). Parallel
+/// Rust tests share one process, so a global activation write from one fixture
+/// would leak into another test's consensus boundary.
+#[cfg(test)]
+pub fn set_regtest_nu6_3_height_for_thread(height: u32) {
+    REGTEST_NU6_3_TLS.with(|c| c.set(height.max(2)));
+}
+
+/// Pin the regtest NU7/NU8 heights on this thread only (test isolation).
+#[cfg(test)]
+pub fn set_regtest_nu7_nu8_heights_for_thread(nu7: u32, nu8: u32) {
+    REGTEST_NU7_TLS.with(|c| c.set(nu7.max(3)));
+    REGTEST_NU8_TLS.with(|c| c.set(nu8.max(3)));
+}
+
 /// Regtest NU6.3 (Ironwood) activation height. [`REGTEST_NU6_3_DEFAULT`] unless
 /// `Z_STACK_REGTEST_NU6_3` (native) or [`set_regtest_nu6_3_height`] (WASM) says
 /// otherwise; a regtest validator that activates Ironwood early (`"NU6.3" = 150`
 /// in its config) needs the same height here.
 pub fn regtest_nu6_3_height() -> u32 {
     use std::sync::atomic::Ordering::Relaxed;
+    #[cfg(test)]
+    {
+        let tls = REGTEST_NU6_3_TLS.with(|c| c.get());
+        if tls != 0 {
+            return tls;
+        }
+    }
     match REGTEST_NU6_3.load(Relaxed) {
         0 => {
             let height = std::env::var("Z_STACK_REGTEST_NU6_3")
@@ -190,6 +224,13 @@ pub fn set_regtest_nu6_3_height(height: u32) {
 static REGTEST_NU7: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 pub fn regtest_nu7_height() -> Option<u32> {
+    #[cfg(test)]
+    {
+        let tls = REGTEST_NU7_TLS.with(|c| c.get());
+        if tls != 0 {
+            return Some(tls).filter(|h| *h > regtest_nu6_3_height());
+        }
+    }
     let height = REGTEST_NU7.load(std::sync::atomic::Ordering::Relaxed);
     let configured = if height != 0 {
         Some(height)
@@ -213,6 +254,15 @@ pub fn set_regtest_nu7_height(height: u32) {
 static REGTEST_NU8: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 pub fn regtest_nu8_height() -> Option<u32> {
+    #[cfg(test)]
+    {
+        let tls = REGTEST_NU8_TLS.with(|c| c.get());
+        if tls != 0 {
+            return Some(tls).filter(|h| {
+                regtest_nu7_height().is_some_and(|nu7| *h > nu7)
+            });
+        }
+    }
     let height = REGTEST_NU8.load(std::sync::atomic::Ordering::Relaxed);
     let configured = if height != 0 {
         Some(height)
