@@ -1702,6 +1702,8 @@ pub(in crate::native::wallet) mod tests {
                         Some(transparent::address::TransparentAddress::PublicKeyHash(
                             [5; 20],
                         )),
+                        None,
+                        None,
                     )
                     .unwrap()
                     .encode(&ZNetwork::Regtest),
