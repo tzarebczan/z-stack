@@ -62,5 +62,21 @@
   {
     "file": "zakura-filters-CC0.txt",
     "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/CC0-1.0.txt"
+  },
+  {
+    "file": "orchard-legacy-LICENSE-APACHE",
+    "url": "https://raw.githubusercontent.com/zcash/orchard/7f7f86ed7a82d9d9bb551b5e4e6f90c03f36b4fc/LICENSE-APACHE"
+  },
+  {
+    "file": "orchard-legacy-LICENSE-MIT",
+    "url": "https://raw.githubusercontent.com/zcash/orchard/7f7f86ed7a82d9d9bb551b5e4e6f90c03f36b4fc/LICENSE-MIT"
+  },
+  {
+    "file": "pq-keys-LICENSE-APACHE",
+    "url": "https://raw.githubusercontent.com/zcash/librustzcash/34f2b1e810ac8d00e671f0d254c7af7048c8985c/LICENSE-APACHE"
+  },
+  {
+    "file": "pq-keys-LICENSE-MIT",
+    "url": "https://raw.githubusercontent.com/zcash/librustzcash/34f2b1e810ac8d00e671f0d254c7af7048c8985c/LICENSE-MIT"
   }
 ]

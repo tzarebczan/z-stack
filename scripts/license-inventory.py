@@ -79,6 +79,8 @@ fallbacks = {
     "tonic-prost-build": "tonic-",
     "zakura-pczt": "pczt-librustzcash-",
     "zakura-filters": "zakura-filters-",
+    "zakura-orchard-legacy": "orchard-legacy-",
+    "zakura-pq-keys": "pq-keys-",
     "zakura-pir-enhance-types": "pir-enhance-types-",
     "zcash_script": "zcash_script-",
     **{name: "transparent-wallet-pir-" for name in git_sources},

@@ -1,43 +1,43 @@
 {
   "target": "wasm32-unknown-unknown",
   "edges": "normal,build",
-  "cargoLockSha256": "630a3b54df182c0fd9db2cef95f9b460205948fd412627f11ca14ab53b33a20e",
+  "cargoLockSha256": "8b643693f68323d5646f7c2545ff4582d29515f5d7e45ada56ff3bbb7f48471a",
   "dependencies": [
     {
       "name": "aead",
-      "version": "0.5.2",
+      "version": "0.6.1",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/aead/0.5.2",
+      "source": "https://crates.io/crates/aead/0.6.1",
       "repository": "https://github.com/RustCrypto/traits",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "b1cf9a3333ca78152b859012cd4a804156e5243e9ca20ad1df7327ba5ea7405c",
-          "origin": "https://docs.rs/crate/aead/0.5.2/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/aead/0.6.1/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
-          "sha256": "949ab7b3e7140fee216f06fe3a2bd67d68dd511f8ea73c1e01c98cb348e9c8ae",
-          "origin": "https://docs.rs/crate/aead/0.5.2/source/LICENSE-MIT"
+          "sha256": "33b32a251d445c5c03a634e64c53314c55540fc367fabdd45d9b6c8f260c028c",
+          "origin": "https://docs.rs/crate/aead/0.6.1/source/LICENSE-MIT"
         }
       ]
     },
     {
       "name": "aes",
-      "version": "0.8.4",
+      "version": "0.9.4",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/aes/0.8.4",
+      "source": "https://crates.io/crates/aes/0.9.4",
       "repository": "https://github.com/RustCrypto/block-ciphers",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
-          "origin": "https://docs.rs/crate/aes/0.8.4/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/aes/0.9.4/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
-          "sha256": "f7e8ab639afef15573680c97f796166835cbeb3865175882fea41c60d106b733",
-          "origin": "https://docs.rs/crate/aes/0.8.4/source/LICENSE-MIT"
+          "sha256": "25f77efa393854f7c15eaf6a2589a2071db2d7337642742763adb12bdecf0445",
+          "origin": "https://docs.rs/crate/aes/0.9.4/source/LICENSE-MIT"
         }
       ]
     },
@@ -276,20 +276,20 @@
     },
     {
       "name": "bip32",
-      "version": "0.6.0-pre.1",
+      "version": "0.6.0",
       "license": "Apache-2.0 OR MIT",
-      "source": "https://crates.io/crates/bip32/0.6.0-pre.1",
+      "source": "https://crates.io/crates/bip32/0.6.0",
       "repository": "https://github.com/iqlusioninc/crates/tree/main/bip32",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-          "origin": "https://docs.rs/crate/bip32/0.6.0-pre.1/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/bip32/0.6.0/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "45bfd35614d2fab20e9da46689e73f55d09a45084741f731690eb995ebaaa695",
-          "origin": "https://docs.rs/crate/bip32/0.6.0-pre.1/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/bip32/0.6.0/source/LICENSE-MIT"
         }
       ]
     },
@@ -387,16 +387,21 @@
       ]
     },
     {
-      "name": "bitvec",
-      "version": "1.1.1",
-      "license": "MIT",
-      "source": "https://crates.io/crates/bitvec/1.1.1",
-      "repository": "https://github.com/bitvecto-rs/bitvec",
+      "name": "blake2",
+      "version": "0.10.6",
+      "license": "MIT OR Apache-2.0",
+      "source": "https://crates.io/crates/blake2/0.10.6",
+      "repository": "https://github.com/RustCrypto/hashes",
       "texts": [
         {
-          "file": "LICENSE.txt",
-          "sha256": "411781fd38700f2357a14126d0ab048164ab881f1dcb335c1bb932e232c9a2f5",
-          "origin": "https://docs.rs/crate/bitvec/1.1.1/source/LICENSE.txt"
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+          "origin": "https://docs.rs/crate/blake2/0.10.6/source/LICENSE-APACHE"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "9c768944eb4a0422ca2efc25ea9fb2fb9e7fbd3fdb04e86b87366339cb7466db",
+          "origin": "https://docs.rs/crate/blake2/0.10.6/source/LICENSE-MIT"
         }
       ]
     },
@@ -451,20 +456,20 @@
     },
     {
       "name": "block-buffer",
-      "version": "0.11.0-rc.3",
+      "version": "0.12.2",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/block-buffer/0.11.0-rc.3",
+      "source": "https://crates.io/crates/block-buffer/0.12.2",
       "repository": "https://github.com/RustCrypto/utils",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
-          "origin": "https://docs.rs/crate/block-buffer/0.11.0-rc.3/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/block-buffer/0.12.2/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
-          "sha256": "d5c22aa3118d240e877ad41c5d9fa232f9c77d757d4aac0c2f943afc0a95e0ef",
-          "origin": "https://docs.rs/crate/block-buffer/0.11.0-rc.3/source/LICENSE-MIT"
+          "sha256": "98181e7249d0c01737645ec982499ce99a0f07eb8f7d625b8840d799d10dbc01",
+          "origin": "https://docs.rs/crate/block-buffer/0.12.2/source/LICENSE-MIT"
         }
       ]
     },
@@ -579,20 +584,20 @@
     },
     {
       "name": "cbc",
-      "version": "0.1.2",
+      "version": "0.2.1",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/cbc/0.1.2",
+      "source": "https://crates.io/crates/cbc/0.2.1",
       "repository": "https://github.com/RustCrypto/block-modes",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
-          "origin": "https://docs.rs/crate/cbc/0.1.2/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/cbc/0.2.1/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "63af4bea227c94d021e99427f6ca3a4b8efddadcca93ab6130f708cf6138cf68",
-          "origin": "https://docs.rs/crate/cbc/0.1.2/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/cbc/0.2.1/source/LICENSE-MIT"
         }
       ]
     },
@@ -654,40 +659,21 @@
       ]
     },
     {
-      "name": "chacha20",
-      "version": "0.9.1",
-      "license": "Apache-2.0 OR MIT",
-      "source": "https://crates.io/crates/chacha20/0.9.1",
-      "repository": "https://github.com/RustCrypto/stream-ciphers",
-      "texts": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
-          "origin": "https://docs.rs/crate/chacha20/0.9.1/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "b6f6f01b03ee7e93c0ae96d62ed39527e98a120fb951afc9de456a741ef3f204",
-          "origin": "https://docs.rs/crate/chacha20/0.9.1/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
       "name": "chacha20poly1305",
-      "version": "0.10.1",
+      "version": "0.11.0",
       "license": "Apache-2.0 OR MIT",
-      "source": "https://crates.io/crates/chacha20poly1305/0.10.1",
-      "repository": "https://github.com/RustCrypto/AEADs/tree/master/chacha20poly1305",
+      "source": "https://crates.io/crates/chacha20poly1305/0.11.0",
+      "repository": "https://github.com/RustCrypto/AEADs",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
-          "origin": "https://docs.rs/crate/chacha20poly1305/0.10.1/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/chacha20poly1305/0.11.0/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
-          "sha256": "3c0dfa33fd2e6976038555b52095699452653b1fcabe113074f14e0848a6b11e",
-          "origin": "https://docs.rs/crate/chacha20poly1305/0.10.1/source/LICENSE-MIT"
+          "sha256": "b8c6939380a400f53e11923d50fcc4dd2fa1ba8339fd9d04cda38a0251b6c9b0",
+          "origin": "https://docs.rs/crate/chacha20poly1305/0.11.0/source/LICENSE-MIT"
         }
       ]
     },
@@ -735,20 +721,20 @@
     },
     {
       "name": "cipher",
-      "version": "0.4.4",
+      "version": "0.5.2",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/cipher/0.4.4",
+      "source": "https://crates.io/crates/cipher/0.5.2",
       "repository": "https://github.com/RustCrypto/traits",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
-          "origin": "https://docs.rs/crate/cipher/0.4.4/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/cipher/0.5.2/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
-          "sha256": "5c7bd92d1f096f12203dc1b601e3cb17484fa1b023e30b6b8edcc80e416237ec",
-          "origin": "https://docs.rs/crate/cipher/0.4.4/source/LICENSE-MIT"
+          "sha256": "950d712c518a02fcb7cff96950aee304a1cc5283361712c980ea21e8d6d669a5",
+          "origin": "https://docs.rs/crate/cipher/0.5.2/source/LICENSE-MIT"
         }
       ]
     },
@@ -829,6 +815,25 @@
       ]
     },
     {
+      "name": "cmov",
+      "version": "0.5.4",
+      "license": "Apache-2.0 OR MIT",
+      "source": "https://crates.io/crates/cmov/0.5.4",
+      "repository": "https://github.com/RustCrypto/utils",
+      "texts": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "origin": "https://docs.rs/crate/cmov/0.5.4/source/LICENSE-APACHE"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "70c9d40f1f9545c3f133b8a67206e89da850f6468eed072281bb3701514114a9",
+          "origin": "https://docs.rs/crate/cmov/0.5.4/source/LICENSE-MIT"
+        }
+      ]
+    },
+    {
       "name": "cobs",
       "version": "0.3.0",
       "license": "MIT OR Apache-2.0",
@@ -886,6 +891,25 @@
       ]
     },
     {
+      "name": "const-hex",
+      "version": "1.20.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "https://crates.io/crates/const-hex/1.20.0",
+      "repository": "https://github.com/danipopes/const-hex",
+      "texts": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "origin": "https://docs.rs/crate/const-hex/1.20.0/source/LICENSE-APACHE"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "origin": "https://docs.rs/crate/const-hex/1.20.0/source/LICENSE-MIT"
+        }
+      ]
+    },
+    {
       "name": "constant_time_eq",
       "version": "0.4.2",
       "license": "CC0-1.0 OR MIT-0 OR Apache-2.0",
@@ -925,6 +949,25 @@
           "file": "LICENSE-MIT",
           "sha256": "726f08e6f6d48d41cd364991dc63a99787371e7addbe4bb0292800f33d7f04be",
           "origin": "https://docs.rs/crate/corez/0.1.1/source/LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "cpubits",
+      "version": "0.1.1",
+      "license": "MIT OR Apache-2.0",
+      "source": "https://crates.io/crates/cpubits/0.1.1",
+      "repository": "https://github.com/RustCrypto/utils",
+      "texts": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+          "origin": "https://docs.rs/crate/cpubits/0.1.1/source/LICENSE-APACHE"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "003736bc98408b53511b9cc8ff5d1af3bf0a8f17d53841cc39d8ab1b96a195b0",
+          "origin": "https://docs.rs/crate/cpubits/0.1.1/source/LICENSE-MIT"
         }
       ]
     },
@@ -1006,62 +1049,39 @@
     },
     {
       "name": "crypto-common",
-      "version": "0.2.0-rc.1",
+      "version": "0.2.2",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/crypto-common/0.2.0-rc.1",
+      "source": "https://crates.io/crates/crypto-common/0.2.2",
       "repository": "https://github.com/RustCrypto/traits",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
-          "origin": "https://docs.rs/crate/crypto-common/0.2.0-rc.1/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/crypto-common/0.2.2/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
-          "sha256": "3521672491a3479422d5fe1aca6645dd2984090f85da6e5205abfb18fb7a6897",
-          "origin": "https://docs.rs/crate/crypto-common/0.2.0-rc.1/source/LICENSE-MIT"
+          "sha256": "d2e7ec5355c96eeade56b09187ceb48a6a30299da3ce7531a66d3d11405ab963",
+          "origin": "https://docs.rs/crate/crypto-common/0.2.2/source/LICENSE-MIT"
         }
       ]
     },
     {
-      "name": "darling",
-      "version": "0.23.0",
-      "license": "MIT",
-      "source": "https://crates.io/crates/darling/0.23.0",
-      "repository": "https://github.com/TedDriggs/darling",
+      "name": "ctutils",
+      "version": "0.4.9",
+      "license": "Apache-2.0 OR MIT",
+      "source": "https://crates.io/crates/ctutils/0.4.9",
+      "repository": "https://github.com/RustCrypto/utils",
       "texts": [
         {
-          "file": "LICENSE",
-          "sha256": "8ea93490d74a5a1b1af3ff71d786271b3f1e5f0bea79ac16e02ec533cef040d6",
-          "origin": "https://docs.rs/crate/darling/0.23.0/source/LICENSE"
-        }
-      ]
-    },
-    {
-      "name": "darling_core",
-      "version": "0.23.0",
-      "license": "MIT",
-      "source": "https://crates.io/crates/darling_core/0.23.0",
-      "repository": "https://github.com/TedDriggs/darling",
-      "texts": [
+          "file": "LICENSE-APACHE",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "origin": "https://docs.rs/crate/ctutils/0.4.9/source/LICENSE-APACHE"
+        },
         {
-          "file": "LICENSE",
-          "sha256": "8ea93490d74a5a1b1af3ff71d786271b3f1e5f0bea79ac16e02ec533cef040d6",
-          "origin": "https://docs.rs/crate/darling_core/0.23.0/source/LICENSE"
-        }
-      ]
-    },
-    {
-      "name": "darling_macro",
-      "version": "0.23.0",
-      "license": "MIT",
-      "source": "https://crates.io/crates/darling_macro/0.23.0",
-      "repository": "https://github.com/TedDriggs/darling",
-      "texts": [
-        {
-          "file": "LICENSE",
-          "sha256": "8ea93490d74a5a1b1af3ff71d786271b3f1e5f0bea79ac16e02ec533cef040d6",
-          "origin": "https://docs.rs/crate/darling_macro/0.23.0/source/LICENSE"
+          "file": "LICENSE-MIT",
+          "sha256": "91585c36e4fb9ab4ca0d3dfac5d66d3c0c62cc51f640a0e1196542daf2267eae",
+          "origin": "https://docs.rs/crate/ctutils/0.4.9/source/LICENSE-MIT"
         }
       ]
     },
@@ -1105,39 +1125,20 @@
     },
     {
       "name": "digest",
-      "version": "0.11.0-pre.9",
+      "version": "0.11.3",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/digest/0.11.0-pre.9",
+      "source": "https://crates.io/crates/digest/0.11.3",
       "repository": "https://github.com/RustCrypto/traits",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
-          "origin": "https://docs.rs/crate/digest/0.11.0-pre.9/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/digest/0.11.3/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
-          "sha256": "9e0dfd2dd4173a530e238cb6adb37aa78c34c6bc7444e0e10c1ab5d8881f63ba",
-          "origin": "https://docs.rs/crate/digest/0.11.0-pre.9/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
-      "name": "document-features",
-      "version": "0.2.12",
-      "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/document-features/0.2.12",
-      "repository": "https://github.com/slint-ui/document-features",
-      "texts": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
-          "origin": "https://docs.rs/crate/document-features/0.2.12/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "aa893340d14b9844625be6a50ac644169a01b52f0211cbf81b09e1874c8cd81d",
-          "origin": "https://docs.rs/crate/document-features/0.2.12/source/LICENSE-MIT"
+          "sha256": "af59cea35d7f5e2777a713b8d155d65efa2c339eb43f3c14e868c6ac8506edad",
+          "origin": "https://docs.rs/crate/digest/0.11.3/source/LICENSE-MIT"
         }
       ]
     },
@@ -1213,44 +1214,6 @@
       ]
     },
     {
-      "name": "equivalent",
-      "version": "1.0.2",
-      "license": "Apache-2.0 OR MIT",
-      "source": "https://crates.io/crates/equivalent/1.0.2",
-      "repository": "https://github.com/indexmap-rs/equivalent",
-      "texts": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "origin": "https://docs.rs/crate/equivalent/1.0.2/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "7365cc8878a1d7ce155a58c4ca09c3d7a6be413efa5334a80ea842912b669349",
-          "origin": "https://docs.rs/crate/equivalent/1.0.2/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
-      "name": "f4jumble",
-      "version": "0.1.1",
-      "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/f4jumble/0.1.1",
-      "repository": "https://github.com/zcash/librustzcash",
-      "texts": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/f4jumble/0.1.1/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "e205942aefc85685b201f7ef18a65e40926ad2f8df962b772cf1097a165a4cbe",
-          "origin": "https://docs.rs/crate/f4jumble/0.1.1/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
       "name": "fastrand",
       "version": "2.5.0",
       "license": "Apache-2.0 OR MIT",
@@ -1308,92 +1271,26 @@
       ]
     },
     {
-      "name": "fixedbitset",
-      "version": "0.5.7",
-      "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/fixedbitset/0.5.7",
-      "repository": "https://github.com/petgraph/fixedbitset",
-      "texts": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "origin": "https://docs.rs/crate/fixedbitset/0.5.7/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "ce592787ff2321feab698a4c612237f4378cc658ebb1d472913e5802cc47afb4",
-          "origin": "https://docs.rs/crate/fixedbitset/0.5.7/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
-      "name": "flume",
-      "version": "0.11.1",
-      "license": "Apache-2.0/MIT",
-      "source": "https://crates.io/crates/flume/0.11.1",
-      "repository": "https://github.com/zesterer/flume",
-      "texts": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "d8621ec2eee5b9ca3c65f8492505f3590de8574fac0fdf5132a77232dba47abc",
-          "origin": "https://docs.rs/crate/flume/0.11.1/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652",
-          "origin": "https://docs.rs/crate/flume/0.11.1/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
-      "name": "foldhash",
-      "version": "0.1.5",
-      "license": "Zlib",
-      "source": "https://crates.io/crates/foldhash/0.1.5",
-      "repository": "https://github.com/orlp/foldhash",
-      "texts": [
-        {
-          "file": "LICENSE",
-          "sha256": "b1181a40b2a7b25cf66fd01481713bc1005df082c53ef73e851e55071b102744",
-          "origin": "https://docs.rs/crate/foldhash/0.1.5/source/LICENSE"
-        }
-      ]
-    },
-    {
       "name": "fpe",
-      "version": "0.6.1",
-      "license": "MIT/Apache-2.0",
-      "source": "https://crates.io/crates/fpe/0.6.1",
+      "version": "0.7.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "https://crates.io/crates/fpe/0.7.0",
       "repository": "https://github.com/str4d/fpe",
       "texts": [
         {
           "file": "COPYRIGHT",
           "sha256": "3fe457a5c008f9e203f85f662f807b4bb38b48dfa0efa52cc47f3ddbf8903fa8",
-          "origin": "https://docs.rs/crate/fpe/0.6.1/source/COPYRIGHT"
+          "origin": "https://docs.rs/crate/fpe/0.7.0/source/COPYRIGHT"
         },
         {
           "file": "LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "origin": "https://docs.rs/crate/fpe/0.6.1/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/fpe/0.7.0/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
-          "origin": "https://docs.rs/crate/fpe/0.6.1/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
-      "name": "funty",
-      "version": "2.0.0",
-      "license": "MIT",
-      "source": "https://crates.io/crates/funty/2.0.0",
-      "repository": "https://github.com/myrrlyn/funty",
-      "texts": [
-        {
-          "file": "LICENSE.txt",
-          "sha256": "f790cc576999f5998c766d3d26d7d64dc368e805a98461484f65e8d961ec6d9f",
-          "origin": "https://docs.rs/crate/funty/2.0.0/source/LICENSE.txt"
+          "origin": "https://docs.rs/crate/fpe/0.7.0/source/LICENSE-MIT"
         }
       ]
     },
@@ -1697,44 +1594,6 @@
       ]
     },
     {
-      "name": "hashbrown",
-      "version": "0.15.5",
-      "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/hashbrown/0.15.5",
-      "repository": "https://github.com/rust-lang/hashbrown",
-      "texts": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "origin": "https://docs.rs/crate/hashbrown/0.15.5/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "ff8f68cb076caf8cefe7a6430d4ac086ce6af2ca8ce2c4e5a2004d4552ef52a2",
-          "origin": "https://docs.rs/crate/hashbrown/0.15.5/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
-      "name": "hashbrown",
-      "version": "0.17.1",
-      "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/hashbrown/0.17.1",
-      "repository": "https://github.com/rust-lang/hashbrown",
-      "texts": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "origin": "https://docs.rs/crate/hashbrown/0.17.1/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "ff8f68cb076caf8cefe7a6430d4ac086ce6af2ca8ce2c4e5a2004d4552ef52a2",
-          "origin": "https://docs.rs/crate/hashbrown/0.17.1/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
       "name": "heck",
       "version": "0.5.0",
       "license": "MIT OR Apache-2.0",
@@ -1803,20 +1662,20 @@
     },
     {
       "name": "hmac",
-      "version": "0.13.0-pre.4",
+      "version": "0.13.0",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/hmac/0.13.0-pre.4",
+      "source": "https://crates.io/crates/hmac/0.13.0",
       "repository": "https://github.com/RustCrypto/MACs",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
-          "origin": "https://docs.rs/crate/hmac/0.13.0-pre.4/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/hmac/0.13.0/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "9e0dfd2dd4173a530e238cb6adb37aa78c34c6bc7444e0e10c1ab5d8881f63ba",
-          "origin": "https://docs.rs/crate/hmac/0.13.0-pre.4/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/hmac/0.13.0/source/LICENSE-MIT"
         }
       ]
     },
@@ -1841,34 +1700,20 @@
     },
     {
       "name": "hybrid-array",
-      "version": "0.2.3",
+      "version": "0.4.16",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/hybrid-array/0.2.3",
+      "source": "https://crates.io/crates/hybrid-array/0.4.16",
       "repository": "https://github.com/RustCrypto/hybrid-array",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
-          "origin": "https://docs.rs/crate/hybrid-array/0.2.3/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/hybrid-array/0.4.16/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
-          "sha256": "086ed857073f4a67947c2722d6e769ccfbe1c8d8863bcd5c9b3d8bb25d3a1eab",
-          "origin": "https://docs.rs/crate/hybrid-array/0.2.3/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
-      "name": "ident_case",
-      "version": "1.0.1",
-      "license": "MIT/Apache-2.0",
-      "source": "https://crates.io/crates/ident_case/1.0.1",
-      "repository": "https://github.com/TedDriggs/ident_case",
-      "texts": [
-        {
-          "file": "LICENSE",
-          "sha256": "508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1",
-          "origin": "https://docs.rs/crate/ident_case/1.0.1/source/LICENSE"
+          "sha256": "70c9d40f1f9545c3f133b8a67206e89da850f6468eed072281bb3701514114a9",
+          "origin": "https://docs.rs/crate/hybrid-array/0.4.16/source/LICENSE-MIT"
         }
       ]
     },
@@ -1892,40 +1737,21 @@
       ]
     },
     {
-      "name": "indexmap",
-      "version": "2.14.1",
-      "license": "Apache-2.0 OR MIT",
-      "source": "https://crates.io/crates/indexmap/2.14.1",
-      "repository": "https://github.com/indexmap-rs/indexmap",
-      "texts": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "origin": "https://docs.rs/crate/indexmap/2.14.1/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "ecc269ef87fd38a1d98e30bfac9ba964a9dbd9315c3770fed98d4d7cb5882055",
-          "origin": "https://docs.rs/crate/indexmap/2.14.1/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
       "name": "inout",
-      "version": "0.1.4",
+      "version": "0.2.6",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/inout/0.1.4",
+      "source": "https://crates.io/crates/inout/0.2.6",
       "repository": "https://github.com/RustCrypto/utils",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
-          "origin": "https://docs.rs/crate/inout/0.1.4/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/inout/0.2.6/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
-          "sha256": "304b898acad7f02e03d6d8832d682a3b43ee729ab5d3a069af5a36979083b6b4",
-          "origin": "https://docs.rs/crate/inout/0.1.4/source/LICENSE-MIT"
+          "sha256": "a07fcacc3c60de4dc0fab10ac9d6aaba7379974e28451c99da7f7df09c25b28c",
+          "origin": "https://docs.rs/crate/inout/0.2.6/source/LICENSE-MIT"
         }
       ]
     },
@@ -2079,25 +1905,6 @@
       ]
     },
     {
-      "name": "libc",
-      "version": "0.2.189",
-      "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/libc/0.2.189",
-      "repository": "https://github.com/rust-lang/libc",
-      "texts": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
-          "origin": "https://docs.rs/crate/libc/0.2.189/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e",
-          "origin": "https://docs.rs/crate/libc/0.2.189/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
       "name": "libm",
       "version": "0.2.16",
       "license": "MIT",
@@ -2108,73 +1915,6 @@
           "file": "LICENSE.txt",
           "sha256": "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7",
           "origin": "https://docs.rs/crate/libm/0.2.16/source/LICENSE.txt"
-        }
-      ]
-    },
-    {
-      "name": "linux-raw-sys",
-      "version": "0.12.1",
-      "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
-      "source": "https://crates.io/crates/linux-raw-sys/0.12.1",
-      "repository": "https://github.com/sunfishcode/linux-raw-sys",
-      "texts": [
-        {
-          "file": "COPYRIGHT",
-          "sha256": "3290ae0fbc9ddb77d2239121d710f0bb9d31b3b4744e6d97fe01e652b4c1870b",
-          "origin": "https://docs.rs/crate/linux-raw-sys/0.12.1/source/COPYRIGHT"
-        },
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "origin": "https://docs.rs/crate/linux-raw-sys/0.12.1/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-Apache-2.0_WITH_LLVM-exception",
-          "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
-          "origin": "https://docs.rs/crate/linux-raw-sys/0.12.1/source/LICENSE-Apache-2.0_WITH_LLVM-exception"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
-          "origin": "https://docs.rs/crate/linux-raw-sys/0.12.1/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
-      "name": "litrs",
-      "version": "1.0.0",
-      "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/litrs/1.0.0",
-      "repository": "https://github.com/LukasKalbertodt/litrs",
-      "texts": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
-          "origin": "https://docs.rs/crate/litrs/1.0.0/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "7dc1552e88f49132cb358b1b962fc5e79fa42d70bcbb88c526d33e45b8e98036",
-          "origin": "https://docs.rs/crate/litrs/1.0.0/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
-      "name": "lock_api",
-      "version": "0.4.14",
-      "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/lock_api/0.4.14",
-      "repository": "https://github.com/Amanieu/parking_lot",
-      "texts": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "origin": "https://docs.rs/crate/lock_api/0.4.14/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "c9a75f18b9ab2927829a208fc6aa2cf4e63b8420887ba29cdb265d6619ae82d5",
-          "origin": "https://docs.rs/crate/lock_api/0.4.14/source/LICENSE-MIT"
         }
       ]
     },
@@ -2293,39 +2033,6 @@
       ]
     },
     {
-      "name": "multimap",
-      "version": "0.10.1",
-      "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/multimap/0.10.1",
-      "repository": "https://github.com/havarnov/multimap",
-      "texts": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "origin": "https://docs.rs/crate/multimap/0.10.1/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "23ce717d2face34a1ae9af6a8c8fbbf488875afee16374d7a10ce79d41e22f37",
-          "origin": "https://docs.rs/crate/multimap/0.10.1/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
-      "name": "nanorand",
-      "version": "0.7.0",
-      "license": "Zlib",
-      "source": "https://crates.io/crates/nanorand/0.7.0",
-      "repository": "https://github.com/Absolucy/nanorand-rs",
-      "texts": [
-        {
-          "file": "LICENSE.md",
-          "sha256": "ad4d94921cc5b085cb7c7d3c9120e14c89eef4240b07f8386b909d218cc7f922",
-          "origin": "https://docs.rs/crate/nanorand/0.7.0/source/LICENSE.md"
-        }
-      ]
-    },
-    {
       "name": "nom",
       "version": "7.1.3",
       "license": "MIT",
@@ -2355,20 +2062,20 @@
     },
     {
       "name": "num-bigint",
-      "version": "0.4.8",
+      "version": "0.5.1",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/num-bigint/0.4.8",
+      "source": "https://crates.io/crates/num-bigint/0.5.1",
       "repository": "https://github.com/rust-num/num-bigint",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "origin": "https://docs.rs/crate/num-bigint/0.4.8/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/num-bigint/0.5.1/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb",
-          "origin": "https://docs.rs/crate/num-bigint/0.4.8/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/num-bigint/0.5.1/source/LICENSE-MIT"
         }
       ]
     },
@@ -2449,25 +2156,6 @@
       ]
     },
     {
-      "name": "opaque-debug",
-      "version": "0.3.1",
-      "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/opaque-debug/0.3.1",
-      "repository": "https://github.com/RustCrypto/utils",
-      "texts": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
-          "origin": "https://docs.rs/crate/opaque-debug/0.3.1/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "f59f5a78193597e04fd932ee9af86254d14d08be5c9d0e003ab888feccce2161",
-          "origin": "https://docs.rs/crate/opaque-debug/0.3.1/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
       "name": "percent-encoding",
       "version": "2.3.2",
       "license": "MIT OR Apache-2.0",
@@ -2483,25 +2171,6 @@
           "file": "LICENSE-MIT",
           "sha256": "b38f11f6096706e6de553dabe2a7ed142d59b6fa8c97e290c67496154745cdd5",
           "origin": "https://docs.rs/crate/percent-encoding/2.3.2/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
-      "name": "petgraph",
-      "version": "0.8.3",
-      "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/petgraph/0.8.3",
-      "repository": "https://github.com/petgraph/petgraph",
-      "texts": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "origin": "https://docs.rs/crate/petgraph/0.8.3/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "7576269ea71f767b99297934c0b2367532690f8c4badc695edf8e04ab6a1e545",
-          "origin": "https://docs.rs/crate/petgraph/0.8.3/source/LICENSE-MIT"
         }
       ]
     },
@@ -2541,20 +2210,20 @@
     },
     {
       "name": "poly1305",
-      "version": "0.8.0",
+      "version": "0.9.1",
       "license": "Apache-2.0 OR MIT",
-      "source": "https://crates.io/crates/poly1305/0.8.0",
+      "source": "https://crates.io/crates/poly1305/0.9.1",
       "repository": "https://github.com/RustCrypto/universal-hashes",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
-          "origin": "https://docs.rs/crate/poly1305/0.8.0/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/poly1305/0.9.1/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
-          "sha256": "6d99fffea918d1f7dfe567029c7bd21d6fcaf310ad28c44e6511a0e1f68c79ea",
-          "origin": "https://docs.rs/crate/poly1305/0.8.0/source/LICENSE-MIT"
+          "sha256": "b67acfaaf787b346e1d3bf7654b4fabfd20360fdeb4351cc5e9d624147824527",
+          "origin": "https://docs.rs/crate/poly1305/0.9.1/source/LICENSE-MIT"
         }
       ]
     },
@@ -2616,25 +2285,6 @@
       ]
     },
     {
-      "name": "prettyplease",
-      "version": "0.2.37",
-      "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/prettyplease/0.2.37",
-      "repository": "https://github.com/dtolnay/prettyplease",
-      "texts": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
-          "origin": "https://docs.rs/crate/prettyplease/0.2.37/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
-          "origin": "https://docs.rs/crate/prettyplease/0.2.37/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
       "name": "proc-macro2",
       "version": "1.0.107",
       "license": "MIT OR Apache-2.0",
@@ -2668,20 +2318,6 @@
       ]
     },
     {
-      "name": "prost-build",
-      "version": "0.14.4",
-      "license": "Apache-2.0",
-      "source": "https://crates.io/crates/prost-build/0.14.4",
-      "repository": "https://github.com/tokio-rs/prost",
-      "texts": [
-        {
-          "file": "LICENSE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "origin": "https://docs.rs/crate/prost-build/0.14.4/source/LICENSE"
-        }
-      ]
-    },
-    {
       "name": "prost-derive",
       "version": "0.14.4",
       "license": "Apache-2.0",
@@ -2692,20 +2328,6 @@
           "file": "LICENSE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
           "origin": "https://docs.rs/crate/prost-derive/0.14.4/source/LICENSE"
-        }
-      ]
-    },
-    {
-      "name": "prost-types",
-      "version": "0.14.4",
-      "license": "Apache-2.0",
-      "source": "https://crates.io/crates/prost-types/0.14.4",
-      "repository": "https://github.com/tokio-rs/prost",
-      "texts": [
-        {
-          "file": "LICENSE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "origin": "https://docs.rs/crate/prost-types/0.14.4/source/LICENSE"
         }
       ]
     },
@@ -2725,20 +2347,6 @@
           "file": "LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
           "origin": "https://docs.rs/crate/quote/1.0.47/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
-      "name": "radium",
-      "version": "0.7.0",
-      "license": "MIT",
-      "source": "https://crates.io/crates/radium/0.7.0",
-      "repository": "https://github.com/bitvecto-rs/radium",
-      "texts": [
-        {
-          "file": "LICENSE.txt",
-          "sha256": "13f4cc9fbc8d4a447b28aa84019c10ad4abf4b5f6919db061bf6690ccc23bc02",
-          "origin": "https://docs.rs/crate/radium/0.7.0/source/LICENSE.txt"
         }
       ]
     },
@@ -3042,49 +2650,20 @@
     },
     {
       "name": "ripemd",
-      "version": "0.2.0-pre.4",
+      "version": "0.2.0",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/ripemd/0.2.0-pre.4",
+      "source": "https://crates.io/crates/ripemd/0.2.0",
       "repository": "https://github.com/RustCrypto/hashes",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
-          "origin": "https://docs.rs/crate/ripemd/0.2.0-pre.4/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/ripemd/0.2.0/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
-          "sha256": "33f702959c0ea91c08b21b65cf1f08b6c122ec9e6db0b5db784a7b367d942330",
-          "origin": "https://docs.rs/crate/ripemd/0.2.0-pre.4/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
-      "name": "rustix",
-      "version": "1.1.4",
-      "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
-      "source": "https://crates.io/crates/rustix/1.1.4",
-      "repository": "https://github.com/bytecodealliance/rustix",
-      "texts": [
-        {
-          "file": "COPYRIGHT",
-          "sha256": "377c2e7c53250cc5905c0b0532d35973392af16ffb9596a41d99d202cf3617c9",
-          "origin": "https://docs.rs/crate/rustix/1.1.4/source/COPYRIGHT"
-        },
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "origin": "https://docs.rs/crate/rustix/1.1.4/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-Apache-2.0_WITH_LLVM-exception",
-          "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
-          "origin": "https://docs.rs/crate/rustix/1.1.4/source/LICENSE-Apache-2.0_WITH_LLVM-exception"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
-          "origin": "https://docs.rs/crate/rustix/1.1.4/source/LICENSE-MIT"
+          "sha256": "57a4d75c1d095bb94754a478f3cd15e60ac66a5c5627d844be01a918eea5fe88",
+          "origin": "https://docs.rs/crate/ripemd/0.2.0/source/LICENSE-MIT"
         }
       ]
     },
@@ -3108,25 +2687,6 @@
       ]
     },
     {
-      "name": "scopeguard",
-      "version": "1.2.0",
-      "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/scopeguard/1.2.0",
-      "repository": "https://github.com/bluss/scopeguard",
-      "texts": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "origin": "https://docs.rs/crate/scopeguard/1.2.0/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "fb77f0a9c53e473abe5103c8632ef9f0f2874d4fb3f17cb2d8c661aab9cee9d7",
-          "origin": "https://docs.rs/crate/scopeguard/1.2.0/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
       "name": "secp256k1",
       "version": "0.29.1",
       "license": "CC0-1.0",
@@ -3141,6 +2701,20 @@
       ]
     },
     {
+      "name": "secp256k1",
+      "version": "0.33.1",
+      "license": "CC0-1.0",
+      "source": "https://crates.io/crates/secp256k1/0.33.1",
+      "repository": "https://git.rust-bitcoin.org/rust-bitcoin/rust-secp256k1",
+      "texts": [
+        {
+          "file": "LICENSE",
+          "sha256": "7179683e8000e6bdc9bbc60d85edf0a4ac8e76f951857f54fcb775d5886f1309",
+          "origin": "https://docs.rs/crate/secp256k1/0.33.1/source/LICENSE"
+        }
+      ]
+    },
+    {
       "name": "secp256k1-sys",
       "version": "0.10.1",
       "license": "CC0-1.0",
@@ -3151,6 +2725,20 @@
           "file": "LICENSE",
           "sha256": "7179683e8000e6bdc9bbc60d85edf0a4ac8e76f951857f54fcb775d5886f1309",
           "origin": "https://docs.rs/crate/secp256k1-sys/0.10.1/source/LICENSE"
+        }
+      ]
+    },
+    {
+      "name": "secp256k1-sys",
+      "version": "0.14.1",
+      "license": "CC0-1.0",
+      "source": "https://crates.io/crates/secp256k1-sys/0.14.1",
+      "repository": "https://git.rust-bitcoin.org/rust-bitcoin/rust-secp256k1",
+      "texts": [
+        {
+          "file": "LICENSE",
+          "sha256": "7179683e8000e6bdc9bbc60d85edf0a4ac8e76f951857f54fcb775d5886f1309",
+          "origin": "https://docs.rs/crate/secp256k1-sys/0.14.1/source/LICENSE"
         }
       ]
     },
@@ -3264,44 +2852,6 @@
       ]
     },
     {
-      "name": "serde_with",
-      "version": "3.22.0",
-      "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/serde_with/3.22.0",
-      "repository": "https://github.com/jonasbb/serde_with/",
-      "texts": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "origin": "https://docs.rs/crate/serde_with/3.22.0/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "7576269ea71f767b99297934c0b2367532690f8c4badc695edf8e04ab6a1e545",
-          "origin": "https://docs.rs/crate/serde_with/3.22.0/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
-      "name": "serde_with_macros",
-      "version": "3.22.0",
-      "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/serde_with_macros/3.22.0",
-      "repository": "https://github.com/jonasbb/serde_with/",
-      "texts": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "origin": "https://docs.rs/crate/serde_with_macros/3.22.0/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "7576269ea71f767b99297934c0b2367532690f8c4badc695edf8e04ab6a1e545",
-          "origin": "https://docs.rs/crate/serde_with_macros/3.22.0/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
       "name": "sha1",
       "version": "0.10.7",
       "license": "MIT OR Apache-2.0",
@@ -3341,39 +2891,20 @@
     },
     {
       "name": "sha2",
-      "version": "0.11.0-pre.4",
+      "version": "0.11.3",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/sha2/0.11.0-pre.4",
+      "source": "https://crates.io/crates/sha2/0.11.3",
       "repository": "https://github.com/RustCrypto/hashes",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
-          "origin": "https://docs.rs/crate/sha2/0.11.0-pre.4/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/sha2/0.11.3/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
-          "sha256": "126e8a3fff46c125507966c66808ecfa001ef265f44ab7896300de25941f1816",
-          "origin": "https://docs.rs/crate/sha2/0.11.0-pre.4/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
-      "name": "shardtree",
-      "version": "0.7.1",
-      "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/shardtree/0.7.1",
-      "repository": "https://github.com/zcash/incrementalmerkletree",
-      "texts": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/shardtree/0.7.1/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "68d24928cfafb73506dff719fb43f5d4098664521fbc331d733df56be1eab1c2",
-          "origin": "https://docs.rs/crate/shardtree/0.7.1/source/LICENSE-MIT"
+          "sha256": "831e0f43ad0bf014c1c4fec5767aae470434c1d66d6e671be2d823e729063e25",
+          "origin": "https://docs.rs/crate/sha2/0.11.3/source/LICENSE-MIT"
         }
       ]
     },
@@ -3413,6 +2944,20 @@
       "note": "The published crate declares MIT OR Apache-2.0 and omits legal files. Retained standard Apache-2.0 text is used under that license option, without inventing a copyright notice."
     },
     {
+      "name": "siphasher",
+      "version": "1.0.3",
+      "license": "MIT/Apache-2.0",
+      "source": "https://crates.io/crates/siphasher/1.0.3",
+      "repository": "https://github.com/jedisct1/rust-siphash",
+      "texts": [
+        {
+          "file": "COPYING",
+          "sha256": "c962ee4d1d05ddc138b202b2540219ebc57893fcf97b364852094a9a94ce1365",
+          "origin": "https://docs.rs/crate/siphasher/1.0.3/source/COPYING"
+        }
+      ]
+    },
+    {
       "name": "slab",
       "version": "0.4.12",
       "license": "MIT",
@@ -3423,20 +2968,6 @@
           "file": "LICENSE",
           "sha256": "8ce0830173fdac609dfb4ea603fdc002c2f4af0dc9b1a005653f5da9cf534b18",
           "origin": "https://docs.rs/crate/slab/0.4.12/source/LICENSE"
-        }
-      ]
-    },
-    {
-      "name": "spin",
-      "version": "0.9.9",
-      "license": "MIT",
-      "source": "https://crates.io/crates/spin/0.9.9",
-      "repository": "https://github.com/mvdnes/spin-rs.git",
-      "texts": [
-        {
-          "file": "LICENSE",
-          "sha256": "6ac8711fb340c62ce0a4ecd463342d3fa0e8e70de697c863a2e1c0c53006003c",
-          "origin": "https://docs.rs/crate/spin/0.9.9/source/LICENSE"
         }
       ]
     },
@@ -3522,39 +3053,6 @@
           "file": "LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
           "origin": "https://docs.rs/crate/syn/3.0.4/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
-      "name": "tap",
-      "version": "1.0.1",
-      "license": "MIT",
-      "source": "https://crates.io/crates/tap/1.0.1",
-      "repository": "https://github.com/myrrlyn/tap",
-      "texts": [
-        {
-          "file": "LICENSE.txt",
-          "sha256": "8b4e95f5cf0dc40269c99f7b787203ffe04ded245ca2427422c196efa2b2f42a",
-          "origin": "https://docs.rs/crate/tap/1.0.1/source/LICENSE.txt"
-        }
-      ]
-    },
-    {
-      "name": "tempfile",
-      "version": "3.27.0",
-      "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/tempfile/3.27.0",
-      "repository": "https://github.com/Stebalien/tempfile",
-      "texts": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "origin": "https://docs.rs/crate/tempfile/3.27.0/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "8b427f5bc501764575e52ba4f9d95673cf8f6d80a86d0d06599852e1a9a20a36",
-          "origin": "https://docs.rs/crate/tempfile/3.27.0/source/LICENSE-MIT"
         }
       ]
     },
@@ -3719,35 +3217,6 @@
           "origin": "https://docs.rs/crate/tinyvec_macros/0.1.1/source/LICENSE-ZLIB.md"
         }
       ]
-    },
-    {
-      "name": "tonic-build",
-      "version": "0.14.6",
-      "license": "MIT",
-      "source": "https://crates.io/crates/tonic-build/0.14.6",
-      "repository": "https://github.com/hyperium/tonic",
-      "texts": [
-        {
-          "file": "LICENSE",
-          "sha256": "e24a56698aa6feaf3a02272b3624f9dc255d982970c5ed97ac4525a95056a5b3",
-          "origin": "https://docs.rs/crate/tonic-build/0.14.6/source/LICENSE"
-        }
-      ]
-    },
-    {
-      "name": "tonic-prost-build",
-      "version": "0.14.6",
-      "license": "MIT",
-      "source": "https://crates.io/crates/tonic-prost-build/0.14.6",
-      "repository": "https://github.com/hyperium/tonic",
-      "texts": [
-        {
-          "file": "tonic-LICENSE",
-          "sha256": "e24a56698aa6feaf3a02272b3624f9dc255d982970c5ed97ac4525a95056a5b3",
-          "origin": "https://raw.githubusercontent.com/hyperium/tonic/6cb6056b5a748bc5a29bd48f4602dbc4e552bb7d/LICENSE"
-        }
-      ],
-      "licenseTextOrigin": "retained upstream texts; published archive omits legal files"
     },
     {
       "name": "tracing",
@@ -3940,20 +3409,20 @@
     },
     {
       "name": "universal-hash",
-      "version": "0.5.1",
+      "version": "0.6.1",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/universal-hash/0.5.1",
+      "source": "https://crates.io/crates/universal-hash/0.6.1",
       "repository": "https://github.com/RustCrypto/traits",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
-          "origin": "https://docs.rs/crate/universal-hash/0.5.1/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/universal-hash/0.6.1/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
-          "sha256": "6b50510a0400c72172355cc5d2ba0f2c5c2eb33149b8f96539dc345fdc484920",
-          "origin": "https://docs.rs/crate/universal-hash/0.5.1/source/LICENSE-MIT"
+          "sha256": "efa52eb70a774b62c50cf50f5e57e2625c29d375d09b91132f4f020e47b9944e",
+          "origin": "https://docs.rs/crate/universal-hash/0.6.1/source/LICENSE-MIT"
         }
       ]
     },
@@ -4088,630 +3557,623 @@
       ]
     },
     {
-      "name": "which",
-      "version": "8.0.6",
-      "license": "MIT",
-      "source": "https://crates.io/crates/which/8.0.6",
-      "repository": "https://github.com/harryfei/which-rs.git",
-      "texts": [
-        {
-          "file": "LICENSE.txt",
-          "sha256": "0041560f5d419c30e1594567f3b7ac2bc078ff6a68f437e0348ba85d9cf99112",
-          "origin": "https://docs.rs/crate/which/8.0.6/source/LICENSE.txt"
-        }
-      ]
-    },
-    {
-      "name": "wyz",
-      "version": "0.5.1",
-      "license": "MIT",
-      "source": "https://crates.io/crates/wyz/0.5.1",
-      "repository": "https://github.com/myrrlyn/wyz",
-      "texts": [
-        {
-          "file": "LICENSE.txt",
-          "sha256": "411781fd38700f2357a14126d0ab048164ab881f1dcb335c1bb932e232c9a2f5",
-          "origin": "https://docs.rs/crate/wyz/0.5.1/source/LICENSE.txt"
-        }
-      ]
-    },
-    {
       "name": "zakura-address",
-      "version": "2.2.0",
+      "version": "7.0.1-rc.3",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-address/2.2.0",
+      "source": "https://crates.io/crates/zakura-address/7.0.1-rc.3",
       "repository": "https://github.com/zakura-core/common",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/zakura-address/2.2.0/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/zakura-address/7.0.1-rc.3/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "e205942aefc85685b201f7ef18a65e40926ad2f8df962b772cf1097a165a4cbe",
-          "origin": "https://docs.rs/crate/zakura-address/2.2.0/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/zakura-address/7.0.1-rc.3/source/LICENSE-MIT"
         }
       ]
     },
     {
       "name": "zakura-bellman",
-      "version": "2.2.0",
+      "version": "7.0.1-rc.3",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-bellman/2.2.0",
+      "source": "https://crates.io/crates/zakura-bellman/7.0.1-rc.3",
       "repository": "https://github.com/zakura-core/common",
       "texts": [
         {
           "file": "COPYRIGHT",
           "sha256": "88425d0546bb5c83897bd6551573d6e452225f3f87b115d3424ba982f5be1413",
-          "origin": "https://docs.rs/crate/zakura-bellman/2.2.0/source/COPYRIGHT"
+          "origin": "https://docs.rs/crate/zakura-bellman/7.0.1-rc.3/source/COPYRIGHT"
         },
         {
           "file": "LICENSE-APACHE",
           "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/zakura-bellman/2.2.0/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/zakura-bellman/7.0.1-rc.3/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7",
-          "origin": "https://docs.rs/crate/zakura-bellman/2.2.0/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/zakura-bellman/7.0.1-rc.3/source/LICENSE-MIT"
         }
       ]
     },
     {
       "name": "zakura-bls12-381",
-      "version": "2.2.0",
+      "version": "7.0.1-rc.3",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-bls12-381/2.2.0",
+      "source": "https://crates.io/crates/zakura-bls12-381/7.0.1-rc.3",
       "repository": "https://github.com/zakura-core/common",
       "texts": [
         {
           "file": "COPYRIGHT",
           "sha256": "ec0c9211057a8b5494218d10913a42c257f73420c4b53c119749098216838d40",
-          "origin": "https://docs.rs/crate/zakura-bls12-381/2.2.0/source/COPYRIGHT"
+          "origin": "https://docs.rs/crate/zakura-bls12-381/7.0.1-rc.3/source/COPYRIGHT"
         },
         {
           "file": "LICENSE-APACHE",
           "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/zakura-bls12-381/2.2.0/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/zakura-bls12-381/7.0.1-rc.3/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7",
-          "origin": "https://docs.rs/crate/zakura-bls12-381/2.2.0/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/zakura-bls12-381/7.0.1-rc.3/source/LICENSE-MIT"
         }
       ]
     },
     {
       "name": "zakura-client-backend",
-      "version": "0.1.0-rc7",
+      "version": "0.2.0-rc.8",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-client-backend/0.1.0-rc7",
+      "source": "https://crates.io/crates/zakura-client-backend/0.2.0-rc.8",
       "repository": "https://github.com/zakura-core/wallet-libraries",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/zakura-client-backend/0.1.0-rc7/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/zakura-client-backend/0.2.0-rc.8/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "5746c0bdf1827f3ae16352345242bd67da23fda8e2d7e504264bc1aaea21c678",
-          "origin": "https://docs.rs/crate/zakura-client-backend/0.1.0-rc7/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/zakura-client-backend/0.2.0-rc.8/source/LICENSE-MIT"
         }
       ]
     },
     {
-      "name": "zakura-equihash",
-      "version": "2.2.0",
-      "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-equihash/2.2.0",
-      "repository": "https://github.com/zakura-core/common",
+      "name": "zakura-filters",
+      "version": "0.0.1-rc2",
+      "license": "CC0-1.0",
+      "source": "https://crates.io/crates/zakura-filters/0.0.1-rc2",
+      "repository": "https://github.com/zakura-core/wallet-libraries",
       "texts": [
         {
-          "file": "COPYRIGHT",
-          "sha256": "a702b904725c6ca456fec4df542c719636750051460893e6c09be7f311f9d56c",
-          "origin": "https://docs.rs/crate/zakura-equihash/2.2.0/source/COPYRIGHT"
-        },
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "origin": "https://docs.rs/crate/zakura-equihash/2.2.0/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291",
-          "origin": "https://docs.rs/crate/zakura-equihash/2.2.0/source/LICENSE-MIT"
+          "file": "zakura-filters-CC0.txt",
+          "sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499",
+          "origin": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/CC0-1.0.txt"
         }
-      ]
+      ],
+      "licenseTextOrigin": "retained upstream texts; published archive omits legal files"
     },
     {
       "name": "zakura-halo2-gadgets",
-      "version": "2.2.0",
+      "version": "7.0.1-rc.3",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-halo2-gadgets/2.2.0",
+      "source": "https://crates.io/crates/zakura-halo2-gadgets/7.0.1-rc.3",
       "repository": "https://github.com/zakura-core/common",
       "texts": [
         {
           "file": "COPYRIGHT",
           "sha256": "70f6537da4aba768aaed5361139f5c36b324817f09c9258c4af19336eaa9a83c",
-          "origin": "https://docs.rs/crate/zakura-halo2-gadgets/2.2.0/source/COPYRIGHT"
+          "origin": "https://docs.rs/crate/zakura-halo2-gadgets/7.0.1-rc.3/source/COPYRIGHT"
         },
         {
           "file": "LICENSE-APACHE",
           "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/zakura-halo2-gadgets/2.2.0/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/zakura-halo2-gadgets/7.0.1-rc.3/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7",
-          "origin": "https://docs.rs/crate/zakura-halo2-gadgets/2.2.0/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
-      "name": "zakura-halo2-legacy-pdqsort",
-      "version": "2.2.0",
-      "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-halo2-legacy-pdqsort/2.2.0",
-      "repository": "https://github.com/zakura-core/common",
-      "texts": [
-        {
-          "file": "COPYRIGHT",
-          "sha256": "4bccceb1c5dcbf40b261d1038a1f6886e23b9e795a547b99549b81148a975ec7",
-          "origin": "https://docs.rs/crate/zakura-halo2-legacy-pdqsort/2.2.0/source/COPYRIGHT"
-        },
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/zakura-halo2-legacy-pdqsort/2.2.0/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7",
-          "origin": "https://docs.rs/crate/zakura-halo2-legacy-pdqsort/2.2.0/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/zakura-halo2-gadgets/7.0.1-rc.3/source/LICENSE-MIT"
         }
       ]
     },
     {
       "name": "zakura-halo2-poseidon",
-      "version": "2.2.0",
+      "version": "7.0.1-rc.3",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-halo2-poseidon/2.2.0",
+      "source": "https://crates.io/crates/zakura-halo2-poseidon/7.0.1-rc.3",
       "repository": "https://github.com/zakura-core/common",
       "texts": [
         {
           "file": "COPYRIGHT",
           "sha256": "02b9c86d7cf4872417855f334ef0a0799e5133e406716bd5626ca13f197687df",
-          "origin": "https://docs.rs/crate/zakura-halo2-poseidon/2.2.0/source/COPYRIGHT"
+          "origin": "https://docs.rs/crate/zakura-halo2-poseidon/7.0.1-rc.3/source/COPYRIGHT"
         },
         {
           "file": "LICENSE-APACHE",
           "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/zakura-halo2-poseidon/2.2.0/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/zakura-halo2-poseidon/7.0.1-rc.3/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7",
-          "origin": "https://docs.rs/crate/zakura-halo2-poseidon/2.2.0/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/zakura-halo2-poseidon/7.0.1-rc.3/source/LICENSE-MIT"
         }
       ]
     },
     {
       "name": "zakura-halo2-proofs",
-      "version": "2.2.0",
+      "version": "7.0.1-rc.3",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-halo2-proofs/2.2.0",
+      "source": "https://crates.io/crates/zakura-halo2-proofs/7.0.1-rc.3",
       "repository": "https://github.com/zakura-core/common",
       "texts": [
         {
           "file": "COPYRIGHT",
-          "sha256": "b2e76149ab4931765fa4e9118cc12016ccc5c8ff6bc5cae6668e905423b31b71",
-          "origin": "https://docs.rs/crate/zakura-halo2-proofs/2.2.0/source/COPYRIGHT"
+          "sha256": "b713142cd41ae978fa076a9bb13052610b34f02fba66b90ec0fcb950ba4b18a8",
+          "origin": "https://docs.rs/crate/zakura-halo2-proofs/7.0.1-rc.3/source/COPYRIGHT"
         },
         {
           "file": "LICENSE-APACHE",
           "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/zakura-halo2-proofs/2.2.0/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/zakura-halo2-proofs/7.0.1-rc.3/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7",
-          "origin": "https://docs.rs/crate/zakura-halo2-proofs/2.2.0/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/zakura-halo2-proofs/7.0.1-rc.3/source/LICENSE-MIT"
         }
       ]
     },
     {
       "name": "zakura-jubjub",
-      "version": "2.2.0",
+      "version": "7.0.1-rc.3",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-jubjub/2.2.0",
+      "source": "https://crates.io/crates/zakura-jubjub/7.0.1-rc.3",
       "repository": "https://github.com/zakura-core/common",
       "texts": [
         {
           "file": "COPYRIGHT",
           "sha256": "1f251ca35cc9d4327375a0fd720ec345fe2e2577c1554264cb8cc7238c026c2b",
-          "origin": "https://docs.rs/crate/zakura-jubjub/2.2.0/source/COPYRIGHT"
+          "origin": "https://docs.rs/crate/zakura-jubjub/7.0.1-rc.3/source/COPYRIGHT"
         },
         {
           "file": "LICENSE-APACHE",
           "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/zakura-jubjub/2.2.0/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/zakura-jubjub/7.0.1-rc.3/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7",
-          "origin": "https://docs.rs/crate/zakura-jubjub/2.2.0/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/zakura-jubjub/7.0.1-rc.3/source/LICENSE-MIT"
         }
       ]
     },
     {
       "name": "zakura-keys",
-      "version": "2.2.0",
+      "version": "7.0.1-rc.3",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-keys/2.2.0",
+      "source": "https://crates.io/crates/zakura-keys/7.0.1-rc.3",
       "repository": "https://github.com/zakura-core/common",
       "texts": [
         {
           "file": "COPYRIGHT",
           "sha256": "df4acab04ebdbd33e0d89b4458b0f22602d1c6e5423c0240c14df7b920316505",
-          "origin": "https://docs.rs/crate/zakura-keys/2.2.0/source/COPYRIGHT"
+          "origin": "https://docs.rs/crate/zakura-keys/7.0.1-rc.3/source/COPYRIGHT"
         },
         {
           "file": "LICENSE-APACHE",
           "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/zakura-keys/2.2.0/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/zakura-keys/7.0.1-rc.3/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7",
-          "origin": "https://docs.rs/crate/zakura-keys/2.2.0/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/zakura-keys/7.0.1-rc.3/source/LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "zakura-note-encryption",
+      "version": "7.0.1-rc.3",
+      "license": "MIT OR Apache-2.0",
+      "source": "https://crates.io/crates/zakura-note-encryption/7.0.1-rc.3",
+      "repository": "https://github.com/zakura-core/common",
+      "texts": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
+          "origin": "https://docs.rs/crate/zakura-note-encryption/7.0.1-rc.3/source/LICENSE-APACHE"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "e205942aefc85685b201f7ef18a65e40926ad2f8df962b772cf1097a165a4cbe",
+          "origin": "https://docs.rs/crate/zakura-note-encryption/7.0.1-rc.3/source/LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "zakura-one-time-ivk",
+      "version": "0.2.0-rc.7",
+      "license": "MIT OR Apache-2.0",
+      "source": "https://crates.io/crates/zakura-one-time-ivk/0.2.0-rc.7",
+      "repository": "https://github.com/zakura-core/wallet-libraries",
+      "texts": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "origin": "https://docs.rs/crate/zakura-one-time-ivk/0.2.0-rc.7/source/LICENSE-APACHE"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291",
+          "origin": "https://docs.rs/crate/zakura-one-time-ivk/0.2.0-rc.7/source/LICENSE-MIT"
         }
       ]
     },
     {
       "name": "zakura-orchard",
-      "version": "2.2.0",
+      "version": "7.0.1-rc.3",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-orchard/2.2.0",
+      "source": "https://crates.io/crates/zakura-orchard/7.0.1-rc.3",
       "repository": "https://github.com/zakura-core/common",
       "texts": [
         {
           "file": "COPYRIGHT",
           "sha256": "7dda72e8ee366de6695920287b96b9dc2a3b464252346e49340fb7cfa885e8f3",
-          "origin": "https://docs.rs/crate/zakura-orchard/2.2.0/source/COPYRIGHT"
+          "origin": "https://docs.rs/crate/zakura-orchard/7.0.1-rc.3/source/COPYRIGHT"
         },
         {
           "file": "LICENSE-APACHE",
           "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/zakura-orchard/2.2.0/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/zakura-orchard/7.0.1-rc.3/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7",
-          "origin": "https://docs.rs/crate/zakura-orchard/2.2.0/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/zakura-orchard/7.0.1-rc.3/source/LICENSE-MIT"
         }
       ]
     },
     {
-      "name": "zakura-pairing",
-      "version": "2.2.0",
+      "name": "zakura-orchard-legacy",
+      "version": "7.0.1-rc.3",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-pairing/2.2.0",
+      "source": "https://crates.io/crates/zakura-orchard-legacy/7.0.1-rc.3",
+      "repository": "https://github.com/zakura-core/common",
+      "texts": [
+        {
+          "file": "orchard-legacy-LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
+          "origin": "https://raw.githubusercontent.com/zcash/orchard/7f7f86ed7a82d9d9bb551b5e4e6f90c03f36b4fc/LICENSE-APACHE"
+        },
+        {
+          "file": "orchard-legacy-LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7",
+          "origin": "https://raw.githubusercontent.com/zcash/orchard/7f7f86ed7a82d9d9bb551b5e4e6f90c03f36b4fc/LICENSE-MIT"
+        }
+      ],
+      "licenseTextOrigin": "retained upstream texts; published archive omits legal files"
+    },
+    {
+      "name": "zakura-pairing",
+      "version": "7.0.1-rc.3",
+      "license": "MIT OR Apache-2.0",
+      "source": "https://crates.io/crates/zakura-pairing/7.0.1-rc.3",
       "repository": "https://github.com/zakura-core/common",
       "texts": [
         {
           "file": "COPYRIGHT",
           "sha256": "ce06e146aaab2577becb18857b1ae0c4bb5c8c468b6424c7360ee92909173fbc",
-          "origin": "https://docs.rs/crate/zakura-pairing/2.2.0/source/COPYRIGHT"
+          "origin": "https://docs.rs/crate/zakura-pairing/7.0.1-rc.3/source/COPYRIGHT"
         },
         {
           "file": "LICENSE-APACHE",
           "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/zakura-pairing/2.2.0/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/zakura-pairing/7.0.1-rc.3/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7",
-          "origin": "https://docs.rs/crate/zakura-pairing/2.2.0/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/zakura-pairing/7.0.1-rc.3/source/LICENSE-MIT"
         }
       ]
     },
     {
       "name": "zakura-pasta-curves",
-      "version": "2.2.0",
+      "version": "7.0.1-rc.3",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-pasta-curves/2.2.0",
+      "source": "https://crates.io/crates/zakura-pasta-curves/7.0.1-rc.3",
       "repository": "https://github.com/zakura-core/common",
       "texts": [
         {
           "file": "COPYRIGHT",
           "sha256": "a814a0f41b6e64d83868c7d2d4535e9e2888db06d1c3242e0cb2b1b30e05fd16",
-          "origin": "https://docs.rs/crate/zakura-pasta-curves/2.2.0/source/COPYRIGHT"
+          "origin": "https://docs.rs/crate/zakura-pasta-curves/7.0.1-rc.3/source/COPYRIGHT"
         },
         {
           "file": "LICENSE-APACHE",
           "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/zakura-pasta-curves/2.2.0/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/zakura-pasta-curves/7.0.1-rc.3/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7",
-          "origin": "https://docs.rs/crate/zakura-pasta-curves/2.2.0/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/zakura-pasta-curves/7.0.1-rc.3/source/LICENSE-MIT"
         }
       ]
     },
     {
       "name": "zakura-pczt",
-      "version": "0.1.0-rc4",
+      "version": "0.2.0-rc.8",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-pczt/0.1.0-rc4",
+      "source": "https://crates.io/crates/zakura-pczt/0.2.0-rc.8",
       "repository": "https://github.com/zakura-core/wallet-libraries",
       "texts": [
         {
-          "file": "pczt-librustzcash-COPYING.md",
-          "sha256": "1b0f8332e3f8b72835e1bf816a7471103c74e82b16c149e08f36136e175d9846",
-          "origin": "https://raw.githubusercontent.com/zcash/librustzcash/34f2b1e810ac8d00e671f0d254c7af7048c8985c/COPYING.md"
+          "file": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
+          "origin": "https://docs.rs/crate/zakura-pczt/0.2.0-rc.8/source/LICENSE-APACHE"
         },
         {
-          "file": "pczt-librustzcash-LICENSE-APACHE",
+          "file": "LICENSE-MIT",
+          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291",
+          "origin": "https://docs.rs/crate/zakura-pczt/0.2.0-rc.8/source/LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "zakura-pir-protocol",
+      "version": "0.2.0-rc.7",
+      "license": "MIT OR Apache-2.0",
+      "source": "https://crates.io/crates/zakura-pir-protocol/0.2.0-rc.7",
+      "repository": "https://github.com/zakura-core/wallet-libraries",
+      "texts": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "origin": "https://docs.rs/crate/zakura-pir-protocol/0.2.0-rc.7/source/LICENSE-APACHE"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291",
+          "origin": "https://docs.rs/crate/zakura-pir-protocol/0.2.0-rc.7/source/LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "zakura-pq-keys",
+      "version": "0.2.0-rc.7",
+      "license": "MIT OR Apache-2.0",
+      "source": "https://crates.io/crates/zakura-pq-keys/0.2.0-rc.7",
+      "repository": "https://github.com/zakura-core/wallet-libraries",
+      "texts": [
+        {
+          "file": "pq-keys-LICENSE-APACHE",
           "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
           "origin": "https://raw.githubusercontent.com/zcash/librustzcash/34f2b1e810ac8d00e671f0d254c7af7048c8985c/LICENSE-APACHE"
         },
         {
-          "file": "pczt-librustzcash-LICENSE-MIT",
+          "file": "pq-keys-LICENSE-MIT",
           "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291",
           "origin": "https://raw.githubusercontent.com/zcash/librustzcash/34f2b1e810ac8d00e671f0d254c7af7048c8985c/LICENSE-MIT"
         }
       ],
-      "licenseTextOrigin": "retained upstream texts; published archive omits legal files",
-      "note": "The crate declares MIT OR Apache-2.0 in Cargo.toml and README. PCZT originates in zcash/librustzcash. Texts are retained from its root at 34f2b1e810ac8d00e671f0d254c7af7048c8985c, the source revision vendored by Zakura for this release; pczt's README links to absent legal files. Upstream packaging fix: https://github.com/zakura-core/wallet-libraries/pull/109."
-    },
-    {
-      "name": "zakura-pir-enhance-types",
-      "version": "0.0.1-rc0",
-      "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-pir-enhance-types/0.0.1-rc0",
-      "repository": "https://github.com/zakura-core/wallet-libraries",
-      "texts": [
-        {
-          "file": "pir-enhance-types-LICENSE-APACHE",
-          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
-          "origin": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/Apache-2.0.txt"
-        }
-      ],
-      "licenseTextOrigin": "retained upstream texts; published archive omits legal files",
-      "note": "The published crate declares MIT OR Apache-2.0 and omits legal files. Retained standard Apache-2.0 text is used under that license option, without inventing a copyright notice. Source: zakura-core/wallet-libraries at d60d1442526afce96a40bfbea0f35c63f116d2af, zakura/pir-enhance-types."
+      "licenseTextOrigin": "retained upstream texts; published archive omits legal files"
     },
     {
       "name": "zakura-primitives",
-      "version": "2.2.0",
+      "version": "7.0.1-rc.3",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-primitives/2.2.0",
+      "source": "https://crates.io/crates/zakura-primitives/7.0.1-rc.3",
       "repository": "https://github.com/zakura-core/common",
       "texts": [
         {
           "file": "COPYRIGHT",
           "sha256": "66a37c64425c75c46078bc33a55484b48a1477c9b376080184dbac55fb066eb4",
-          "origin": "https://docs.rs/crate/zakura-primitives/2.2.0/source/COPYRIGHT"
+          "origin": "https://docs.rs/crate/zakura-primitives/7.0.1-rc.3/source/COPYRIGHT"
         },
         {
           "file": "LICENSE-APACHE",
           "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/zakura-primitives/2.2.0/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/zakura-primitives/7.0.1-rc.3/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7",
-          "origin": "https://docs.rs/crate/zakura-primitives/2.2.0/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/zakura-primitives/7.0.1-rc.3/source/LICENSE-MIT"
         }
       ]
     },
     {
       "name": "zakura-protocol",
-      "version": "2.2.0",
+      "version": "7.0.1-rc.3",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-protocol/2.2.0",
+      "source": "https://crates.io/crates/zakura-protocol/7.0.1-rc.3",
       "repository": "https://github.com/zakura-core/common",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "origin": "https://docs.rs/crate/zakura-protocol/2.2.0/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/zakura-protocol/7.0.1-rc.3/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "f3e4d7ec962e170da7bebee8b1b7c2d7fdb5141d665d89f8467f4770a4b9a7e0",
-          "origin": "https://docs.rs/crate/zakura-protocol/2.2.0/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/zakura-protocol/7.0.1-rc.3/source/LICENSE-MIT"
         }
       ]
     },
     {
       "name": "zakura-reddsa",
-      "version": "2.2.0",
+      "version": "7.0.1-rc.3",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-reddsa/2.2.0",
+      "source": "https://crates.io/crates/zakura-reddsa/7.0.1-rc.3",
       "repository": "https://github.com/zakura-core/common",
       "texts": [
         {
           "file": "COPYRIGHT",
           "sha256": "e4696bf4ce0295699fe4321b2c32f79e48a3c22e826bc7edd9e1ec502034e9d9",
-          "origin": "https://docs.rs/crate/zakura-reddsa/2.2.0/source/COPYRIGHT"
+          "origin": "https://docs.rs/crate/zakura-reddsa/7.0.1-rc.3/source/COPYRIGHT"
         },
         {
           "file": "LICENSE-APACHE",
           "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/zakura-reddsa/2.2.0/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/zakura-reddsa/7.0.1-rc.3/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7",
-          "origin": "https://docs.rs/crate/zakura-reddsa/2.2.0/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/zakura-reddsa/7.0.1-rc.3/source/LICENSE-MIT"
         }
       ]
     },
     {
       "name": "zakura-redjubjub",
-      "version": "2.2.0",
+      "version": "7.0.1-rc.3",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-redjubjub/2.2.0",
+      "source": "https://crates.io/crates/zakura-redjubjub/7.0.1-rc.3",
       "repository": "https://github.com/zakura-core/common",
       "texts": [
         {
           "file": "COPYRIGHT",
           "sha256": "9c9882a1812c9eabcfb42c4b1d682bf357c2639ddd29d15807b9926868c83a1c",
-          "origin": "https://docs.rs/crate/zakura-redjubjub/2.2.0/source/COPYRIGHT"
+          "origin": "https://docs.rs/crate/zakura-redjubjub/7.0.1-rc.3/source/COPYRIGHT"
         },
         {
           "file": "LICENSE-APACHE",
           "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/zakura-redjubjub/2.2.0/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/zakura-redjubjub/7.0.1-rc.3/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7",
-          "origin": "https://docs.rs/crate/zakura-redjubjub/2.2.0/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/zakura-redjubjub/7.0.1-rc.3/source/LICENSE-MIT"
         }
       ]
     },
     {
       "name": "zakura-sapling-crypto",
-      "version": "2.2.0",
+      "version": "7.0.1-rc.3",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-sapling-crypto/2.2.0",
+      "source": "https://crates.io/crates/zakura-sapling-crypto/7.0.1-rc.3",
       "repository": "https://github.com/zakura-core/common",
       "texts": [
         {
           "file": "COPYRIGHT",
           "sha256": "41cb7503965d634bd6b0609b31e7355c9aeb20e11a5e7c253565e23d21917d17",
-          "origin": "https://docs.rs/crate/zakura-sapling-crypto/2.2.0/source/COPYRIGHT"
+          "origin": "https://docs.rs/crate/zakura-sapling-crypto/7.0.1-rc.3/source/COPYRIGHT"
         },
         {
           "file": "LICENSE-APACHE",
           "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/zakura-sapling-crypto/2.2.0/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/zakura-sapling-crypto/7.0.1-rc.3/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7",
-          "origin": "https://docs.rs/crate/zakura-sapling-crypto/2.2.0/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/zakura-sapling-crypto/7.0.1-rc.3/source/LICENSE-MIT"
         }
       ]
     },
     {
       "name": "zakura-sinsemilla",
-      "version": "2.2.0",
+      "version": "7.0.1-rc.3",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-sinsemilla/2.2.0",
+      "source": "https://crates.io/crates/zakura-sinsemilla/7.0.1-rc.3",
       "repository": "https://github.com/zakura-core/common",
       "texts": [
         {
           "file": "COPYRIGHT",
           "sha256": "769ca0da7747094f993d5f66e1d89bc8014b4537102c681123c3279c4620cb56",
-          "origin": "https://docs.rs/crate/zakura-sinsemilla/2.2.0/source/COPYRIGHT"
+          "origin": "https://docs.rs/crate/zakura-sinsemilla/7.0.1-rc.3/source/COPYRIGHT"
         },
         {
           "file": "LICENSE-APACHE",
           "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/zakura-sinsemilla/2.2.0/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/zakura-sinsemilla/7.0.1-rc.3/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7",
-          "origin": "https://docs.rs/crate/zakura-sinsemilla/2.2.0/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/zakura-sinsemilla/7.0.1-rc.3/source/LICENSE-MIT"
         }
       ]
     },
     {
       "name": "zakura-transparent",
-      "version": "2.2.0",
+      "version": "7.0.1-rc.3",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-transparent/2.2.0",
+      "source": "https://crates.io/crates/zakura-transparent/7.0.1-rc.3",
       "repository": "https://github.com/zakura-core/common",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/zakura-transparent/2.2.0/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/zakura-transparent/7.0.1-rc.3/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "4e4148baf65ea0c815c65481c6add35545e32611edab6653d263a0e850135d2c",
-          "origin": "https://docs.rs/crate/zakura-transparent/2.2.0/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/zakura-transparent/7.0.1-rc.3/source/LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "zakura-zcash-script",
+      "version": "0.0.4",
+      "license": "Apache-2.0",
+      "source": "https://crates.io/crates/zakura-zcash-script/0.0.4",
+      "repository": "https://github.com/zakura-core/common",
+      "texts": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "origin": "https://docs.rs/crate/zakura-zcash-script/0.0.4/source/LICENSE-APACHE"
         }
       ]
     },
     {
       "name": "zakura-zip321",
-      "version": "2.2.0",
+      "version": "7.0.1-rc.3",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zakura-zip321/2.2.0",
+      "source": "https://crates.io/crates/zakura-zip321/7.0.1-rc.3",
       "repository": "https://github.com/zakura-core/common",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/zakura-zip321/2.2.0/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/zakura-zip321/7.0.1-rc.3/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "4e4148baf65ea0c815c65481c6add35545e32611edab6653d263a0e850135d2c",
-          "origin": "https://docs.rs/crate/zakura-zip321/2.2.0/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/zakura-zip321/7.0.1-rc.3/source/LICENSE-MIT"
         }
       ]
     },
     {
       "name": "zcash_encoding",
-      "version": "0.4.0",
+      "version": "0.5.1",
       "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zcash_encoding/0.4.0",
+      "source": "https://crates.io/crates/zcash_encoding/0.5.1",
       "repository": "https://github.com/zcash/librustzcash",
       "texts": [
         {
           "file": "LICENSE-APACHE",
           "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/zcash_encoding/0.4.0/source/LICENSE-APACHE"
+          "origin": "https://docs.rs/crate/zcash_encoding/0.5.1/source/LICENSE-APACHE"
         },
         {
           "file": "LICENSE-MIT",
           "sha256": "e205942aefc85685b201f7ef18a65e40926ad2f8df962b772cf1097a165a4cbe",
-          "origin": "https://docs.rs/crate/zcash_encoding/0.4.0/source/LICENSE-MIT"
+          "origin": "https://docs.rs/crate/zcash_encoding/0.5.1/source/LICENSE-MIT"
         }
       ]
-    },
-    {
-      "name": "zcash_note_encryption",
-      "version": "0.4.2",
-      "license": "MIT OR Apache-2.0",
-      "source": "https://crates.io/crates/zcash_note_encryption/0.4.2",
-      "repository": "https://github.com/zcash/librustzcash",
-      "texts": [
-        {
-          "file": "LICENSE-APACHE",
-          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
-          "origin": "https://docs.rs/crate/zcash_note_encryption/0.4.2/source/LICENSE-APACHE"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "sha256": "e205942aefc85685b201f7ef18a65e40926ad2f8df962b772cf1097a165a4cbe",
-          "origin": "https://docs.rs/crate/zcash_note_encryption/0.4.2/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
-      "name": "zcash_script",
-      "version": "0.4.5",
-      "license": "Apache-2.0",
-      "source": "https://crates.io/crates/zcash_script/0.4.5",
-      "repository": "https://github.com/ZcashFoundation/zcash_script",
-      "texts": [
-        {
-          "file": "zcash_script-LICENSE",
-          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-          "origin": "https://raw.githubusercontent.com/ZcashFoundation/zcash_script/cc4ec7ee8b96103586588e51e0f7cb3ebad4d944/LICENSE"
-        }
-      ],
-      "licenseTextOrigin": "retained upstream texts; published archive omits legal files"
     },
     {
       "name": "zcash_spec",
@@ -4729,6 +4191,25 @@
           "file": "LICENSE-MIT",
           "sha256": "23ea6f745f7a6dd1f620d84060b559071b4dd124405fbc77ddae0c465db32763",
           "origin": "https://docs.rs/crate/zcash_spec/0.2.1/source/LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "zcashlabs-shardtree",
+      "version": "0.7.2",
+      "license": "MIT OR Apache-2.0",
+      "source": "https://crates.io/crates/zcashlabs-shardtree/0.7.2",
+      "repository": "https://github.com/zcashlabs/incrementalmerkletree",
+      "texts": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
+          "origin": "https://docs.rs/crate/zcashlabs-shardtree/0.7.2/source/LICENSE-APACHE"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "68d24928cfafb73506dff719fb43f5d4098664521fbc331d733df56be1eab1c2",
+          "origin": "https://docs.rs/crate/zcashlabs-shardtree/0.7.2/source/LICENSE-MIT"
         }
       ]
     },
@@ -4843,6 +4324,30 @@
       ]
     },
     {
+      "name": "zip32",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "https://crates.io/crates/zip32/0.3.0",
+      "repository": "https://github.com/zcash/zip32",
+      "texts": [
+        {
+          "file": "COPYRIGHT",
+          "sha256": "8fe9849bc286621bbcc732c16a66d2fe403441522aac65a8a80637383aecb477",
+          "origin": "https://docs.rs/crate/zip32/0.3.0/source/COPYRIGHT"
+        },
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "origin": "https://docs.rs/crate/zip32/0.3.0/source/LICENSE-APACHE"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "origin": "https://docs.rs/crate/zip32/0.3.0/source/LICENSE-MIT"
+        }
+      ]
+    },
+    {
       "name": "zmij",
       "version": "1.0.23",
       "license": "MIT",
@@ -4853,6 +4358,30 @@
           "file": "LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
           "origin": "https://docs.rs/crate/zmij/1.0.23/source/LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "zpq-blake2-160",
+      "version": "0.4.0",
+      "license": "Apache-2.0",
+      "source": "https://crates.io/crates/zpq-blake2-160/0.4.0",
+      "repository": "https://github.com/valargroup/bonsai",
+      "texts": [
+        {
+          "file": "LICENSE",
+          "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",
+          "origin": "https://docs.rs/crate/zpq-blake2-160/0.4.0/source/LICENSE"
+        },
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "391a7404ef6f0ad2b21e5270dd0b95c69ed09dc03be45252442542c010c9a9f6",
+          "origin": "https://docs.rs/crate/zpq-blake2-160/0.4.0/source/licenses/LICENSE-APACHE"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "a4566345f4bf12e9bf201b6632a6f8f800b38077d19e056e96eedaf3cd995680",
+          "origin": "https://docs.rs/crate/zpq-blake2-160/0.4.0/source/licenses/LICENSE-MIT"
         }
       ]
     }
