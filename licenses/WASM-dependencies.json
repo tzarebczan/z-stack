@@ -1,7 +1,7 @@
 {
   "target": "wasm32-unknown-unknown",
   "edges": "normal,build",
-  "cargoLockSha256": "8b643693f68323d5646f7c2545ff4582d29515f5d7e45ada56ff3bbb7f48471a",
+  "cargoLockSha256": "1a616034cb638032a279bbdfd73ab9963865ea72134c6eaa1576ea75ec5df481",
   "dependencies": [
     {
       "name": "aead",
@@ -1158,20 +1158,6 @@
           "file": "LICENSE-MIT",
           "sha256": "7576269ea71f767b99297934c0b2367532690f8c4badc695edf8e04ab6a1e545",
           "origin": "https://docs.rs/crate/either/1.18.0/source/LICENSE-MIT"
-        }
-      ]
-    },
-    {
-      "name": "enhance-pir",
-      "version": "0.0.1",
-      "license": "MIT",
-      "source": "https://github.com/valargroup/wallet-pir/tree/24f7694cd4f8274172a11cbff43c158bcab5d500/enhance/crates/enhance-pir",
-      "repository": null,
-      "texts": [
-        {
-          "file": "LICENSE",
-          "sha256": "37b5e27327b5a5075b601e205ba8730ce2a9241dc4480ea1486bc939991c051c",
-          "origin": "https://github.com/valargroup/wallet-pir/tree/24f7694cd4f8274172a11cbff43c158bcab5d500/enhance/crates/enhance-pir/LICENSE"
         }
       ]
     },
@@ -3923,6 +3909,25 @@
           "file": "LICENSE-MIT",
           "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291",
           "origin": "https://docs.rs/crate/zakura-pczt/0.2.0-rc.8/source/LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "zakura-pir-client",
+      "version": "0.2.0-rc.9",
+      "license": "MIT OR Apache-2.0",
+      "source": "https://crates.io/crates/zakura-pir-client/0.2.0-rc.9",
+      "repository": "https://github.com/zakura-core/wallet-libraries",
+      "texts": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "origin": "https://docs.rs/crate/zakura-pir-client/0.2.0-rc.9/source/LICENSE-APACHE"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291",
+          "origin": "https://docs.rs/crate/zakura-pir-client/0.2.0-rc.9/source/LICENSE-MIT"
         }
       ]
     },
