@@ -12,13 +12,13 @@ use std::{
     net::TcpListener,
     time::Duration,
 };
+use z_enhance_pir::fixture_server as fixture;
 use zcash_client_backend::{
     data_api::enhance_pir::{EnhanceRecord, EnhanceRecordParts, EnhanceTransactionMetadata},
     proto::compact_formats::{ChainMetadata, CompactBlock, CompactOrchardAction, CompactTx},
 };
 use zcash_note_encryption::Domain;
 use zip32::Scope;
-use z_enhance_pir::fixture_server as fixture;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let account = z_engine::keys::account_from_mnemonic(
         z_engine::keys::REGTEST_FAUCET_MNEMONIC,
