@@ -46,7 +46,7 @@ try {
     assert.equal(sdk.SDK_TRANSPORT_CAPABILITIES.cancellation, true);
     assert.equal(sdk.SDK_TRANSPORT_CAPABILITIES.maxBlocksPerRequest, true);
     assert.equal(sdk.SDK_TRANSPORT_CAPABILITIES.maxSharedMemoBlocksPerRequest, true);
-    assert.equal(sdk.SDK_TRANSPORT_CAPABILITIES.enhanceV7, true);
+    assert.equal(sdk.SDK_TRANSPORT_CAPABILITIES.enhanceV9, true);
     assert.equal(sdk.SDK_TRANSPORT_CAPABILITIES.submitContext, true);
     assert.equal(sdk.SDK_TRANSPORT_CAPABILITIES.pendingSubmissionRetry, true);
     assert.equal(Object.isFrozen(sdk.SDK_TRANSPORT_CAPABILITIES), true);
@@ -140,7 +140,7 @@ try {
   `);
   writeFileSync(join(app, "src", "private-wallet-operation-types.ts"), `
     import { SDK_TRANSPORT_CAPABILITIES, type BlockTransport, type PrivateEnhanceRequest, type Wallet } from '@z-stack/sdk';
-    const enhanceSupported: true = SDK_TRANSPORT_CAPABILITIES.enhanceV7;
+    const enhanceSupported: true = SDK_TRANSPORT_CAPABILITIES.enhanceV9;
     const retrySupported: true = SDK_TRANSPORT_CAPABILITIES.pendingSubmissionRetry;
     const submissionContext: NonNullable<Parameters<NonNullable<BlockTransport['submit']>>[2]> = { txid: '00'.repeat(32) };
     const enhance: NonNullable<BlockTransport['enhance']> = { exchange: async (request, signal) => {

@@ -13,15 +13,15 @@ function fixture() {
     if (op === "pending") return Uint8Array.of(1);
     if (op === "begin") return encode([id]);
     if (op === "anchor") return encode(anchor);
-    if (op === "prepare") return prepared++ === 0 ? new Uint8Array(110708) : new Uint8Array();
+    if (op === "prepare") return prepared++ === 0 ? new Uint8Array(207988) : new Uint8Array();
     if (op === "finish") return new TextEncoder().encode("Stored");
     return new Uint8Array();
   } };
   const transport: PrivateEnhanceTransport = { exchange: async (request) => {
     requests.push(request.kind);
     if (request.kind === "session") assert.equal(request.sessionId,id);
-    if (request.kind === "query") { assert.deepEqual(request.anchor,anchor); assert.equal(request.body.length,110708); }
-    return { status: 200, body: new Uint8Array(request.kind === "query" ? 30836 : 1) };
+    if (request.kind === "query") { assert.deepEqual(request.anchor,anchor); assert.equal(request.body.length,207988); }
+    return { status: 200, body: new Uint8Array(request.kind === "query" ? 33908 : 1) };
   } };
   return {source,transport,operations,requests,signal:new AbortController().signal,
     assertCurrent:()=>{assert.equal(active,true,"retired owner");},checkpoint:async()=>{checkpoints++;},

@@ -181,6 +181,20 @@ vendored tree without updating its reproducible patch.
 
 Native selective shard scanning uses public `zakura-client-backend::data_api::ll::wallet::put_blocks_rows` (notes/txs) then hashes only birthday, marked, and tip shards. Not a fork.
 
+## Private enhancement client
+
+`z-enhance-pir` is a thin transport-neutral facade over the published
+`zakura-pir-client =0.2.0-rc.9` (wallet-libraries) `enhance` feature: the only
+served Enhance protocol, revision `ironwood-enhance-pir-v9-native-two-mask-m29`,
+schema 11. It resolves `zakura-pir-protocol =0.2.0-rc.7` — the exact pin
+`zakura-client-backend` uses for `EnhanceRecord` — so record types unify across
+the decode and apply boundary. The frozen v7/q48 protocol and its vendored
+client were retired at the NU8 cutover; the v7 server tooling was deleted
+upstream and v7/v9 packings are mutually unintelligible. Offline tests use
+`zakura-pir-query-server =0.2.0-rc.7`'s feature-gated `testing` module to
+compose real two-mask server evaluation without live infrastructure. No upstream
+source is patched.
+
 ## Native PIR qualification
 
 Optional `z-engine/native-pir` pins [wallet-pir](https://github.com/valargroup/wallet-pir)

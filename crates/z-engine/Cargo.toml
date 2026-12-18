@@ -204,7 +204,7 @@ transparent-shard-server = { git = "https://github.com/valargroup/wallet-pir", r
 transparent-shard = { git = "https://github.com/valargroup/wallet-pir", rev = "c9262e8431b4caa7cf2e2c55edbf0084c1f2ddb2" }
 rand_08 = { package = "rand", version = "0.8" }
 hex = "0.4"
-enhance-pir = { path = "../../vendor/pir/enhance-pir", default-features = false }
+z-enhance-pir = { path = "../z-enhance-pir", features = ["fixture-server"] }
 ipir-sp = "=0.1.0-rc.7"
 inspiring = "=0.1.0-rc.3"
 base64 = "0.22"

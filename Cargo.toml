@@ -10,7 +10,7 @@ members = [
     "crates/z-desktop",
 ]
 # Patched upstream crates (see [patch.crates-io]); each builds and tests on its own.
-exclude = ["vendor/zakura", "vendor/pir"]
+exclude = ["vendor/zakura"]
 
 [workspace.package]
 version = "0.1.0-alpha.16"

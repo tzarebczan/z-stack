@@ -389,7 +389,7 @@ export function localScanSession(
     },
     privateEnhance: async (operation, bytes, time) => {
       const wallet = w();
-      if (!wallet.privateEnhance) throw new Error("WASM needs an Enhance v7 upgrade");
+      if (!wallet.privateEnhance) throw new Error("WASM needs an Enhance v9 upgrade");
       return wallet.privateEnhance(operation, bytes, time);
     },
     memoEnhancementTxids: async (limit) => {

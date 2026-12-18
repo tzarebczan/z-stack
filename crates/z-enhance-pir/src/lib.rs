@@ -1,17 +1,34 @@
-//! Transport-neutral v7/q48 queries. The wallet accepts chain state and applies records separately.
-use enhance_pir::{
-    client::{record_in_row, PreparedQuery, QuerySession},
-    protocol::{Manifest, ShardSession},
-    EnhanceRecord,
-};
+//! Transport-neutral v9/native two-mask Ironwood enhancement client.
+//! The wallet accepts chain state and applies records separately.
 use std::sync::Arc;
+/// Offline cryptographic server fixture for native integration tests.
+///
+/// Never enable in shipped builds: it pulls the server-side packing evaluation.
+#[cfg(feature = "fixture-server")]
+pub mod fixture_server;
 
-pub const PROTOCOL: &str = "ironwood-enhance-pir-v7";
+use zakura_pir_client::enhance::client::record_in_row;
+use zakura_pir_client::enhance::{
+    ClientResourceLimits, EnhanceRecord, GenerationAcceptance, Manifest, PreparedQuery,
+    QuerySession, ShardSession, HEADER_BYTES, PROTOCOL_REVISION,
+    RECORD_BYTES as UPSTREAM_RECORD_BYTES,
+};
+
+/// Ironwood compact-action enhancement is defined from the NU6.3 activation,
+/// matching upstream wallet acceptance.
+pub const ACTIVATION_HEIGHT: u64 = 3_428_143;
+/// The only protocol revision this client speaks. Servers advertising anything
+/// else are refused before any query material is prepared.
+pub const PROTOCOL: &str = PROTOCOL_REVISION;
 pub const MANIFEST_LIMIT: usize = 1024 * 1024;
 pub const MATERIAL_LIMIT: usize = 256 * 1024;
-pub const QUERY_LIMIT: usize = 282_740;
-pub const REPLY_BYTES: usize = 30_836;
-pub const RECORD_BYTES: usize = 653;
+/// The largest legal v9 query body: `request_len` at the largest qualified
+/// shard (32,768 rows) plus the 116-byte `EPQ7` binding header.
+pub const QUERY_LIMIT: usize = 207_988;
+/// The v9 reply length is constant across shard sizes: 116 header bytes plus
+/// one 33,792-byte two-mask response over the 12,288-column shape.
+pub const REPLY_BYTES: usize = 33_908;
+pub const RECORD_BYTES: usize = UPSTREAM_RECORD_BYTES;
 
 /// Independently scanned state. `hash` is display-order (the reverse of compact protobuf bytes).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -21,7 +38,7 @@ pub struct ChainAnchor {
     pub ironwood_tree_size: u64,
 }
 
-fn manifest(bytes: &[u8]) -> Result<Manifest, &'static str> {
+fn parse_manifest(bytes: &[u8]) -> Result<Manifest, &'static str> {
     if bytes.len() > MANIFEST_LIMIT {
         return Err("enhance_size_limit");
     }
@@ -30,20 +47,41 @@ fn manifest(bytes: &[u8]) -> Result<Manifest, &'static str> {
     manifest
         .validate()
         .map_err(|_| "enhance_manifest_invalid")?;
-    if enhance_pir::PROTOCOL_REVISION != PROTOCOL
-        || manifest.protocol_revision != PROTOCOL
+    if manifest.protocol_revision != PROTOCOL
         || manifest.network != "main"
         || manifest.pool != "ironwood"
         || manifest.anchor_height > u32::MAX as u64
-        || manifest.anchor_height < enhance_pir::ACTIVATION_HEIGHT
     {
         return Err("enhance_manifest_invalid");
     }
     Ok(manifest)
 }
+
+fn acceptance(
+    manifest: &Manifest,
+    anchor: &ChainAnchor,
+) -> Result<GenerationAcceptance, &'static str> {
+    if manifest.anchor_height != anchor.height
+        || manifest.anchor_block_hash != hex::encode(anchor.hash)
+        || manifest.coverage.records != anchor.ironwood_tree_size
+    {
+        return Err("enhance_anchor_mismatch");
+    }
+    Ok(GenerationAcceptance::new(
+        "main",
+        crate::ACTIVATION_HEIGHT,
+        zakura_pir_client::enhance::AcceptedAnchor::new(
+            anchor.height,
+            anchor.hash,
+            anchor.ironwood_tree_size,
+        ),
+        ClientResourceLimits::new(32_768),
+    ))
+}
+
 /// Untrusted metadata to compare with the wallet before accepting any session material.
 pub fn manifest_anchor(bytes: &[u8]) -> Result<ChainAnchor, &'static str> {
-    let value = manifest(bytes)?;
+    let value = parse_manifest(bytes)?;
     Ok(ChainAnchor {
         height: value.anchor_height,
         hash: hex::decode(value.anchor_block_hash)
@@ -53,6 +91,7 @@ pub fn manifest_anchor(bytes: &[u8]) -> Result<ChainAnchor, &'static str> {
         ironwood_tree_size: value.coverage.records,
     })
 }
+
 fn fresh(accepted_at: u64, now: u64) -> Result<(), &'static str> {
     if now < accepted_at || now - accepted_at >= 30 {
         Err("enhance_routing_refresh_required")
@@ -60,23 +99,24 @@ fn fresh(accepted_at: u64, now: u64) -> Result<(), &'static str> {
         Ok(())
     }
 }
+
 /// An accepted routing snapshot; only canonical public session identifiers leave Rust.
 pub struct ManifestPlan {
     manifest: Manifest,
+    acceptance: GenerationAcceptance,
     anchor: ChainAnchor,
     accepted_at: u64,
 }
 impl ManifestPlan {
     pub fn open(bytes: &[u8], anchor: &ChainAnchor, now: u64) -> Result<Self, &'static str> {
-        let value = manifest(bytes)?;
-        if value.anchor_height != anchor.height
-            || value.anchor_block_hash != hex::encode(anchor.hash)
-            || value.coverage.records != anchor.ironwood_tree_size
-        {
-            return Err("enhance_anchor_mismatch");
-        }
+        let value = parse_manifest(bytes)?;
+        let acceptance = acceptance(&value, anchor)?;
+        acceptance
+            .validate(&value)
+            .map_err(|_| "enhance_manifest_invalid")?;
         Ok(Self {
             manifest: value,
+            acceptance,
             anchor: *anchor,
             accepted_at: now,
         })
@@ -103,8 +143,8 @@ impl ManifestPlan {
         }
         let material: ShardSession =
             serde_json::from_slice(bytes).map_err(|_| "enhance_material_invalid")?;
-        let inner =
-            QuerySession::new(&self.manifest, material).map_err(|_| "enhance_material_invalid")?;
+        let inner = QuerySession::from_session(&self.manifest, material, &self.acceptance)
+            .map_err(|_| "enhance_material_invalid")?;
         Ok(Session {
             inner: Arc::new(inner),
             accepted_at: self.accepted_at,
@@ -146,7 +186,7 @@ impl Session {
     }
 }
 
-/// One-use response context. The private client seed zeroizes when consumed/dropped.
+/// One-use response context. The private client secret zeroizes when consumed/dropped.
 pub struct Query {
     session: Arc<QuerySession>,
     inner: Option<PreparedQuery>,
@@ -165,7 +205,7 @@ impl Query {
     pub fn finish(&mut self, response: &[u8], now: u64) -> Result<EnhanceRecord, &'static str> {
         let query = self.inner.take().ok_or("enhance_context_consumed")?;
         fresh(self.accepted_at, now)?;
-        if response.len() != REPLY_BYTES {
+        if response.len() < HEADER_BYTES || response.len() != REPLY_BYTES {
             return Err("enhance_reply_invalid");
         }
         let row = self

@@ -289,6 +289,7 @@ mod tests {
         value::NoteValue,
         Note,
     };
+    use z_enhance_pir::fixture_server as server_fixture;
     use zcash_client_backend::data_api::enhance_pir::{
         EnhanceRecord, EnhanceRecordParts, EnhanceTransactionMetadata,
     };
@@ -299,12 +300,6 @@ mod tests {
     };
     use zcash_note_encryption::Domain;
     use zip32::Scope;
-    mod server_fixture {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../z-enhance-pir/tests/fixture.rs"
-        ));
-    }
 
     fn ready(start: NativeEnhanceStart) -> NativeEnhancePass {
         match start {

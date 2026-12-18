@@ -24,7 +24,7 @@ export const SDK_TRANSPORT_CAPABILITIES = Object.freeze({
   maxBlocksPerRequest: true,
   maxSharedMemoBlocksPerRequest: true,
   submissionPolicy: true,
-  enhanceV7: true,
+  enhanceV9: true,
   transparentPirV12: true,
   submitContext: true,
   pendingSubmissionRetry: true,

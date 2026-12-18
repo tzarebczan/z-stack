@@ -5,9 +5,9 @@ fn err(code: &'static str) -> JsValue {
     JsValue::from_str(code)
 }
 #[wasm_bindgen]
-pub struct EnhanceV7Session(Session);
+pub struct EnhanceV9Session(Session);
 #[wasm_bindgen]
-impl EnhanceV7Session {
+impl EnhanceV9Session {
     pub fn open(
         manifest: &[u8],
         material: &[u8],
@@ -34,14 +34,14 @@ impl EnhanceV7Session {
             .map_err(err)?,
         ))
     }
-    pub fn prepare(&self, position: u64, time: u64) -> Result<EnhanceV7Query, JsValue> {
-        Ok(EnhanceV7Query(self.0.prepare(position, time).map_err(err)?))
+    pub fn prepare(&self, position: u64, time: u64) -> Result<EnhanceV9Query, JsValue> {
+        Ok(EnhanceV9Query(self.0.prepare(position, time).map_err(err)?))
     }
 }
 #[wasm_bindgen]
-pub struct EnhanceV7Query(Query);
+pub struct EnhanceV9Query(Query);
 #[wasm_bindgen]
-impl EnhanceV7Query {
+impl EnhanceV9Query {
     pub fn body(&self) -> Result<Vec<u8>, JsValue> {
         self.0.body().map_err(err)
     }

@@ -27,7 +27,7 @@ export async function syncPrivateEnhance({ source, transport, signal, assertCurr
   checkpoint: () => Promise<void>;
 }): Promise<number> {
   const engine = source.privateEnhance;
-  if (!engine) throw new Error("WASM needs an Enhance v7 upgrade");
+  if (!engine) throw new Error("WASM needs an Enhance v9 upgrade");
   const current = () => { signal.throwIfAborted(); assertCurrent(); };
   const invoke = async (operation: PrivateEnhanceOperation, bytes: Uint8Array = EMPTY) => {
     current();
@@ -65,8 +65,8 @@ export async function syncPrivateEnhance({ source, transport, signal, assertCurr
     for (let count = 0; count < 24; count++) {
       const body = await invoke("prepare");
       if (body.length === 0) break;
-      if (body.length < 116 || body.length > 282740) throw new Error("enhance_engine_invalid");
-      const reply = await exchange({ kind: "query", body, anchor: { height: anchor.height, hash: anchor.hash } }, 30836);
+      if (body.length < 116 || body.length > 207988) throw new Error("enhance_engine_invalid");
+      const reply = await exchange({ kind: "query", body, anchor: { height: anchor.height, hash: anchor.hash } }, 33908);
       const result = text.decode(await invoke("finish", reply));
       if (!["Stored", "AlreadyResolved", "NotRecoverable"].includes(result)) throw new Error("enhance_engine_invalid");
       if (result === "Stored") applied++;
