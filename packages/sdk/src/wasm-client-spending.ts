@@ -49,7 +49,7 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
   }
 
   function proveAndSubmit(
-    kind: "send" | "sendTransparent" | "sendTex" | "shield",
+    kind: "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "shield",
     seed: SpendSeed,
     args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; thresholdZat?: number },
     beforeBroadcast?: () => boolean,
@@ -59,7 +59,7 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
   }
 
   async function proveAndSubmitHere(
-    kind: "send" | "sendTransparent" | "sendTex" | "shield",
+    kind: "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "shield",
     seed: SpendSeed,
     args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; thresholdZat?: number },
     beforeBroadcast?: () => boolean,
@@ -245,6 +245,8 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
                 ? handle.proveSend(seed, args.to ?? "", args.amountZec ?? "0", args.memo, args.maxFeeZat, args.minConfirmations)
                 : kind === "sendTransparent"
                   ? handle.proveTransparentSend?.(seed, args.to ?? "", args.amountZec ?? "0", args.maxFeeZat) ?? (() => { throw new Error("this wasm build cannot prove transparent swap outputs"); })()
+                : kind === "sendTransparentFunded"
+                  ? handle.proveSendTransparentFunded?.(seed, args.to ?? "", args.amountZec ?? "0", args.memo) ?? (() => { throw new Error("this wasm build cannot prove transparent-funded sends"); })()
                   : handle.proveShield(seed, args.thresholdZat ?? 100_000);
               const parsed = JSON.parse(result) as { hex: string; txid?: string };
               proved = { hex: parsed.hex, ...(parsed.txid ? { txid: parsed.txid } : {}), snapshot: handle.toSnapshot() };
@@ -296,7 +298,7 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
       }
       ctx.assertSource(operation, source);
       assertBroadcastAllowed();
-      ctx.bus.emit("broadcast", { kind: (kind === "sendTransparent" || kind === "sendTex") ? "send" : kind, ...(sentTxid ? { txid: sentTxid } : {}) });
+      ctx.bus.emit("broadcast", { kind: (kind === "sendTransparent" || kind === "sendTransparentFunded" || kind === "sendTex") ? "send" : kind, ...(sentTxid ? { txid: sentTxid } : {}) });
       ctx.assertSource(operation, source);
       assertBroadcastAllowed();
       broadcastStarted = true;

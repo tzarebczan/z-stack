@@ -220,6 +220,9 @@ export type WasmWalletHandle = {
   estimateTransparentFee?: (to: string, amountZec: string) => string;
   estimateTexFee?: (to: string, amountZec: string) => string;
   proveTransparentSend?: (mnemonic: string, to: string, amountZec: string, maxFeeZat?: string) => string;
+  proveSendTransparentFunded?: (mnemonic: string, to: string, amountZec: string, memo?: string) => string;
+  estimateFeeTransparentFunded?: (to: string, amountZec: string, memo?: string) => string;
+  maxSendTransparentFunded?: (to?: string) => string;
   proveTexSend?: (mnemonic: string, to: string, amountZec: string, maxFeeZat?: string) => string;
   applyPrivateTxBucket?: (json: string) => number;
   unverifiedTransparentHeights?: () => string;
@@ -493,6 +496,34 @@ export type WasmClient = Omit<EngineClient, "getWallet"> & {
   fetchTxDetailsPrivate(txid: string): Promise<import("@z-stack/core").HistoryEntry | null>;
   /** Rotate to the next standalone external transparent P2PKH address independently of shielded UAs. */
   nextTransparentAddress(): Promise<string>;
+  /**
+   * Send funded by the transparent UTXO pool only, for the wallet's explicit
+   * pool override. Shielded notes are never selected; change and the payment
+   * construction follow the same shielded-output shape as `send`. Every input
+   * is publicly visible on chain: the spend publicly links the transparent
+   * receipts it consumes, and future transparent history observers see it.
+   * The privacy copy lives in the wallet UI because this low-level method
+   * cannot display anything.
+   */
+  sendTransparentFunded(
+    to: string,
+    amountZec: string,
+    opts?: { memo?: string; beforeBroadcast?: () => boolean; beforeSubmit?: import("./hardware").HardwareSendOptions["beforeSubmit"] },
+  ): Promise<WalletSnapshot & { txid?: string }>;
+  /** Whether this build can send funded by transparent UTXOs. */
+  supportsTransparentFundedSend(): Promise<boolean>;
+  /** ZIP-317 fee for a transparent-pool-funded send. */
+  estimateFeeTransparentFunded(to: string, amountZec: string, memo?: string): Promise<import("./engine").FeeEstimate>;
+  /** Maximum transparent-pool-funded sendable amount. */
+  maxSendTransparentFunded(to?: string): Promise<{ maxSendZat: number; maxSendZec: string; feeZat: number; feeZec: string }>;
+  /**
+   * Quote a payment through the PQ transparent API funded by SHIELDED notes
+   * (not transparent coins). Same zero-means-send-max contract as `pqQuote`.
+   * The signed bytes of `pqShieldedSend` are the same reserve-first object.
+   */
+  pqShieldedQuote(mnemonic: string, to: string, amountZat: string | number, targetHeight: number): Promise<{ recipientZat: number; changeZat: number; feeZat: number; inputCount: number; pcztHex: string; sendMax?: boolean }>;
+  /** Send a shielded-input PQ payment. Same reserve-first broadcast contract as `pqSend`. */
+  pqShieldedSend(mnemonic: string, to: string, amountZat: string | number, targetHeight: number): Promise<{ txid: string; outcome: string }>;
   /** Estimate total ZIP-317 fee across both steps of a ZIP-320 TEX send. */
   estimateTexFee(to: string, amountZec: string): Promise<import("./engine").FeeEstimate>;
   /** Execute a two-step ZIP-320 TEX send (shielded -> ephemeral t1 -> TEX). */

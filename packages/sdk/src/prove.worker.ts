@@ -12,7 +12,7 @@ import {
 
 type Req = {
   id: number;
-  kind?: "init" | "send" | "sendTransparent" | "sendTex" | "shield" | "warm" | "ready" | "hardwareProve";
+  kind?: "init" | "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "shield" | "warm" | "ready" | "hardwareProve";
   pczt?: ArrayBuffer;
   wasmBasePath?: string;
   regtestNu63Height?: number;
@@ -106,6 +106,8 @@ async function handle(msg: Req): Promise<void> {
           ? w.proveSend(msg.mnemonic ?? "", msg.to ?? "", msg.amountZec ?? "0", msg.memo, msg.maxFeeZat, minConfirmations)
           : msg.kind === "sendTransparent"
             ? w.proveTransparentSend(msg.mnemonic ?? "", msg.to ?? "", msg.amountZec ?? "0", msg.maxFeeZat)
+          : msg.kind === "sendTransparentFunded"
+            ? w.proveSendTransparentFunded(msg.mnemonic ?? "", msg.to ?? "", msg.amountZec ?? "0", msg.memo)
           : w.proveShield(msg.mnemonic ?? "", msg.thresholdZat ?? 100_000),
       );
       if (!out.hex) throw new Error("prove returned no hex");

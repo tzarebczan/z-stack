@@ -62,7 +62,10 @@ pub fn warm_orchard_proving_key() -> bool {
     false
 }
 
-fn usk_from_mnemonic(wallet: &super::WebWallet, mnemonic: &str) -> Result<UnifiedSpendingKey> {
+pub(crate) fn usk_from_mnemonic(
+    wallet: &super::WebWallet,
+    mnemonic: &str,
+) -> Result<UnifiedSpendingKey> {
     // A hardware account spends only through its device (PCZTs the user
     // reviews there), even if its seed turns up elsewhere on the origin.
     if wallet.hardware.is_some() {
@@ -244,6 +247,102 @@ impl WebWallet {
         }
         let amount = parse_zec_to_zatoshis(amount_zec).map_err(EngineError::Message)?;
         self.prove_send_zat(mnemonic, to, amount, memo)
+    }
+
+    /// Send funded entirely by transparent UTXOs, for the pool-aware send
+    /// flow's explicit user override. Shielded notes never join the inputs:
+    /// the user reviewed a public spend and its cost, and mixing notes in
+    /// would silently change the privacy shape of what they approved.
+    /// Change still returns to the shielded pool, which only adds privacy.
+    /// Spending transparent UTXOs publicly links the receipts being spent;
+    /// the caller is responsible for surfacing that trade-off, which is why
+    /// this entry point is never the default.
+    #[cfg(feature = "transparent-inputs")]
+    pub fn prove_send_transparent_funded(
+        &mut self,
+        mnemonic: &str,
+        to: &str,
+        amount_zec: &str,
+        memo: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        if to.trim().to_ascii_lowercase().starts_with("zcash:") {
+            return Err(EngineError::Message(
+                "multi-payment sends are shielded-only".into(),
+            ));
+        }
+        let request = self.send_request(to, amount_zec, memo)?;
+        self.finish_prove_send_funded(
+            mnemonic,
+            request,
+            None,
+            None,
+            crate::confirmations_policy(self.network()),
+            Self::transparent_spend_policy(),
+        )
+    }
+
+    /// ZIP-317 fee for a send funded by transparent UTXOs only.
+    #[cfg(feature = "transparent-inputs")]
+    pub fn estimate_fee_transparent_funded(
+        &mut self,
+        to: &str,
+        amount_zec: &str,
+        memo: Option<&str>,
+    ) -> Result<u64> {
+        let request = self.send_request(to, amount_zec, memo)?;
+        self.propose_fee_funded(
+            request,
+            crate::confirmations_policy(self.network()),
+            Self::transparent_spend_policy(),
+        )
+    }
+
+    /// Largest amount a transparent-funded send can carry (own UA if `to` is
+    /// omitted). Mirrors `max_send`; the spendable pool is transparent only.
+    #[cfg(feature = "transparent-inputs")]
+    pub fn max_send_transparent_funded(&mut self, to: Option<&str>) -> Result<(u64, u64)> {
+        let dest = match to.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => {
+                crate::keys::assert_shielded_send_dest(
+                    s,
+                    crate::keys::SendDestPolicy::OrchardOnly,
+                )?;
+                s.to_string()
+            }
+            None => self.unified_address().to_string(),
+        };
+        let balance = self.balance();
+        let available = balance.transparent_available;
+        if available == 0 {
+            return Ok((0, 0));
+        }
+        let policy = crate::confirmations_policy(self.network());
+        let spend_policy = Self::transparent_spend_policy();
+        let mut pad = crate::FEE_PAD_ZAT;
+        for _ in 0..8 {
+            let amt = available.saturating_sub(pad);
+            if amt == 0 {
+                return Ok((0, 0));
+            }
+            match self.propose_amount_funded(&dest, amt, policy, &spend_policy) {
+                Ok(fee) => {
+                    let exact = available.saturating_sub(fee);
+                    if exact > 0 && exact != amt {
+                        if let Ok(fee2) =
+                            self.propose_amount_funded(&dest, exact, policy, &spend_policy)
+                        {
+                            return Ok((exact, fee2));
+                        }
+                    }
+                    return Ok((amt, fee));
+                }
+                Err(EngineError::InsufficientFunds) => {
+                    pad = pad.saturating_mul(2).max(pad.saturating_add(1));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok((0, 0))
     }
 
     /// Explicit privacy-reducing output for reviewed swaps. The funding policy
@@ -505,8 +604,28 @@ impl WebWallet {
         max_fee_zat: Option<u64>,
         policy: ConfirmationsPolicy,
     ) -> Result<Vec<u8>> {
+        self.finish_prove_send_funded(
+            mnemonic,
+            request,
+            record_to,
+            max_fee_zat,
+            policy,
+            orchard_spend_policy(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_prove_send_funded(
+        &mut self,
+        mnemonic: &str,
+        request: TransactionRequest,
+        record_to: Option<&str>,
+        max_fee_zat: Option<u64>,
+        policy: ConfirmationsPolicy,
+        spend_policy: SpendPolicy,
+    ) -> Result<Vec<u8>> {
         let usk = usk_from_mnemonic(self, mnemonic)?;
-        let proposal = self.propose_send_policy(request, None, policy)?;
+        let proposal = self.propose_send_policy_funded(request, None, policy, spend_policy)?;
         if max_fee_zat.is_some_and(|limit| crate::proposal_fee_zat(&proposal) > limit) {
             return Err(EngineError::Message(
                 "swap transaction fee exceeds the approved maximum".into(),
@@ -568,6 +687,37 @@ impl WebWallet {
             <Self as zcash_client_backend::data_api::InputSource>::NoteRef,
         >,
     > {
+        self.propose_send_policy_funded(request, lock, policy, orchard_spend_policy())
+    }
+
+    /// Input-selection policy for a send funded only by transparent UTXOs.
+    /// Coinbase stays off the ordinary send path (mined coinbase carries its
+    /// own maturity rule) and shielded pools are excluded entirely: a send
+    /// the user reviewed as transparent-funded must never silently draw on
+    /// private notes, and its change still returns to the shielded pool —
+    /// that direction never reduces privacy.
+    #[cfg(feature = "transparent-inputs")]
+    fn transparent_spend_policy() -> SpendPolicy {
+        SpendPolicy::shielded_pools([]).with_transparent(
+            zcash_client_backend::data_api::wallet::input_selection::TransparentSpendPolicy::any_account_addr()
+                .with_coinbase(
+                    zcash_client_backend::data_api::wallet::input_selection::CoinbasePolicy::NonCoinbase,
+                ),
+        )
+    }
+
+    fn propose_send_policy_funded(
+        &mut self,
+        request: TransactionRequest,
+        lock: Option<zcash_client_backend::data_api::wallet::LockRequest>,
+        policy: ConfirmationsPolicy,
+        spend_policy: SpendPolicy,
+    ) -> Result<
+        zcash_client_backend::proposal::Proposal<
+            StandardFeeRule,
+            <Self as zcash_client_backend::data_api::InputSource>::NoteRef,
+        >,
+    > {
         self.finalize_for_spend()?;
         if self.scanned_height() == 0 {
             return Err(EngineError::SyncRequired);
@@ -587,7 +737,7 @@ impl WebWallet {
             &change_strategy,
             request,
             policy,
-            &orchard_spend_policy(),
+            &spend_policy,
             lock,
             None,
         )
@@ -729,6 +879,19 @@ impl WebWallet {
         self.propose_fee(request)
     }
 
+    fn propose_amount_funded(
+        &mut self,
+        dest: &str,
+        amount_zat: u64,
+        policy: ConfirmationsPolicy,
+        spend_policy: &SpendPolicy,
+    ) -> Result<u64> {
+        let payment = zip_payment(dest, amount_zat, None)?;
+        let request = TransactionRequest::new(vec![payment])
+            .map_err(|e| EngineError::Message(format!("ZIP-321: {e}")))?;
+        self.propose_fee_funded(request, policy, spend_policy.clone())
+    }
+
     fn propose_fee(&mut self, request: TransactionRequest) -> Result<u64> {
         self.propose_fee_policy(request, crate::confirmations_policy(self.network()))
     }
@@ -737,6 +900,15 @@ impl WebWallet {
         &mut self,
         request: TransactionRequest,
         policy: ConfirmationsPolicy,
+    ) -> Result<u64> {
+        self.propose_fee_funded(request, policy, orchard_spend_policy())
+    }
+
+    fn propose_fee_funded(
+        &mut self,
+        request: TransactionRequest,
+        policy: ConfirmationsPolicy,
+        spend_policy: SpendPolicy,
     ) -> Result<u64> {
         self.finalize_scan_trees()?;
         if self.scanned_height() == 0 {
@@ -757,7 +929,7 @@ impl WebWallet {
             &change_strategy,
             request,
             policy,
-            &orchard_spend_policy(),
+            &spend_policy,
             None,
             None,
         )

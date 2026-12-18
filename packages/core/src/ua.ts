@@ -8,7 +8,7 @@
  * Keep lockstep with `z_engine::keys::UaReceiverSet`.
  */
 
-export type UaReceiver = "orchard" | "sapling" | "p2pkh";
+export type UaReceiver = "orchard" | "sapling" | "p2pkh" | "pq-transparent";
 
 export type UaReceiverSet = "full" | "orchard" | "shielded";
 

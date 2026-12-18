@@ -98,6 +98,13 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
   supportsTexSend?: () => Promise<boolean>;
   maxSend: (to?: string) => Promise<string>;
   /**
+   * Transparent-pool-funded sends (pool-aware override). Shielded notes are
+   * never selected as inputs; multi-payment URIs are refused. Same
+   * reservation/durability contract as `proveSend`.
+   */
+  estimateFeeTransparentFunded?: (to: string, amountZec: string, memo?: string) => Promise<string>;
+  maxSendTransparentFunded?: (to?: string) => Promise<string>;
+  /**
    * PQ transparent surface (NU8+). `pqScan` needs no key material. `pqSign`
    * returns the reserve object: its `txHex` MUST be persisted before
    * broadcast; it is the only copy of the spend. v1 uses the index-0
@@ -107,6 +114,15 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
   pqScan?: (commitmentHex: string, historyJson: string) => Promise<string>;
   pqQuote?: (mnemonic: string, to: string, amountZat: string, scanJson: string, targetHeight: number) => Promise<string>;
   pqSign?: (mnemonic: string, to: string, amountZat: string, scanJson: string, targetHeight: number) => Promise<string>;
+  /**
+   * PQ transparent payments funded by scanned SHIELDED notes (not the PQ
+   * coin scan). Quote and sign are deterministic rebuilds of one proposal,
+   * exactly like `pqQuote`/`pqSign`; the sign output is the same
+   * reserve-first object. Notes are consumed under the wallet's spend
+   * anchor, so these fail if the trees or scan state are behind.
+   */
+  pqShieldedQuote?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => Promise<string>;
+  pqShieldedSign?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => Promise<string>;
   snapshotJson: (server: string, summaryOnly?: boolean) => Promise<string>;
   toSnapshot: () => Promise<Uint8Array>;
   persistenceSnapshot: (binary?: boolean) => Promise<{ bytes: Uint8Array; previewJson: string }>;
@@ -139,7 +155,7 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
    * transaction. Other sessions prove in the single-threaded prove worker.
    */
   prove?: (
-    kind: "send" | "sendTransparent" | "sendTex" | "shield",
+    kind: "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "shield",
     mnemonic: string,
     args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; thresholdZat?: number },
   ) => Promise<{ hex: string; txid?: string; steps?: Array<{ txid: string; hex: string }> }>;
@@ -171,7 +187,7 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
   seedHeld?: () => boolean;
   /** Worker only: prove on the worker's wallet with its held phrase. Sends no phrase. */
   proveWithHeldSeed?: (
-    kind: "send" | "sendTransparent" | "sendTex" | "shield",
+    kind: "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "shield",
     args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; thresholdZat?: number },
     options?: { dropAfter?: boolean },
   ) => Promise<{ hex: string; txid?: string; steps?: Array<{ txid: string; hex: string }> }>;
@@ -219,6 +235,9 @@ type WalletHandle = HardwareWalletHandle & {
   estimateTransparentFee?: (to: string, amountZec: string) => string;
   estimateTexFee?: (to: string, amountZec: string) => string;
   proveTransparentSend?: (mnemonic: string, to: string, amountZec: string, maxFeeZat?: string) => string;
+  proveSendTransparentFunded?: (mnemonic: string, to: string, amountZec: string, memo?: string) => string;
+  estimateFeeTransparentFunded?: (to: string, amountZec: string, memo?: string) => string;
+  maxSendTransparentFunded?: (to?: string) => string;
   proveTexSend?: (mnemonic: string, to: string, amountZec: string, maxFeeZat?: string) => string;
   maxSend?: (to?: string) => string;
   snapshotJson: (server: string) => string;
@@ -243,6 +262,8 @@ type WalletHandle = HardwareWalletHandle & {
   pqScan?: (commitmentHex: string, historyJson: string) => string;
   pqQuote?: (mnemonic: string, to: string, amountZat: string, scanJson: string, targetHeight: number) => string;
   pqSign?: (mnemonic: string, to: string, amountZat: string, scanJson: string, targetHeight: number) => string;
+  pqShieldedQuote?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => string;
+  pqShieldedSign?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => string;
 };
 
 function parseRawTxs(json: unknown): string[] {
@@ -484,6 +505,16 @@ export function localScanSession(
       if (typeof cur.maxSend !== "function") throw new Error("this wasm build cannot estimate max send");
       return cur.maxSend(to);
     },
+    estimateFeeTransparentFunded: async (to, amountZec, memo) => {
+      const cur = w();
+      if (typeof cur.estimateFeeTransparentFunded !== "function") throw new Error("this wasm build cannot estimate transparent-funded sends");
+      return cur.estimateFeeTransparentFunded(to, amountZec, memo);
+    },
+    maxSendTransparentFunded: async (to) => {
+      const cur = w();
+      if (typeof cur.maxSendTransparentFunded !== "function") throw new Error("this wasm build cannot estimate max transparent-funded send");
+      return cur.maxSendTransparentFunded(to);
+    },
     pqReceiver: async (mnemonic, targetHeight) => {
       const cur = w();
       if (typeof cur.pqReceiver !== "function") throw new Error("this wasm build has no PQ transparent support");
@@ -503,6 +534,16 @@ export function localScanSession(
       const cur = w();
       if (typeof cur.pqSign !== "function") throw new Error("this wasm build has no PQ transparent support");
       return cur.pqSign(mnemonic, to, amountZat, scanJson, targetHeight);
+    },
+    pqShieldedQuote: async (mnemonic, to, amountZat, targetHeight) => {
+      const cur = w();
+      if (typeof cur.pqShieldedQuote !== "function") throw new Error("this wasm build cannot quote shielded-input PQ payments");
+      return cur.pqShieldedQuote(mnemonic, to, amountZat, targetHeight);
+    },
+    pqShieldedSign: async (mnemonic, to, amountZat, targetHeight) => {
+      const cur = w();
+      if (typeof cur.pqShieldedSign !== "function") throw new Error("this wasm build cannot sign shielded-input PQ payments");
+      return cur.pqShieldedSign(mnemonic, to, amountZat, targetHeight);
     },
     snapshotJson: async (server, summaryOnly) => {
       const cur = w();
@@ -1158,6 +1199,14 @@ export function workerScanSession(): ScanSession | null {
       const data = await sessionRpc("maxSend", { to });
       return String(data.json ?? "{}");
     },
+    estimateFeeTransparentFunded: async (to, amountZec, memo) => {
+      const data = await sessionRpc("estimateFeeTransparentFunded", { to, amountZec, memo });
+      return String(data.json ?? data.data ?? "");
+    },
+    maxSendTransparentFunded: async (to) => {
+      const data = await sessionRpc("maxSendTransparentFunded", { to });
+      return String(data.json ?? "{}");
+    },
     pqReceiver: async (mnemonic, targetHeight) => {
       const data = await sessionRpc("pqReceiver", { mnemonic, targetHeight });
       return String(data.json ?? "{}");
@@ -1169,6 +1218,14 @@ export function workerScanSession(): ScanSession | null {
     pqQuote: async (mnemonic, to, amountZat, scanJson, targetHeight) => {
       const data = await sessionRpc("pqQuote", { mnemonic, to, amountZat, scanJson, targetHeight });
       return String(data.json ?? "{}");
+    },
+    pqShieldedQuote: async (mnemonic, to, amountZat, targetHeight) => {
+      const data = await sessionRpc("pqShieldedQuote", { mnemonic, to, amountZat, targetHeight });
+      return String(data.data ?? data.json ?? "");
+    },
+    pqShieldedSign: async (mnemonic, to, amountZat, targetHeight) => {
+      const data = await sessionRpc("pqShieldedSign", { mnemonic, to, amountZat, targetHeight });
+      return String(data.data ?? data.json ?? "");
     },
     pqSign: async (mnemonic, to, amountZat, scanJson, targetHeight) => {
       const data = await sessionRpc("pqSign", { mnemonic, to, amountZat, scanJson, targetHeight });
@@ -1287,7 +1344,7 @@ export function workerScanSession(): ScanSession | null {
     ...(multicore
       ? {
           prove: async (
-            kind: "send" | "sendTransparent" | "sendTex" | "shield",
+            kind: "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "shield",
             mnemonic: string,
             args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; thresholdZat?: number },
           ) => {

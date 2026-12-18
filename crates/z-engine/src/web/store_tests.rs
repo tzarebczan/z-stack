@@ -4285,3 +4285,95 @@ fn max_send_accepts_a_tex_destination_with_its_two_step_fee() {
         .max_send(Some("tmV1zYhR2xisn6VWdCNKHpeD4S7L1U1nPH6"))
         .is_err());
 }
+
+/// A transparent-funded send draws exclusively on UTXOs: no shielded note is
+/// spent even when notes exist, the inputs carry real signatures, and the
+/// payment fails cleanly once the transparent pool cannot cover it.
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn transparent_funded_send_spends_only_utxos_and_refuses_when_insufficient() {
+    let mut w = wallet();
+    let b1 = empty_block(1, vec![0; 32]);
+    let b2 = empty_block(2, b1.hash.clone());
+    w.apply_compact_blocks_blob(&super::super::encode_delimited([b1, b2]))
+        .unwrap();
+    w.apply_utxos_json(
+        r#"{"utxos":[{"txid":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","index":0,"script":"76a914d3c0870e8e13a9ec320f1280889127aa15a4c0a188ac","valueZat":625000000,"height":1,"address":"tmV1zYhR2xisn6VWdCNKHpeD4S7L1U1nPH6"}]}"#,
+    )
+    .unwrap();
+    crate::web::scan_address_fixture_structure(&mut w);
+    let own = w.unified_address().to_string();
+
+    // Fee estimation uses the same funded path.
+    let fee = w
+        .estimate_fee_transparent_funded(&own, "0.5", None)
+        .unwrap();
+    assert!(fee > 0, "transparent-funded fee: {fee}");
+
+    let raw = w
+        .prove_send_transparent_funded(REGTEST_FAUCET_MNEMONIC, &own, "0.5", None)
+        .unwrap();
+    let tx = Transaction::read(
+        &raw[..],
+        zcash_protocol::consensus::BranchId::for_height(&Network::Regtest, 3.into()),
+    )
+    .unwrap();
+    let transparent = tx.transparent_bundle().expect("transparent inputs present");
+    assert_eq!(transparent.vin.len(), 1, "exactly the one fixture UTXO");
+    assert!(
+        !transparent.vin[0].script_sig().0 .0.is_empty(),
+        "transparent input carries its signature"
+    );
+    verify_shielded_proof(&tx);
+    // The recipient amount leaves the wallet: outputs are the payment plus
+    // shielded change; nothing returns to the transparent pool.
+    assert!(
+        transparent.vout.is_empty(),
+        "transparent-funded change returns shielded"
+    );
+
+    // The transparent pool cannot cover this amount even though the shielded
+    // pool stays untouched and unused.
+    assert!(w
+        .prove_send_transparent_funded(REGTEST_FAUCET_MNEMONIC, &own, "9.0", None)
+        .is_err());
+
+    // Multi-payment URIs stay shielded-only even on the override path.
+    assert!(w
+        .prove_send_transparent_funded(
+            REGTEST_FAUCET_MNEMONIC,
+            "zcash:?address=x&amount=1",
+            "0.1",
+            None,
+        )
+        .is_err());
+}
+
+/// Max-send for the transparent pool quotes against UTXOs only, and a send
+/// that spent them all leaves a zero maximum.
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn max_send_transparent_funded_reflects_the_utxo_pool() {
+    let mut w = wallet();
+    let b1 = empty_block(1, vec![0; 32]);
+    let b2 = empty_block(2, b1.hash.clone());
+    w.apply_compact_blocks_blob(&super::super::encode_delimited([b1, b2]))
+        .unwrap();
+    w.apply_utxos_json(
+        r#"{"utxos":[{"txid":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","index":0,"script":"76a914d3c0870e8e13a9ec320f1280889127aa15a4c0a188ac","valueZat":625000000,"height":1,"address":"tmV1zYhR2xisn6VWdCNKHpeD4S7L1U1nPH6"}]}"#,
+    )
+    .unwrap();
+    crate::web::scan_address_fixture_structure(&mut w);
+    let (max, fee) = w
+        .max_send_transparent_funded(Some(&w.unified_address().to_string()))
+        .unwrap();
+    assert!(max > 0 && fee > 0, "max {max} fee {fee}");
+    assert!(max + fee <= 625_000_000, "{max} + {fee}");
+    // One input, one payment output, one shielded change: the exact maximum
+    // is the pool minus a fixed fee, and the loop converged on it.
+    assert_eq!(
+        max + fee,
+        625_000_000,
+        "transparent max spends the whole pool exactly"
+    );
+}

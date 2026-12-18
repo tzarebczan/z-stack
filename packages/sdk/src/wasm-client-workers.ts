@@ -156,7 +156,7 @@ export function workerCall(payload: Record<string, unknown>, transfer?: Transfer
 
 export function proveInWorker(req: Omit<ProveResult, "hex" | "txid" | "steps" | "snapshot"> & {
   snapshot: Uint8Array;
-  kind: "send" | "sendTransparent" | "sendTex" | "shield";
+  kind: "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "shield";
   mnemonic: string;
   to?: string;
   amountZec?: string;

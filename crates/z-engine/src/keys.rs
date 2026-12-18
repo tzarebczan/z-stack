@@ -63,6 +63,11 @@ pub enum UaReceiver {
     Orchard,
     Sapling,
     P2pkh,
+    /// ZIP-333 revision 2 quantum-safe transparent receiver. Payable only
+    /// through the PQ transparent payment API, never the standard shielded
+    /// proposal path.
+    #[serde(rename = "pq-transparent")]
+    PqTransparent,
 }
 
 impl UaReceiver {
@@ -71,6 +76,7 @@ impl UaReceiver {
             Self::Orchard => "orchard",
             Self::Sapling => "sapling",
             Self::P2pkh => "p2pkh",
+            Self::PqTransparent => "pq-transparent",
         }
     }
 }
@@ -276,6 +282,9 @@ pub fn inspect_address(encoded: &str) -> Result<InspectedAddress> {
             }
             if ua.transparent().is_some() {
                 receivers.push(UaReceiver::P2pkh);
+            }
+            if ua.has_pq_transparent() {
+                receivers.push(UaReceiver::PqTransparent);
             }
         }
         ZkAddress::Sapling(_) => receivers.push(UaReceiver::Sapling),

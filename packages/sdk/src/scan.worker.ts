@@ -73,6 +73,9 @@ type Wallet = HardwareWalletHandle & {
   estimateTransparentFee?: (to: string, amountZec: string) => string;
   estimateTexFee?: (to: string, amountZec: string) => string;
   proveTransparentSend?: (mnemonic: string, to: string, amountZec: string, maxFeeZat?: string) => string;
+  proveSendTransparentFunded?: (mnemonic: string, to: string, amountZec: string, memo?: string) => string;
+  estimateFeeTransparentFunded?: (to: string, amountZec: string, memo?: string) => string;
+  maxSendTransparentFunded?: (to?: string) => string;
   proveTexSend?: (mnemonic: string, to: string, amountZec: string, maxFeeZat?: string) => string;
   maxSend?: (to?: string) => string;
   proveSend?: (mnemonic: string, to: string, amountZec: string, memo?: string, maxFeeZat?: string, minConfirmations?: number) => string;
@@ -100,6 +103,8 @@ type Wallet = HardwareWalletHandle & {
   pqScan?: (commitmentHex: string, historyJson: string) => string;
   pqQuote?: (mnemonic: string, to: string, amountZat: string, scanJson: string, targetHeight: number) => string;
   pqSign?: (mnemonic: string, to: string, amountZat: string, scanJson: string, targetHeight: number) => string;
+  pqShieldedQuote?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => string;
+  pqShieldedSign?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => string;
 };
 
 type Req = {
@@ -135,7 +140,7 @@ type Req = {
   maxFeeZat?: string;
   minConfirmations?: number;
   memo?: string;
-  kind?: "send" | "sendTransparent" | "sendTex" | "shield";
+  kind?: "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "shield";
   thresholdZat?: number;
   regtestNu63Height?: number;
   regtestNu7Height?: number;
@@ -569,6 +574,18 @@ async function handle(msg: Req): Promise<void> {
         post({ id: msg.id, json: w.maxSend(msg.to) });
         return;
       }
+      case "estimateFeeTransparentFunded": {
+        const w = needWallet();
+        if (typeof w.estimateFeeTransparentFunded !== "function") throw new Error("this wasm build cannot estimate transparent-funded sends");
+        post({ id: msg.id, json: w.estimateFeeTransparentFunded(msg.to ?? "", msg.amountZec ?? "", msg.memo) });
+        return;
+      }
+      case "maxSendTransparentFunded": {
+        const w = needWallet();
+        if (typeof w.maxSendTransparentFunded !== "function") throw new Error("this wasm build cannot estimate max transparent-funded send");
+        post({ id: msg.id, json: w.maxSendTransparentFunded(msg.to) });
+        return;
+      }
       case "pqReceiver":
       case "pqQuote":
       case "pqSign": {
@@ -586,6 +603,16 @@ async function handle(msg: Req): Promise<void> {
         const w = needWallet();
         if (typeof w.pqScan !== "function") throw new Error("this wasm build has no PQ transparent support");
         post({ id: msg.id, json: w.pqScan(msg.commitmentHex ?? "", msg.historyJson ?? "[]") });
+        return;
+      }
+      case "pqShieldedQuote":
+      case "pqShieldedSign": {
+        const w = needWallet();
+        const json = msg.op === "pqShieldedQuote"
+          ? w.pqShieldedQuote?.(msg.mnemonic ?? "", msg.to ?? "", msg.amountZat ?? "", msg.targetHeight ?? 0)
+          : w.pqShieldedSign?.(msg.mnemonic ?? "", msg.to ?? "", msg.amountZat ?? "", msg.targetHeight ?? 0);
+        if (typeof json !== "string") throw new Error("this wasm build cannot make shielded-input PQ payments");
+        post({ id: msg.id, json });
         return;
       }
       case "prove": {

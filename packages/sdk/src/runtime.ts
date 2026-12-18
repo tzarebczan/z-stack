@@ -654,7 +654,7 @@ export function inspectAddress(encoded: string): InspectedAddress {
   const raw = fn(encoded);
   const receivers = (raw.receivers ?? []).filter(
     (r): r is InspectedAddress["receivers"][number] =>
-      r === "orchard" || r === "sapling" || r === "p2pkh",
+      r === "orchard" || r === "sapling" || r === "p2pkh" || r === "pq-transparent",
   );
   const kind = raw.kind as InspectedAddress["kind"];
   const network = raw.network as InspectedAddress["network"];

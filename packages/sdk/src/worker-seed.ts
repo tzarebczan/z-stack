@@ -79,7 +79,7 @@ export function createWorkerSeed() {
 
 export type WorkerSeed = ReturnType<typeof createWorkerSeed>;
 
-export type ProveKind = "send" | "sendTransparent" | "sendTex" | "shield";
+export type ProveKind = "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "shield";
 
 export type ProveRequest = {
   kind?: ProveKind;
@@ -97,6 +97,7 @@ export type ProvingWallet = {
   proveSend?: (mnemonic: string, to: string, amountZec: string, memo?: string, maxFeeZat?: string, minConfirmations?: number) => string;
   proveShield?: (mnemonic: string, thresholdZat: number) => string;
   proveTransparentSend?: (mnemonic: string, to: string, amountZec: string, maxFeeZat?: string) => string;
+  proveSendTransparentFunded?: (mnemonic: string, to: string, amountZec: string, memo?: string) => string;
   proveTexSend?: (mnemonic: string, to: string, amountZec: string, maxFeeZat?: string) => string;
 };
 
@@ -121,6 +122,8 @@ export function proveOnWallet(w: ProvingWallet, request: ProveRequest, mnemonic:
     ? w.proveShield?.(mnemonic, request.thresholdZat ?? 100_000)
     : request.kind === "sendTransparent"
       ? w.proveTransparentSend?.(mnemonic, request.to ?? "", request.amountZec ?? "0", request.maxFeeZat)
+    : request.kind === "sendTransparentFunded"
+      ? w.proveSendTransparentFunded?.(mnemonic, request.to ?? "", request.amountZec ?? "0", request.memo)
     : w.proveSend?.(mnemonic, request.to ?? "", request.amountZec ?? "0", request.memo, request.maxFeeZat, minConfirmations);
   if (typeof out !== "string") throw new Error("this wasm build cannot prove");
   const { hex, txid } = JSON.parse(out) as { hex?: string; txid?: string };

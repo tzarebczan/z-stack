@@ -779,6 +779,91 @@ export function createWasmClient(
       });
       return finishSpend(txid, operation, source);
     },
+    supportsTransparentFundedSend: async () => {
+      try {
+        if (!currentSession() && !(await loadIfNeeded())) return false;
+        return typeof session!.estimateFeeTransparentFunded === "function";
+      } catch {
+        return false;
+      }
+    },
+    sendTransparentFunded: async (to, amountZec, options) => {
+      if (!currentSession() && !(await loadIfNeeded())) throw WalletError.fromMessage("no wasm wallet");
+      const dest = to.trim();
+      if (dest.toLowerCase().startsWith("zcash:")) parseZip321(dest);
+      const operation = sessionOperation!;
+      const source = session!;
+      assertSource(operation, source);
+      if ((await snap()).hardware) throw new WalletError("hardware_unsupported", "Transparent-pool sends currently require a software wallet.");
+      const seed = requireSeed("send from the transparent balance");
+      const txid = await runtime.withOriginSpendLock(() => {
+        assertSource(operation, source);
+        return proveAndSubmit("sendTransparentFunded", seed, { to: dest, amountZec, memo: options?.memo },
+          () => options?.beforeBroadcast?.() ?? true, options?.beforeSubmit);
+      });
+      return finishSpend(txid, operation, source);
+    },
+    estimateFeeTransparentFunded: async (to, amountZec, memo) => {
+      if (!currentSession() && !(await loadIfNeeded())) throw WalletError.fromMessage("no wasm wallet");
+      const operation = sessionOperation!;
+      const source = session!;
+      assertSource(operation, source);
+      try {
+        await assertSpendingConsensus(transport, network, await source.scannedHeight(), runtime.requireBindings().consensusBranchId, operation.signal);
+        assertSource(operation, source);
+        if (typeof source.estimateFeeTransparentFunded !== "function") throw new Error("this wasm build cannot estimate transparent-funded sends");
+        const raw = await source.estimateFeeTransparentFunded(to.trim(), amountZec, memo);
+        assertSource(operation, source);
+        return parseFeeJson(raw);
+      } catch (e) { throw WalletError.fromUnknown(e); }
+    },
+    maxSendTransparentFunded: async (to) => {
+      if (!currentSession() && !(await loadIfNeeded())) throw WalletError.fromMessage("no wasm wallet");
+      try {
+        if (typeof session!.maxSendTransparentFunded !== "function") throw new Error("this wasm build cannot estimate max transparent-funded send");
+        const raw = await session!.maxSendTransparentFunded(to?.trim() || undefined);
+        return parseMaxJson(raw);
+      } catch (e) { throw WalletError.fromUnknown(e); }
+    },
+    pqShieldedQuote: async (mnemonic, to, amountZat, targetHeight) => {
+      if (!currentSession() && !(await loadIfNeeded())) throw WalletError.fromMessage("no wasm wallet");
+      const source = session!;
+      if (typeof source.pqShieldedQuote !== "function") throw new WalletError("unknown", "this wasm build cannot quote shielded-input quantum-safe payments");
+      try {
+        const raw = await source.pqShieldedQuote(mnemonic, to.trim(), String(amountZat), targetHeight);
+        return JSON.parse(raw) as { recipientZat: number; changeZat: number; feeZat: number; inputCount: number; pcztHex: string; sendMax?: boolean };
+      } catch (e) { throw WalletError.fromUnknown(e); }
+    },
+    pqShieldedSend: async (mnemonic, to, amountZat, targetHeight) => {
+      if (!currentSession() && !(await loadIfNeeded())) throw WalletError.fromMessage("no wasm wallet");
+      const operation = sessionOperation!;
+      const source = session!;
+      assertSource(operation, source);
+      if (typeof source.pqShieldedSign !== "function") throw new WalletError("unknown", "this wasm build cannot sign shielded-input quantum-safe payments");
+      if (!transport.submit) throw new WalletError("unknown", "this block transport cannot broadcast (use the loopback /lwd proxy)");
+      const signed = JSON.parse(await source.pqShieldedSign(mnemonic, to.trim(), String(amountZat), targetHeight)) as { txHex: string; txid: string };
+      // Reserve-first: identical contract to pqSend. The signed bytes are the
+      // only copy of the spend and must be durable before broadcast; the
+      // reserve clears once the spend is confirmed in scan.
+      const reserve = { txid: signed.txid, txHex: signed.txHex, targetHeight, createdAt: Date.now() };
+      await walletTransaction("readwrite", (tx) => {
+        tx.store.put(reserve, `pq-reserve:${signed.txid}`);
+        tx.request(tx.store.get("pq-reserve:index"), (indexValue: unknown) => {
+          const index = Array.isArray(indexValue) ? (indexValue as string[]) : [];
+          if (!index.includes(signed.txid)) index.push(signed.txid);
+          tx.store.put(index, "pq-reserve:index");
+          tx.result(undefined);
+        });
+      });
+      assertSource(operation, source);
+      let outcome: string;
+      try {
+        outcome = await transport.submit(signed.txHex, operation.signal);
+      } catch (error) {
+        throw new WalletError("broadcast_failed", `pq_broadcast_uncertain:${signed.txid}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      return { txid: signed.txid, outcome };
+    },
     estimateTransparentFee: async (to, amountZec) => {
       const ready = await transparentSendSource();
       if (!ready?.supported) throw new Error("transparent swap outputs are unavailable for this wallet or WASM build");

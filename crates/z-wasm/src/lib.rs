@@ -915,6 +915,84 @@ impl WasmWallet {
         Ok(serde_json::json!({ "txid": txid, "hex": hex }).to_string())
     }
 
+    /// Send funded entirely by transparent UTXOs, for the pool-aware send
+    /// flow's explicit user override. Shielded notes never join the inputs
+    /// and multi-payment URIs are refused. Returns `{ txid, hex }`.
+    #[wasm_bindgen(js_name = proveSendTransparentFunded)]
+    pub fn prove_send_transparent_funded(
+        &mut self,
+        mnemonic: &str,
+        to: &str,
+        amount_zec: &str,
+        memo: Option<String>,
+    ) -> Result<String, JsValue> {
+        let raw = self
+            .inner
+            .prove_send_transparent_funded(mnemonic, to, amount_zec, memo.as_deref())
+            .map_err(js_err)?;
+        let txid = self.inner.raw_txid(&raw).map_err(js_err)?;
+        let hex = z_engine::web::to_hex(&raw);
+        Ok(serde_json::json!({ "txid": txid, "hex": hex }).to_string())
+    }
+
+    /// ZIP-317 fee for a transparent-UTXO-funded send.
+    #[wasm_bindgen(js_name = estimateFeeTransparentFunded)]
+    pub fn estimate_fee_transparent_funded(
+        &mut self,
+        to: &str,
+        amount_zec: &str,
+        memo: Option<String>,
+    ) -> Result<String, JsValue> {
+        let fee = self
+            .inner
+            .estimate_fee_transparent_funded(to, amount_zec, memo.as_deref())
+            .map_err(js_err)?;
+        Ok(fee.to_string())
+    }
+
+    /// Max transparent-funded sendable (own UA if `to` is empty).
+    /// Returns `{ maxSendZat, maxSendZec, feeZat, feeZec }`.
+    #[wasm_bindgen(js_name = maxSendTransparentFunded)]
+    pub fn max_send_transparent_funded(&mut self, to: Option<String>) -> Result<String, JsValue> {
+        let dest = to.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let (max, fee) = self
+            .inner
+            .max_send_transparent_funded(dest)
+            .map_err(js_err)?;
+        Ok(z_engine::max_send_json(max, fee).to_string())
+    }
+
+    /// Quote a payment from shielded notes through the PQ transparent
+    /// payment API. Zero amount is the send-max sentinel. Returns the review
+    /// amounts plus the unsigned PCZT `pqShieldedSign` consumes.
+    #[wasm_bindgen(js_name = pqShieldedQuote)]
+    pub fn pq_shielded_quote(
+        &mut self,
+        mnemonic: &str,
+        to: &str,
+        amount_zat: u64,
+        target_height: u32,
+    ) -> Result<String, JsValue> {
+        self.inner
+            .pq_shielded_quote(mnemonic, to, amount_zat, target_height)
+            .map_err(js_err)
+    }
+
+    /// Sign a confirmed shielded-input PQ quote. The signed transaction
+    /// bytes are the reserve-first recovery object, exactly like `pqSign`.
+    #[wasm_bindgen(js_name = pqShieldedSign)]
+    pub fn pq_shielded_sign(
+        &mut self,
+        mnemonic: &str,
+        to: &str,
+        amount_zat: u64,
+        target_height: u32,
+    ) -> Result<String, JsValue> {
+        self.inner
+            .pq_shielded_sign(mnemonic, to, amount_zat, target_height)
+            .map_err(js_err)
+    }
+
     #[wasm_bindgen(js_name = applyUtxos)]
     pub fn apply_utxos(&mut self, json: &str) -> Result<u32, JsValue> {
         self.inner.apply_utxos_json(json).map_err(js_err)
