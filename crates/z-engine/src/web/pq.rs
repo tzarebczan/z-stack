@@ -27,10 +27,9 @@ use zakura_pq_keys::{
 };
 use zcash_client_backend::data_api::read_history_transaction;
 use zcash_client_backend::pq_transparent::payment::{
-    propose, Change, Destination, PaymentAmount, SelectedCoin,
+    propose, Change, PaymentAmount, SelectedCoin,
 };
 use zcash_client_backend::pq_transparent::PqTransparentReceiver;
-use zcash_keys::keys::UnifiedSpendingKey;
 use zcash_primitives::transaction::fees::zip317 as prim_zip317;
 use zcash_primitives::transaction::pq::pczt::KeyOrigin;
 use zcash_primitives::transaction::v7::pq_outpoint;
@@ -101,6 +100,12 @@ pub struct PqCoin {
     pub value_zat: u64,
     pub height: u32,
     pub spent: bool,
+    /// Display-order txid of the transaction in this window whose PQ input
+    /// consumed the coin. A reserve created before broadcast confirms itself
+    /// by matching this, so a confirmed spend is never resubmitted and a
+    /// resubmitted spend is never confused with a rebuild.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub spent_by: Option<String>,
 }
 
 /// Result of scanning the full receiver history window.
@@ -139,6 +144,16 @@ fn parse_tx(bytes: &[u8], network: &Network, target: BlockHeight) -> Result<Tran
     })
 }
 
+/// Resolve a payment address into the payment proposal's recipient.
+///
+/// Transparent, PQ transparent and Orchard-bearing unified recipients are
+/// payable. `from_payment_address` returns `None` for every unified address
+/// with a payable shielded receiver; that `None` is the library's parsing
+/// split, not a spending restriction: `propose` constructs and prices
+/// Ironwood outputs for transparent-coin inputs, and the PCZT flow proves
+/// them at signing time. Sapling recipients stay out of scope — there is no
+/// Sapling prover in this wallet — as do Orchard-encoded recipients and any
+/// address with expiry metadata.
 /// The key record for external index 0: v1 watches exactly this key.
 fn key_record_zero(
     seed: &SecretVec<u8>,
@@ -225,8 +240,8 @@ impl crate::web::WebWallet {
         let parse_branch = branch_target.unwrap_or(BlockHeight::from_u32(1));
         let mut coins: Vec<PqCoin> = Vec::new();
         let mut funding: Vec<(String, Vec<u8>, Vec<u32>)> = Vec::new(); // txid display, bytes, outpoint indices
-        let mut spent_outpoints: std::collections::HashSet<(String, u32)> =
-            std::collections::HashSet::new();
+        let mut spent_outpoints: std::collections::HashMap<(String, u32), String> =
+            std::collections::HashMap::new();
         for row in &rows {
             let bytes = unhex(&row.tx_hex)?;
             let tx = parse_tx(&bytes, &self.network(), parse_branch)?;
@@ -243,6 +258,7 @@ impl crate::web::WebWallet {
                                 value_zat: out.value().into_u64(),
                                 height: row.height,
                                 spent: false,
+                                spent_by: None,
                             });
                             funding.push((txid_display.clone(), bytes.clone(), vec![outpoint.n()]));
                         }
@@ -254,15 +270,16 @@ impl crate::web::WebWallet {
                     let txid_bytes: &[u8] = op.hash();
                     let mut rev = txid_bytes.to_vec();
                     rev.reverse();
-                    spent_outpoints.insert((to_hex(&rev), op.n()));
+                    spent_outpoints.insert((to_hex(&rev), op.n()), txid_display.clone());
                 }
             }
         }
         let mut spendable = 0u64;
         let mut funding_hex_out: Vec<String> = Vec::new();
         for coin in coins.iter_mut() {
-            if spent_outpoints.contains(&(coin.txid.clone(), coin.outpoint_n)) {
+            if let Some(spender) = spent_outpoints.get(&(coin.txid.clone(), coin.outpoint_n)) {
                 coin.spent = true;
+                coin.spent_by = Some(spender.clone());
             } else {
                 spendable = spendable.saturating_add(coin.value_zat);
                 if let Some((_, bytes, _)) = funding.iter().find(|(t, _, _)| t == &coin.txid) {
@@ -293,13 +310,7 @@ impl crate::web::WebWallet {
         Vec<Transaction>,
         zakura_pq_keys::PqPublicKeyRecord,
     )> {
-        let recipient = Destination::from_payment_address(&self.network(), target, to)
-            .map_err(|e| failed(format!("pq_recipient: {e:?}")))?
-            .ok_or_else(|| {
-                failed(
-                    "pq_recipient_shielded: use the reviewed payment flow for shielded recipients",
-                )
-            })?;
+        let recipient = crate::pq_recipient::resolve_pq_recipient(&self.network(), target, to)?;
         let seed = seed_from_mnemonic(mnemonic)?;
         let key = key_record_zero(&seed, &self.network(), self.account_index(), target)?;
         let commitment = {
@@ -367,13 +378,22 @@ impl crate::web::WebWallet {
             Zatoshis::from_u64(marginal_fee(&self.network(), target))
                 .map_err(|_| failed("pq_amount_invalid"))?,
         );
-        let value = Zatoshis::from_u64(amount_zat).map_err(|_| failed("pq_amount_invalid"))?;
+        // Zero is the send-max sentinel: every selected coin is spent and the
+        // recipient receives inputs minus the exact fee, so no transparent
+        // change output is created at all — the canonical self-shield shape.
+        let payment_amount = if amount_zat == 0 {
+            PaymentAmount::Max
+        } else {
+            PaymentAmount::Exact(
+                Zatoshis::from_u64(amount_zat).map_err(|_| failed("pq_amount_invalid"))?,
+            )
+        };
         let quote = propose(
             &self.network(),
             target,
             &selected,
             &recipient,
-            PaymentAmount::Exact(value),
+            payment_amount,
             change.as_ref(),
             &rule,
         )
@@ -400,7 +420,8 @@ impl crate::web::WebWallet {
             "recipientZat": quote.recipient_value.into_u64(),
             "changeZat": quote.change_value.into_u64(),
             "feeZat": quote.fee.into_u64(),
-            "inputCount": 0usize,
+            "inputCount": scan.coins.iter().filter(|c| !c.spent).count(),
+            "sendMax": amount_zat == 0,
             "pcztHex": to_hex(&quote.pczt.serialize()),
         }))
         .map_err(|e| failed(format!("pq quote encode: {e}")))?)
@@ -431,6 +452,21 @@ impl crate::web::WebWallet {
         reply
             .verify_spent_coins(&funding)
             .map_err(|e| failed(format!("pq coins verification: {e:?}")))?;
+        // Shielded outputs of the payment are proven here, in the same session
+        // as the signatures: the wallet plays the IO Finalizer and Prover
+        // roles before signing, exactly as the upstream shielding reference
+        // does. `prove` is a no-op when the payment has no Ironwood bundle, so
+        // transparent-only payments are unchanged.
+        reply
+            .finalize_io()
+            .map_err(|e| failed(format!("pq io finalize: {e:?}")))?;
+        let pk = zcash_primitives::transaction::builder::cached_orchard_proving_key(
+            orchard::circuit::OrchardCircuitVersion::PostNu6_3,
+        )
+        .map_err(|e| failed(format!("pq proving key: {e:?}")))?;
+        reply
+            .prove(&pk)
+            .map_err(|e| failed(format!("pq proving: {e:?}")))?;
         let mut signer = SeedPqSigner::new(&seed, &self.network(), target)
             .map_err(|e| failed(format!("pq_signer: {e}")))?;
         reply
@@ -590,5 +626,74 @@ mod tests {
             "at least one authorized PQ input"
         );
         assert!(parts.outputs().len() >= 2, "payment + change");
+    }
+
+    #[test]
+    fn pq_sign_pays_a_shielded_recipient_with_a_verified_proof() {
+        let w = wallet();
+        let receiver: serde_json::Value =
+            serde_json::from_str(&w.pq_receiver_encoded(REGTEST_FAUCET_MNEMONIC, 242).unwrap())
+                .unwrap();
+        let commitment = receiver["commitmentHex"].as_str().unwrap().to_string();
+        let scan_json = w.pq_scan(&commitment, HISTORY_JSON).unwrap();
+        // Shield: pay the wallet's own unified address, whose Orchard receiver
+        // the resolution must map to an Ironwood output.
+        let to = w.unified_address().to_string();
+        assert!(
+            zcash_keys::address::Address::decode(&w.network(), &to)
+                .and_then(|a| match a {
+                    zcash_keys::address::Address::Unified(ua) => ua.orchard().copied(),
+                    _ => None,
+                })
+                .is_some(),
+            "test wallet unified address carries an Orchard receiver"
+        );
+        let quote: serde_json::Value = serde_json::from_str(
+            &w.pq_quote(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, &scan_json, 242).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(quote["recipientZat"].as_u64().unwrap(), 50_000_000);
+        assert!(
+            quote["inputCount"].as_u64().unwrap() >= 1,
+            "quote reports the spent coin count"
+        );
+        let signed: serde_json::Value = serde_json::from_str(
+            &w.pq_sign(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, &scan_json, 242).unwrap(),
+        )
+        .unwrap();
+        let tx_hex = signed["txHex"].as_str().unwrap();
+        let bytes = (0..tx_hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&tx_hex[i..i + 2], 16).unwrap())
+            .collect::<Vec<_>>();
+        let tx = read_history_transaction(&bytes, BranchId::Nu8).unwrap();
+        // The payment's Ironwood output carries a proven, extractable action;
+        // extraction in pq_sign already verified the binding signature, so a
+        // missing proof could never reach this point — still, prove the proof
+        // verifies against the NU8 circuit's verifying key.
+        // Send-max shielding (amount 0) has no transparent change output at
+        // all: the recipient receives everything minus the exact fee.
+        let max_quote: serde_json::Value = serde_json::from_str(
+            &w.pq_quote(REGTEST_FAUCET_MNEMONIC, &to, 0, &scan_json, 242).unwrap(),
+        )
+        .unwrap();
+        assert!(max_quote["sendMax"].as_bool().unwrap());
+        assert_eq!(max_quote["changeZat"].as_u64().unwrap(), 0);
+        assert!(max_quote["recipientZat"].as_u64().unwrap() > 0);
+
+        let bundle = tx.ironwood_bundle().expect("shielded payment bundle");
+        assert!(
+            !bundle.actions().is_empty(),
+            "Ironwood actions carry the shielded recipient output"
+        );
+        let vk = orchard::circuit::VerifyingKey::build(bundle.bundle_version().circuit_version());
+        bundle
+            .verify_proof(&vk)
+            .expect("the extracted Ironwood proof verifies");
+        // Transparent change of the spent coins is a PQ transparent output
+        // back to the spent key; the payment never mixes transparent change
+        // with a shielded recipient.
+        let parts = tx.pq_parts().expect("v7 pq parts");
+        assert!(!parts.inputs().is_empty());
     }
 }

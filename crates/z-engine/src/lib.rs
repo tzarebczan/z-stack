@@ -23,6 +23,7 @@ pub mod keys;
 #[cfg(feature = "hardware")]
 pub mod ledger;
 pub(crate) mod offload;
+pub(crate) mod pq_recipient;
 pub mod scan;
 mod scan_keys;
 #[cfg(feature = "transparent-pir")]

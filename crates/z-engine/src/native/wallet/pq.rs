@@ -19,7 +19,7 @@ use zakura_pq_keys::{PqSignRequest, PqSigner, SeedPqSigner};
 use zcash_client_backend::{
     pq_transparent::{
         self as pq_payment_api,
-        payment::{Change, Destination, PaymentAmount, SelectedCoin},
+        payment::{Change, PaymentAmount, SelectedCoin},
     },
     proto::service::compact_tx_streamer_client::CompactTxStreamerClient,
 };
@@ -421,21 +421,14 @@ impl NativeWallet {
     }
 
     /// Quote a payment from PQ transparent and legacy transparent coins to `to`.
-    /// `amount == None` is send-max. The recipient must be a legacy transparent
-    /// address or a unified address whose only payable receiver is PQ
-    /// transparent; shielded recipients go through the ordinary reviewed
-    /// payment flow instead.
+    /// `amount == None` is send-max. The recipient may be a legacy transparent
+    /// address, a PQ transparent receiver, or a unified address with an Orchard
+    /// receiver, which is paid into the Ironwood pool without a memo.
     pub fn pq_quote(&self, to: &str, amount: Option<u64>) -> Result<PqQuote> {
         let (mut db, account) = self.open_pq_db()?;
         let target = self.pq_target(&db)?;
         self.check_nu8(target)?;
-        let recipient = Destination::from_payment_address(&self.network, target, to)
-            .map_err(|e| failed(&format!("pq_recipient: {e:?}")))?
-            .ok_or_else(|| {
-                failed(
-                    "pq_recipient_shielded: use the reviewed payment flow for shielded recipients",
-                )
-            })?;
+        let recipient = crate::pq_recipient::resolve_pq_recipient(&self.network, target, to)?;
         let (selected, _funding, _legacy) = self.select_inputs(&mut db, account, target)?;
         if selected.is_empty() {
             return Err(failed("pq_insufficient_funds"));
@@ -496,13 +489,7 @@ impl NativeWallet {
         let (mut db, account) = self.open_pq_db()?;
         let target = self.pq_target(&db)?;
         self.check_nu8(target)?;
-        let recipient = Destination::from_payment_address(&self.network, target, to)
-            .map_err(|e| failed(&format!("pq_recipient: {e:?}")))?
-            .ok_or_else(|| {
-                failed(
-                    "pq_recipient_shielded: use the reviewed payment flow for shielded recipients",
-                )
-            })?;
+        let recipient = crate::pq_recipient::resolve_pq_recipient(&self.network, target, to)?;
         let (selected, funding, legacy) = self.select_inputs(&mut db, account, target)?;
         if selected.is_empty() {
             return Err(failed("pq_insufficient_funds"));
@@ -564,6 +551,18 @@ impl NativeWallet {
                 .map_err(|e| failed(&format!("pq pczt: {e:?}")))?;
             pczt.verify_spent_coins(&funding)
                 .map_err(|e| failed(&format!("pq coins verification: {e:?}")))?;
+            // Shielded outputs (an Ironwood recipient or Ironwood change) are
+            // proven in this same session before signing: the wallet plays the
+            // IO Finalizer and Prover roles, exactly as upstream's shielding
+            // reference does. Both are no-ops for transparent-only payments.
+            pczt.finalize_io()
+                .map_err(|e| failed(&format!("pq io finalize: {e:?}")))?;
+            let pk = zcash_primitives::transaction::builder::cached_orchard_proving_key(
+                orchard::circuit::OrchardCircuitVersion::PostNu6_3,
+            )
+            .map_err(|e| failed(&format!("pq proving key: {e:?}")))?;
+            pczt.prove(&pk)
+                .map_err(|e| failed(&format!("pq proving: {e:?}")))?;
             let usk = UnifiedSpendingKey::from_seed(
                 &self.network,
                 seed.expose_secret(),

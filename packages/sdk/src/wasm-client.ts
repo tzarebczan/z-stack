@@ -850,9 +850,41 @@ export function createWasmClient(
       try {
         const raw = await source.pqScan(commitmentHex.trim(), JSON.stringify(rows));
         return JSON.parse(raw) as {
-          coins: Array<{ txid: string; outpointN: number; height: number; valueZat: number; spent: boolean }>;
+          coins: Array<{ txid: string; outpointN: number; height: number; valueZat: number; spent: boolean; spentBy?: string }>;
           fundingTxsHex: string[];
           spendableZat: number;
+        };
+      } catch (e) { throw WalletError.fromUnknown(e); }
+    },
+    /**
+     * Quote a PQ transparent payment for review: recipient, spent-key change,
+     * fee and input count, without signing or broadcasting anything.
+     * `amountZat` of 0 is send-max: every scanned coin is spent, change is
+     * always zero, and the recipient receives inputs minus the exact fee. Same
+     * v1 input rules as `pqSend`; the scan is re-read whole, so the numbers
+     * are as fresh as the history the transport just served. Shielded
+     * recipients are paid into the Ironwood pool without a memo.
+     */
+    pqQuote: async (mnemonic, to, amountZat, targetHeight) => {
+      if (!currentSession() && !(await loadIfNeeded())) throw WalletError.fromMessage("no wasm wallet");
+      const source = session!;
+      if (typeof source.pqReceiver !== "function" || typeof source.pqQuote !== "function") {
+        throw new WalletError("unknown", "this wasm build has no PQ transparent support");
+      }
+      const fetchRows = transport.tAddressTransactions;
+      if (!fetchRows) throw new WalletError("unknown", "this block transport cannot serve transparent address history");
+      try {
+        const receiver = JSON.parse(await source.pqReceiver(mnemonic, targetHeight)) as { watchAddress: string; commitmentHex: string };
+        const rows = await fetchRows(receiver.watchAddress);
+        const scanJson = await source.pqScan!(receiver.commitmentHex, JSON.stringify(rows));
+        const raw = await source.pqQuote(mnemonic, to.trim(), String(amountZat), scanJson, targetHeight);
+        return JSON.parse(raw) as {
+          recipientZat: number;
+          changeZat: number;
+          feeZat: number;
+          inputCount: number;
+          pcztHex: string;
+          sendMax?: boolean;
         };
       } catch (e) { throw WalletError.fromUnknown(e); }
     },

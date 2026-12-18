@@ -505,7 +505,7 @@ export type WasmClient = Omit<EngineClient, "getWallet"> & {
   pqReceive(mnemonic: string, targetHeight: number): Promise<{ unifiedAddress: string; watchAddress: string; commitmentHex: string }>;
   /** Scan the transparent-address history for PQ coins. No key material needed. */
   pqScan(watchAddress: string, commitmentHex: string): Promise<{
-    coins: Array<{ txid: string; outpointN: number; height: number; valueZat: number; spent: boolean }>;
+    coins: Array<{ txid: string; outpointN: number; height: number; valueZat: number; spent: boolean; spentBy?: string }>;
     fundingTxsHex: string[];
     spendableZat: number;
   }>;
@@ -516,6 +516,8 @@ export type WasmClient = Omit<EngineClient, "getWallet"> & {
    * with `pqResubmit` — never rebuilt (hash-based signatures are single-use).
    */
   pqSend(mnemonic: string, to: string, amountZat: string | number, targetHeight: number): Promise<{ txid: string; outcome: string }>;
+  /** Quote a PQ transparent payment for review (recipient, change, fee, input count) without signing. */
+  pqQuote(mnemonic: string, to: string, amountZat: string | number, targetHeight: number): Promise<{ recipientZat: number; changeZat: number; feeZat: number; inputCount: number; pcztHex: string; sendMax?: boolean }>;
   /** Persisted unconfirmed PQ spends. */
   pqReserves(): Promise<Array<{ txid: string; txHex: string; targetHeight: number; createdAt: number }>>;
   /** Re-broadcast a reserved PQ spend's exact bytes. */
