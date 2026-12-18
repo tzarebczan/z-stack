@@ -111,6 +111,9 @@ they can be cached forever.
 | `wallet.supportsTransparentSend()` | Probes the loaded browser engine for explicit transparent swap-output support; it does not prove ownership, funds or signing readiness. Hardware wallets return false; the native client does not expose this method. |
 | `wallet.estimateTransparentFee(to, amountZec)` | Low-level fee preparation for one bare, network-correct P2PKH/P2SH output funded from shielded notes. |
 | `wallet.sendTransparent(to, amountZec, { maxFeeZat, beforeBroadcast }?)` | Low-level software-wallet transparent output; exposes its public destination and amount while keeping change shielded. See the restrictions below. |
+| `wallet.supportsTexSend()` | Probes TEX capability: the build can prove ZIP-320 sends and the account is not hardware-backed. Wallets restored from an Orchard-only UFVK still fail closed at prove time. |
+| `wallet.estimateTexFee(to, amountZec)` | ZIP-317 fee spanning both steps of a ZIP-320 TEX send. |
+| `wallet.sendTex(to, amountZec, { maxFeeZat, beforeBroadcast, beforeSubmit }?)` | Compliant two-step TEX send: shielded → ephemeral transparent → TEX. Returns `{ …snapshot, txid, txids }` with `txids` in broadcast order; `beforeSubmit` receives the same `txids`. Any partial step-2 failure keeps the durable bundle without rolling back an accepted step 1. No memos. The native loopback bridge submits both steps inside the engine process and rejects browser review hooks. |
 | `wallet.shield(thresholdZat?, { signal, beforeBroadcast }?)` | Moves transparent funds into the shielded pool. Browser cancellation hooks are checked before submission; native clients reject these hooks. |
 | `wallet.forget()` | Deletes this device's wallet. Passkeys are kept unless `{ passkey: true }`. |
 

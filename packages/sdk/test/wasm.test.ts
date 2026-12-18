@@ -262,6 +262,13 @@ test("wasm wallet: snapshot, history, orchard prove", async (t) => {
   assert.equal(client.unlockPolicy(), "session");
   assert.equal(client.hasSpendingSeed(), true);
   assert.equal(await client.supportsTransparentSend(), true);
+  assert.equal(await client.supportsTexSend(), true);
+  // Valid ZIP-320 regtest TEX for the 0x03*20 pubkey hash.
+  const texRegtest = "texregtest1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrn69j88";
+  await assert.rejects(client.estimateTexFee(w.unifiedAddress, "0.1"), /TEX/i);
+  await assert.rejects(client.estimateTexFee(texRegtest, "0"), /greater than zero/i);
+  await assert.rejects(client.estimateTexFee(texRegtest, "0.1"), /sync required|insufficient/i);
+  await assert.rejects(client.sendTex(w.unifiedAddress, "0.1"), /TEX/i);
   await assert.rejects(client.estimateTransparentFee(w.unifiedAddress, "0.1"), /bare transparent|P2PKH|P2SH/i);
   await assert.rejects(client.estimateTransparentFee(REGTEST_FAUCET_TRANSPARENT, "0"), /greater than zero/i);
   await assert.rejects(client.estimateTransparentFee(`zcash:${REGTEST_FAUCET_TRANSPARENT}?amount=0.1`, "0.1"), /transparent|invalid/i);
