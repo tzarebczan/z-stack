@@ -34,17 +34,18 @@ export type SpendSeed = string | typeof WORKER_HELD_SEED;
 /** Software and hardware spend reservations, proving and broadcast. */
 export function createSpendingController(ctx: Pick<WasmClientContext, "network" | "sessionOperation" | "currentSession" | "loadIfNeeded" | "session" | "snap" | "assertSource" | "disposing" | "refreshIfStale" | "transport" | "stateEpoch" | "savedKeySeen" | "persist" | "beginReservationDrain" | "adoptSaved" | "bus" | "unlockPolicy" | "spendingSeed" | "hasSeed" | "seedHome" | "dropWorkerSeed" | "disposeWaits" | "storageGeneration" | "bindLocal" | "applyLoaded" | "copyLegacy" | "refreshMempool">) {
 
-  async function transparentSendSource(): Promise<{ source: ScanSession; operation: WalletOperation; supported: boolean } | null> {
+  async function transparentSendSource(): Promise<{ source: ScanSession; operation: WalletOperation; supported: boolean; texSupported: boolean } | null> {
     const operation = ctx.sessionOperation ?? captureWalletOperation();
     if (!ctx.currentSession() && !(await ctx.loadIfNeeded())) return null;
     operation.assertCurrent();
     const source = ctx.session!;
     const wallet = await ctx.snap();
     ctx.assertSource(operation, source);
-    if (wallet.hardware) return { source, operation, supported: false };
+    if (wallet.hardware) return { source, operation, supported: false, texSupported: false };
     const supported = await source.supportsTransparentSend?.() ?? false;
+    const texSupported = await source.supportsTexSend?.() ?? false;
     ctx.assertSource(operation, source);
-    return { source, operation, supported };
+    return { source, operation, supported, texSupported };
   }
 
   function proveAndSubmit(

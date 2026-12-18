@@ -4085,3 +4085,200 @@ fn orchard_only_ufvk_wallet_refuses_a_tex_send_without_changing_state() {
     );
     assert_eq!(shielded_available(&w.balance()), 50_000_000);
 }
+
+/// Positive ZIP-320 TEX send: exactly two steps in broadcast order, step 2
+/// spends step 1's ephemeral transparent output and pays the exact TEX
+/// recipient, both steps are durable pending transactions, and the fee cap
+/// spans both steps.
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn tex_send_builds_a_linked_two_step_bundle_for_the_exact_recipient() {
+    use transparent::address::TransparentAddress;
+    use zcash_address::{ToAddress, ZcashAddress};
+
+    let recipient_hash = [7u8; 20];
+    let tex = ZcashAddress::from_tex(NetworkType::Regtest, recipient_hash).to_string();
+    let (mut w, funded) = funded_wallet();
+    let fee = w.estimate_tex_fee(&tex, "0.1").unwrap();
+    assert!(fee > 0);
+    // The approved maximum is enforced against the whole two-step proposal,
+    // before anything is proved or reserved.
+    let before = w.to_snapshot().unwrap();
+    assert!(w
+        .prove_tex_send(REGTEST_FAUCET_MNEMONIC, &tex, "0.1", Some(fee - 1))
+        .unwrap_err()
+        .to_string()
+        .contains("approved maximum"));
+    assert_eq!(w.to_snapshot().unwrap(), before);
+
+    let raws = w
+        .prove_tex_send(REGTEST_FAUCET_MNEMONIC, &tex, "0.1", Some(fee))
+        .unwrap();
+    assert_eq!(raws.len(), 2, "TEX send is exactly two transactions");
+
+    let read = |raw: &[u8]| {
+        Transaction::read(
+            raw,
+            zcash_protocol::consensus::BranchId::for_height(
+                &Network::Regtest,
+                BlockHeight::from_u32(w.scanned_height + 1),
+            ),
+        )
+        .unwrap()
+    };
+    let deshield = read(&raws[0]);
+    let delivery = read(&raws[1]);
+
+    // Step 1 deshields from shielded notes into one ephemeral transparent output.
+    assert!(
+        deshield.orchard_bundle().is_some() || deshield.ironwood_bundle().is_some(),
+        "step 1 spends shielded notes"
+    );
+    let step1_transparent = deshield
+        .transparent_bundle()
+        .expect("step 1 carries the ephemeral transparent output");
+    assert!(
+        step1_transparent.vin.is_empty(),
+        "step 1 has no transparent inputs"
+    );
+    assert_eq!(step1_transparent.vout.len(), 1);
+    let ephemeral = &step1_transparent.vout[0];
+    let ephemeral_value = u64::from(ephemeral.value());
+    assert!(
+        ephemeral_value > 10_000_000,
+        "the ephemeral output funds the payment and step 2's fee"
+    );
+
+    // Step 2 spends exactly that output and pays the exact recipient.
+    let step2_transparent = delivery
+        .transparent_bundle()
+        .expect("step 2 is a transparent transaction");
+    assert!(
+        delivery.orchard_bundle().is_none() && delivery.ironwood_bundle().is_none(),
+        "step 2 carries no shielded bundle"
+    );
+    assert_eq!(step2_transparent.vin.len(), 1, "step 2 spends one input");
+    let input = &step2_transparent.vin[0];
+    assert_eq!(
+        input.prevout().txid().as_ref(),
+        deshield.txid().as_ref(),
+        "step 2 spends step 1's transaction"
+    );
+    assert_eq!(input.prevout().n(), 0, "step 2 spends the ephemeral output");
+    assert_eq!(step2_transparent.vout.len(), 1, "step 2 pays one output");
+    let paid = &step2_transparent.vout[0];
+    assert_eq!(
+        paid.recipient_address(),
+        Some(TransparentAddress::PublicKeyHash(recipient_hash)),
+        "step 2 pays the exact TEX recipient hash"
+    );
+    assert_eq!(u64::from(paid.value()), 10_000_000);
+    // Step 2's transparent fee is exactly the ephemeral remainder beyond the
+    // payment; it is positive and strictly below the two-step total.
+    let step2_fee = ephemeral_value - 10_000_000;
+    assert!(step2_fee > 0, "step 2 pays a transparent fee");
+    assert!(step2_fee < fee, "total fee also covers step 1");
+
+    // Both steps are durable pending transactions in broadcast order.
+    for raw in &raws {
+        let tx = read(raw);
+        assert!(
+            w.pending_txs.contains_key(&tx.txid()),
+            "every step is recorded pending"
+        );
+    }
+    assert_eq!(
+        shielded_available(&w.balance()),
+        0,
+        "the funded note is reserved"
+    );
+    assert!(funded > 10_000_000);
+}
+
+/// TEX rejects non-TEX destinations, zero amounts and other networks before
+/// any mutation, and the exact step-2 fee is the ephemeral remainder.
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn tex_send_rejects_invalid_destinations_without_mutation_and_fees_are_exact() {
+    use zcash_address::{ToAddress, ZcashAddress};
+
+    let tex = ZcashAddress::from_tex(NetworkType::Regtest, [9; 20]).to_string();
+    let mainnet_tex = ZcashAddress::from_tex(NetworkType::Main, [9; 20]).to_string();
+    let (mut w, _) = funded_wallet();
+    let own_ua = w.unified_address().to_string();
+    let before = w.to_snapshot().unwrap();
+    for (dest, amount, needle) in [
+        (own_ua.as_str(), "0.1", "ZIP-320 TEX"),
+        (tex.as_str(), "0", "greater than zero"),
+        (mainnet_tex.as_str(), "0.1", "another network"),
+    ] {
+        let err = w
+            .prove_tex_send(REGTEST_FAUCET_MNEMONIC, dest, amount, None)
+            .unwrap_err();
+        assert!(err.to_string().contains(needle), "{err} missing {needle}");
+        let est_err = w.estimate_tex_fee(dest, amount).unwrap_err();
+        assert!(est_err.to_string().contains(needle), "{est_err}");
+    }
+    assert_eq!(w.to_snapshot().unwrap(), before, "rejections never mutate");
+
+    // The transparent fee of step 2 is exactly what the ephemeral output
+    // leaves after paying the recipient, and both steps sum to the estimate.
+    let fee = w.estimate_tex_fee(&tex, "0.05").unwrap();
+    let raws = w
+        .prove_tex_send(REGTEST_FAUCET_MNEMONIC, &tex, "0.05", Some(fee))
+        .unwrap();
+    let read = |raw: &[u8]| {
+        Transaction::read(
+            raw,
+            zcash_protocol::consensus::BranchId::for_height(
+                &Network::Regtest,
+                BlockHeight::from_u32(w.scanned_height + 1),
+            ),
+        )
+        .unwrap()
+    };
+    let deshield = read(&raws[0]);
+    let delivery = read(&raws[1]);
+    let ephemeral_value = u64::from(
+        deshield
+            .transparent_bundle()
+            .expect("ephemeral output")
+            .vout[0]
+            .value(),
+    );
+    let step2_input = delivery
+        .transparent_bundle()
+        .expect("step 2")
+        .vin[0]
+        .prevout()
+        .clone();
+    assert_eq!(step2_input.txid().as_ref(), deshield.txid().as_ref());
+    let step2_fee = ephemeral_value - 5_000_000;
+    // Total fee = (shielded in - ephemeral out) + step 2 transparent fee.
+    // The shielded step-1 fee is therefore fee - step2_fee > 0.
+    assert!(
+        fee > step2_fee,
+        "total fee {fee} covers the step-1 shielded fee plus step 2's {step2_fee}"
+    );
+}
+
+/// TEX max_send quotes the exact two-step fee: the maximum is smaller than a
+/// shielded send's maximum by the extra transparent step.
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn max_send_accepts_a_tex_destination_with_its_two_step_fee() {
+    use zcash_address::{ToAddress, ZcashAddress};
+
+    let tex = ZcashAddress::from_tex(NetworkType::Regtest, [11; 20]).to_string();
+    let (mut w, funded) = funded_wallet();
+    let (shielded_max, shielded_fee) = w.max_send(Some(&w.unified_address().to_string())).unwrap();
+    let (tex_max, tex_fee) = w.max_send(Some(&tex)).unwrap();
+    assert_eq!(shielded_max + shielded_fee, funded, "shielded max spends all");
+    assert!(tex_max + tex_fee <= funded);
+    assert!(
+        tex_fee > shielded_fee,
+        "TEX pays the extra transparent step: {tex_fee} vs {shielded_fee}"
+    );
+    // Bare transparent recipients remain rejected.
+    assert!(w.max_send(Some("tmV1zYhR2xisn6VWdCNKHpeD4S7L1U1nPH6")).is_err());
+}

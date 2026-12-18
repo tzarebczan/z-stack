@@ -614,6 +614,8 @@ impl WebWallet {
     }
 
     /// Largest orchard amount `propose_transfer` accepts (own UA if `to` is omitted).
+    /// A ZIP-320 TEX destination is allowed: its fee spans both steps, so the
+    /// exact maximum is smaller than a shielded send's.
     pub fn max_send(&mut self, to: Option<&str>) -> Result<(u64, u64)> {
         let dest = match to.map(str::trim).filter(|s| !s.is_empty()) {
             Some(s) if s.to_ascii_lowercase().starts_with("zcash:") => {
@@ -629,10 +631,15 @@ impl WebWallet {
                 addr
             }
             Some(s) => {
-                crate::keys::assert_shielded_send_dest(
-                    s,
-                    crate::keys::SendDestPolicy::OrchardOnly,
-                )?;
+                let is_tex = crate::keys::parse_address(s)
+                    .map(|p| p.kind == crate::keys::AddressKind::Tex)
+                    .unwrap_or(false);
+                if !is_tex {
+                    crate::keys::assert_shielded_send_dest(
+                        s,
+                        crate::keys::SendDestPolicy::OrchardOnly,
+                    )?;
+                }
                 s.to_string()
             }
             None => self.unified_address().to_string(),

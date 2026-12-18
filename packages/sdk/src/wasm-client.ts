@@ -761,6 +761,7 @@ export function createWasmClient(
       return finishSpend(txid, operation, source);
     },
     supportsTransparentSend: async () => (await transparentSendSource())?.supported ?? false,
+    supportsTexSend: async () => (await transparentSendSource())?.texSupported ?? false,
     sendTransparent: async (to, amountZec, options) => {
       const maxFeeZat = options?.maxFeeZat;
       const beforeBroadcast = options?.beforeBroadcast;

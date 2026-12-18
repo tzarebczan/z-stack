@@ -94,6 +94,8 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
   estimateTransparentFee?: (to: string, amountZec: string) => Promise<string>;
   estimateTexFee?: (to: string, amountZec: string) => Promise<string>;
   supportsTransparentSend?: () => Promise<boolean>;
+  /** True when this build can prove ZIP-320 TEX sends (capability, not a wallet-shape guarantee). */
+  supportsTexSend?: () => Promise<boolean>;
   maxSend: (to?: string) => Promise<string>;
   /**
    * PQ transparent surface (NU8+). `pqScan` needs no key material. `pqSign`
@@ -466,6 +468,7 @@ export function localScanSession(
       return cur.estimateFee(to, amountZec, memo, minConfirmations);
     },
     supportsTransparentSend: async () => typeof w().estimateTransparentFee === "function" && typeof w().proveTransparentSend === "function",
+    supportsTexSend: async () => typeof w().estimateTexFee === "function" && typeof w().proveTexSend === "function",
     estimateTransparentFee: async (to, amountZec) => {
       const cur = w();
       if (typeof cur.estimateTransparentFee !== "function") throw new Error("this wasm build cannot estimate transparent swap outputs");
@@ -1142,6 +1145,7 @@ export function workerScanSession(): ScanSession | null {
       return String(data.json ?? "{}");
     },
     supportsTransparentSend: async () => !!(await sessionRpc("supportsTransparentSend")).supported,
+    supportsTexSend: async () => !!(await sessionRpc("supportsTexSend")).supported,
     estimateTransparentFee: async (to, amountZec) => {
       const data = await sessionRpc("estimateTransparentFee", { to, amountZec });
       return String(data.json ?? "{}");

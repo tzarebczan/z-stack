@@ -1248,3 +1248,152 @@ test("an overlap apply failure retires the failed engine and ordinary retry relo
   await c.dispose();
   await forgetWasmWallet();
 });
+
+// ---------- ZIP-320 TEX multi-step lifecycle ----------
+
+const texSteps = () => JSON.stringify([
+  { txid: "aa".repeat(32), hex: "deshield-step" },
+  { txid: "bb".repeat(32), hex: "delivery-step" },
+]);
+
+test("TEX dispatch reserves the wallet durably and submits both steps in order", async (t) => {
+  const proofs: unknown[][] = [];
+  const { db } = fixture(t, (handle) => {
+    handle.proveTexSend = (...args: unknown[]) => {
+      proofs.push(args);
+      (handle.proveSend as () => string)();
+      return texSteps();
+    };
+    handle.estimateTexFee = () => JSON.stringify({ feeZat: 20_000, feeZec: "0.0002" });
+  });
+  const submits: string[] = [];
+  const c = client(async () => 10, async (hex) => { submits.push(hex); return "unused"; });
+  await c.restore("tex-wallet", "regtest", 1);
+  assert.equal(await c.supportsTexSend(), true);
+  const beforeSubmitReceipts: unknown[] = [];
+  const result = await c.sendTex("texregtest1dest", "0.1", {
+    maxFeeZat: "20000",
+    beforeSubmit: async (receipt) => { beforeSubmitReceipts.push(receipt); },
+  });
+  assert.equal(result.txid, "bb".repeat(32), "result id is the final delivery step");
+  assert.deepEqual(result.txids, ["aa".repeat(32), "bb".repeat(32)]);
+  assert.deepEqual(proofs, [["tex-wallet", "texregtest1dest", "0.1", "20000"]]);
+  assert.deepEqual(submits, ["deshield-step", "delivery-step"], "steps broadcast in order");
+  assert.deepEqual(beforeSubmitReceipts, [{ txid: "bb".repeat(32), txids: ["aa".repeat(32), "bb".repeat(32)] }]);
+  assert.equal(decode((await readSavedSnapshot())!).pending, true, "the reservation is durable");
+  await forgetWasmWallet();
+});
+
+test("TEX capability fails closed for an older WASM build without reserving inputs", async (t) => {
+  const { db } = fixture(t);
+  let submitted = 0;
+  const c = client(async () => 10, async () => { submitted++; return "unused"; });
+  await c.restore("tex-old-build", "regtest", 1);
+  const before = structuredClone(db.records);
+  assert.equal(await c.supportsTexSend(), false);
+  await assert.rejects(c.estimateTexFee("texregtest1dest", "0.1"), /cannot estimate ZIP-320 TEX/);
+  await assert.rejects(c.sendTex("texregtest1dest", "0.1"), /cannot prove ZIP-320 TEX/);
+  assert.deepEqual(db.records, before);
+  assert.equal(submitted, 0);
+  await forgetWasmWallet();
+});
+
+test("TEX rejects invalid maximum fee strings before proving", async (t) => {
+  const { db } = fixture(t, (handle) => {
+    handle.proveTexSend = () => { (handle.proveSend as () => string)(); return texSteps(); };
+    handle.estimateTexFee = () => JSON.stringify({ feeZat: 20_000 });
+  });
+  let submitted = 0;
+  const c = client(async () => 10, async () => { submitted++; return "unused"; });
+  await c.restore("tex-capped", "regtest", 1);
+  const before = structuredClone(db.records);
+  for (const maxFeeZat of ["1.1", "-1", "1e4", "9007199254740993", "2100000000000001"]) {
+    await assert.rejects(c.sendTex("texregtest1dest", "0.1", { maxFeeZat }), /invalid maximum fee/);
+  }
+  assert.deepEqual(db.records, before);
+  assert.equal(submitted, 0);
+  await forgetWasmWallet();
+});
+
+test("a step-2 TEX failure keeps the durable bundle and reports the accepted step", async (t) => {
+  fixture(t, (handle) => {
+    handle.proveTexSend = () => { (handle.proveSend as () => string)(); return texSteps(); };
+  });
+  const submits: string[] = [];
+  const c = client(async () => 10, async (hex) => {
+    submits.push(hex);
+    if (hex === "delivery-step") throw new Error("lightwalletd unavailable");
+    return "unused";
+  });
+  await c.restore("tex-partial", "regtest", 1);
+  const error = await c.sendTex("texregtest1dest", "0.1").then(
+    () => { throw new Error("must reject"); },
+    (e: unknown) => e as { code?: string; message: string },
+  );
+  assert.equal(error.code, "broadcast_failed");
+  assert.match(error.message, /did not finish after step 1 was accepted/);
+  assert.deepEqual(submits, ["deshield-step", "delivery-step"]);
+  assert.equal(decode((await readSavedSnapshot())!).pending, true, "step 1 may have mined; nothing rolls back");
+  await forgetWasmWallet();
+});
+
+test("an unknown step-1 TEX outcome never rolls back the ephemeral funding step", async (t) => {
+  fixture(t, (handle) => {
+    handle.proveTexSend = () => { (handle.proveSend as () => string)(); return texSteps(); };
+  });
+  const submits: string[] = [];
+  const c = client(async () => 10, async (hex) => {
+    submits.push(hex);
+    if (hex === "deshield-step") throw new Error("connection dropped mid-request");
+    return "unused";
+  });
+  await c.restore("tex-unknown", "regtest", 1);
+  const error = await c.sendTex("texregtest1dest", "0.1").then(
+    () => { throw new Error("must reject"); },
+    (e: unknown) => e as { code?: string; message: string },
+  );
+  assert.equal(error.code, "broadcast_failed");
+  assert.match(error.message, /during step 1 submission/);
+  assert.deepEqual(submits, ["deshield-step"], "step 2 is never broadcast without step 1");
+  assert.equal(decode((await readSavedSnapshot())!).pending, true);
+  await forgetWasmWallet();
+});
+
+test("a definitively rejected step-1 TEX rolls the reservation back", async (t) => {
+  const { BroadcastRejection } = await import("../src/lwd.ts");
+  fixture(t, (handle) => {
+    handle.proveTexSend = () => { (handle.proveSend as () => string)(); return texSteps(); };
+  });
+  let submitted = 0;
+  const c = client(async () => 10, async (hex) => {
+    submitted++;
+    if (hex === "deshield-step") throw new BroadcastRejection(18, "bad-txns-inputs-missingorspent");
+    return "unused";
+  });
+  await c.restore("tex-rejected", "regtest", 1);
+  const before = decode((await readSavedSnapshot())!);
+  const error = await c.sendTex("texregtest1dest", "0.1").then(
+    () => { throw new Error("must reject"); },
+    (e: unknown) => e as { code?: string; message: string },
+  );
+  assert.equal(error.code, "broadcast_rejected");
+  assert.equal(submitted, 1);
+  assert.deepEqual(decode((await readSavedSnapshot())!), before, "the rejected bundle is rolled back");
+  assert.equal((await c.getWallet()).balance.totalAvailable, 10, "notes are spendable again");
+  await forgetWasmWallet();
+});
+
+test("a failed TEX receipt journal prevents broadcast and releases its reservation", async (t) => {
+  fixture(t, (handle) => {
+    handle.proveTexSend = () => { (handle.proveSend as () => string)(); return texSteps(); };
+  });
+  let submitted = 0;
+  const c = client(async () => 10, async () => { submitted++; return "unused"; });
+  await c.restore("tex-no-receipt", "regtest", 1);
+  await assert.rejects(c.sendTex("texregtest1dest", "0.1", {
+    beforeSubmit: async () => { throw new Error("application journal unavailable"); },
+  }), /application journal unavailable/);
+  assert.equal(submitted, 0);
+  assert.equal(decode((await readSavedSnapshot())!).pending, false);
+  await forgetWasmWallet();
+});

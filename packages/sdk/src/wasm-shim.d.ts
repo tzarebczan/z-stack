@@ -57,7 +57,9 @@ declare module "./generated/z_wasm.js" {
     balanceWithConfirmations(minConfirmations: number): string;
     estimateFee(to: string, amountZec: string, memo?: string, minConfirmations?: number): string;
     estimateTransparentFee(to: string, amountZec: string): string;
+    estimateTexFee(to: string, amountZec: string): string;
     proveTransparentSend(mnemonic: string, to: string, amountZec: string, maxFeeZat?: string): string;
+    proveTexSend(mnemonic: string, to: string, amountZec: string, maxFeeZat?: string): string;
     maxSend(to?: string): string;
     proveSend(mnemonic: string, to: string, amountZec: string, memo?: string, maxFeeZat?: string, minConfirmations?: number): string;
     proveShield(mnemonic: string, thresholdZat: number): string;
@@ -144,7 +146,9 @@ declare module "./generated-mt/z_wasm.js" {
     balanceWithConfirmations(minConfirmations: number): string;
     estimateFee(to: string, amountZec: string, memo?: string, minConfirmations?: number): string;
     estimateTransparentFee(to: string, amountZec: string): string;
+    estimateTexFee(to: string, amountZec: string): string;
     proveTransparentSend(mnemonic: string, to: string, amountZec: string, maxFeeZat?: string): string;
+    proveTexSend(mnemonic: string, to: string, amountZec: string, maxFeeZat?: string): string;
     maxSend(to?: string): string;
     proveSend(mnemonic: string, to: string, amountZec: string, memo?: string, maxFeeZat?: string, minConfirmations?: number): string;
     proveShield(mnemonic: string, thresholdZat: number): string;

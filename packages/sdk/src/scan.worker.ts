@@ -546,6 +546,11 @@ async function handle(msg: Req): Promise<void> {
         post({ id: msg.id, supported: typeof w.estimateTransparentFee === "function" && typeof w.proveTransparentSend === "function" });
         return;
       }
+      case "supportsTexSend": {
+        const w = needWallet();
+        post({ id: msg.id, supported: typeof w.estimateTexFee === "function" && typeof w.proveTexSend === "function" });
+        return;
+      }
       case "estimateTransparentFee": {
         const w = needWallet();
         if (typeof w.estimateTransparentFee !== "function") throw new Error("this wasm build cannot estimate transparent swap outputs");

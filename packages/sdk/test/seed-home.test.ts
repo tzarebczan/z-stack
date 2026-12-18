@@ -113,6 +113,7 @@ class SeedWorker extends EventTarget {
       case "pendingSubmissions": return { json: this.need().pendingSubmissions() };
       case "memoEnhancementTxids": return { json: "[]" };
       case "supportsTransparentSend": return { supported: true };
+      case "supportsTexSend": return { supported: true };
       case "estimateTransparentFee": return { json: this.need().estimateTransparentFee() };
       case "applyUtxos": return { n: 0 };
       case "unverifiedTransparentHeights": return { json: "[]" };

@@ -449,6 +449,7 @@ impl Bridge {
                     "wallet": self.wallet_exists(),
                     "bind": "loopback",
                     "mode": "native-bridge",
+                    "tex": true,
                 })
                 .to_string(),
             ),
@@ -693,6 +694,39 @@ impl Bridge {
                     self.locked(async move {
                         let w = NativeWallet::open(&dir)?;
                         let txids = w.send(&auth, &to, zat, memo.as_deref()).await?;
+                        let mut v = snapshot_json(&dir)?;
+                        if let Value::Object(ref mut m) = v {
+                            m.insert("txids".into(), json!(txids));
+                        }
+                        Ok(v)
+                    })
+                    .await
+                }
+            },
+            // ZIP-320 TEX: a memo cannot ride the transparent delivery step,
+            // so any memo in the body is rejected rather than dropped.
+            ("POST", "/send/tex/estimate") => match parse_send(&req.body) {
+                Err(e) => json_err(400, &e),
+                Ok((_, _, Some(_))) => json_err(400, "TEX sends do not carry memos"),
+                Ok((to, zat, None)) => {
+                    let dir = self.wallet.clone();
+                    self.locked(async move {
+                        let w = NativeWallet::open(&dir)?;
+                        let fee = w.estimate_tex_fee(&to, zat)?;
+                        Ok(crate::fee_estimate_json(fee))
+                    })
+                    .await
+                }
+            },
+            ("POST", "/send/tex") => match parse_send(&req.body) {
+                Err(e) => json_err(400, &e),
+                Ok((_, _, Some(_))) => json_err(400, "TEX sends do not carry memos"),
+                Ok((to, zat, None)) => {
+                    let auth = self.current_auth();
+                    let dir = self.wallet.clone();
+                    self.locked(async move {
+                        let w = NativeWallet::open(&dir)?;
+                        let txids = w.send_tex(&auth, &to, zat).await?;
                         let mut v = snapshot_json(&dir)?;
                         if let Value::Object(ref mut m) = v {
                             m.insert("txids".into(), json!(txids));
@@ -1824,6 +1858,41 @@ mod tests {
         let (status, _, _, body) = bridge.dispatch_lwd(&request).await;
         assert!(status >= 400);
         assert!(String::from_utf8(body).unwrap().contains("wallet.json"));
+    }
+
+    /// TEX carries no memo: the bridge must reject one before it ever reaches
+    /// the wallet rather than silently dropping it, and health advertises the
+    /// routes so clients can capability-check.
+    #[tokio::test]
+    async fn tex_routes_reject_memos_and_health_advertises_tex() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("data.sqlite"), []).unwrap();
+        std::fs::write(dir.path().join("wallet.json"), b"{").unwrap();
+        let bridge = Bridge::new(dir.path(), SeedAuth::passphrase("disposable-fixture"));
+        let health = HttpReq {
+            method: "GET".into(),
+            path: "/health".into(),
+            origin: None,
+            token: None,
+            body: vec![],
+        };
+        let (status, _, body) = bridge.dispatch(&health).await;
+        assert_eq!(status, 200);
+        assert!(body.contains("\"tex\":true"), "{body}");
+        for path in ["/send/tex", "/send/tex/estimate"] {
+            let request = HttpReq {
+                method: "POST".into(),
+                path: path.into(),
+                origin: None,
+                token: None,
+                body: json!({"to":"texregtest1fixture","amountZec":"0.1","memo":"x"})
+                    .to_string()
+                    .into_bytes(),
+            };
+            let (status, _, body) = bridge.dispatch(&request).await;
+            assert_eq!(status, 400, "{path}: {body}");
+            assert!(body.contains("memos"), "{path}: {body}");
+        }
     }
 
     #[test]

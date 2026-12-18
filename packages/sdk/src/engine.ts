@@ -51,6 +51,8 @@ export type EngineHealth = {
   wallet: boolean;
   bind: string;
   mode?: string;
+  /** True when the engine exposes the ZIP-320 TEX routes (native bridge). */
+  tex?: boolean;
 };
 
 export type ChainTip = { tip: number; scanned: number; behind: number };
@@ -183,6 +185,25 @@ export type EngineClient = {
   estimateTransparentFee: (to: string, amountZec: string) => Promise<FeeEstimate>;
   /** Runtime support only; spending still requires the matching seed and spendable notes. */
   supportsTransparentSend: () => Promise<boolean>;
+  /**
+   * ZIP-320 TEX send: two transactions in broadcast order (shielded → ephemeral
+   * transparent → TEX). Both are persisted before broadcast; a crash between
+   * steps is recovered by `retryPendingSubmission`. No memos — the delivery
+   * step is transparent. Hardware wallets cannot sign TEX sends. `options`
+   * hooks (`beforeBroadcast`/`beforeSubmit`) apply to the wallet-controlled
+   * broadcast on the WASM engine; the native loopback bridge submits inside
+   * the engine process. The optional maximum fee is an exact integer zatoshi
+   * string spanning both steps.
+   */
+  sendTex: (to: string, amountZec: string, options?: Pick<SendOptions, "maxFeeZat" | "beforeBroadcast" | "beforeSubmit">) => Promise<SpendResult>;
+  /** ZIP-317 fee across both steps of a ZIP-320 TEX send. */
+  estimateTexFee: (to: string, amountZec: string) => Promise<FeeEstimate>;
+  /**
+   * Runtime capability only: this build can construct TEX proofs and the
+   * account is not hardware-backed. Wallets restored from an Orchard-only
+   * UFVK have no transparent receiver and fail closed at prove time.
+   */
+  supportsTexSend: () => Promise<boolean>;
   /** ZIP-317 fee from engine `propose_transfer`. Not a TypeScript pad. */
   estimateFee: (to: string, amountZec?: string, memo?: string, options?: ConfirmationOptions) => Promise<FeeEstimate>;
   /** Max shielded sendable from engine propose (own UA if `to` omitted). */
@@ -368,6 +389,27 @@ export function createEngineClient(baseUrl: string, opts?: EngineClientOpts): En
     supportsTransparentSend: async () => false,
     sendTransparent: async () => { throw new Error("transparent swap outputs require the WASM software wallet"); },
     estimateTransparentFee: async () => { throw new Error("transparent swap outputs require the WASM software wallet"); },
+    supportsTexSend: async () => {
+      try {
+        return (await call<EngineHealth>("/health")).tex === true;
+      } catch {
+        return false;
+      }
+    },
+    sendTex: async (to, amountZec, sendOpts) => {
+      if (sendOpts?.beforeBroadcast || sendOpts?.beforeSubmit || sendOpts?.maxFeeZat !== undefined) {
+        throw new WalletError("unknown", "TEX review and cancellation hooks require the browser engine.");
+      }
+      return snap("/send/tex", {
+        method: "POST",
+        body: JSON.stringify({ to: to.trim(), amountZec }),
+      }).then(spendResult);
+    },
+    estimateTexFee: async (to, amountZec) =>
+      call<FeeEstimate>("/send/tex/estimate", {
+        method: "POST",
+        body: JSON.stringify({ to: to.trim(), amountZec }),
+      }),
     estimateFee: async (to, amountZec, memo, options) => {
       if (minimumConfirmations(options?.minConfirmations) !== undefined)
         throw new WalletError("unknown", "Confirmation policies require the browser software engine.");
