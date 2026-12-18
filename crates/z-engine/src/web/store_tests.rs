@@ -4246,10 +4246,7 @@ fn tex_send_rejects_invalid_destinations_without_mutation_and_fees_are_exact() {
             .vout[0]
             .value(),
     );
-    let step2_input = delivery
-        .transparent_bundle()
-        .expect("step 2")
-        .vin[0]
+    let step2_input = delivery.transparent_bundle().expect("step 2").vin[0]
         .prevout()
         .clone();
     assert_eq!(step2_input.txid().as_ref(), deshield.txid().as_ref());
@@ -4273,12 +4270,18 @@ fn max_send_accepts_a_tex_destination_with_its_two_step_fee() {
     let (mut w, funded) = funded_wallet();
     let (shielded_max, shielded_fee) = w.max_send(Some(&w.unified_address().to_string())).unwrap();
     let (tex_max, tex_fee) = w.max_send(Some(&tex)).unwrap();
-    assert_eq!(shielded_max + shielded_fee, funded, "shielded max spends all");
+    assert_eq!(
+        shielded_max + shielded_fee,
+        funded,
+        "shielded max spends all"
+    );
     assert!(tex_max + tex_fee <= funded);
     assert!(
         tex_fee > shielded_fee,
         "TEX pays the extra transparent step: {tex_fee} vs {shielded_fee}"
     );
     // Bare transparent recipients remain rejected.
-    assert!(w.max_send(Some("tmV1zYhR2xisn6VWdCNKHpeD4S7L1U1nPH6")).is_err());
+    assert!(w
+        .max_send(Some("tmV1zYhR2xisn6VWdCNKHpeD4S7L1U1nPH6"))
+        .is_err());
 }
