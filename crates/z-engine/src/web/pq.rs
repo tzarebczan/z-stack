@@ -26,9 +26,7 @@ use zakura_pq_keys::{
     external_discovery_end, PqKeyIndex, PqKeyPolicy, PqSignRequest, PqSigner, SeedPqSigner,
 };
 use zcash_client_backend::data_api::read_history_transaction;
-use zcash_client_backend::pq_transparent::payment::{
-    propose, Change, PaymentAmount, SelectedCoin,
-};
+use zcash_client_backend::pq_transparent::payment::{propose, Change, PaymentAmount, SelectedCoin};
 use zcash_client_backend::pq_transparent::PqTransparentReceiver;
 use zcash_primitives::transaction::fees::zip317 as prim_zip317;
 use zcash_primitives::transaction::pq::pczt::KeyOrigin;
@@ -649,7 +647,8 @@ mod tests {
             "test wallet unified address carries an Orchard receiver"
         );
         let quote: serde_json::Value = serde_json::from_str(
-            &w.pq_quote(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, &scan_json, 242).unwrap(),
+            &w.pq_quote(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, &scan_json, 242)
+                .unwrap(),
         )
         .unwrap();
         assert_eq!(quote["recipientZat"].as_u64().unwrap(), 50_000_000);
@@ -658,7 +657,8 @@ mod tests {
             "quote reports the spent coin count"
         );
         let signed: serde_json::Value = serde_json::from_str(
-            &w.pq_sign(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, &scan_json, 242).unwrap(),
+            &w.pq_sign(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, &scan_json, 242)
+                .unwrap(),
         )
         .unwrap();
         let tx_hex = signed["txHex"].as_str().unwrap();
@@ -674,7 +674,8 @@ mod tests {
         // Send-max shielding (amount 0) has no transparent change output at
         // all: the recipient receives everything minus the exact fee.
         let max_quote: serde_json::Value = serde_json::from_str(
-            &w.pq_quote(REGTEST_FAUCET_MNEMONIC, &to, 0, &scan_json, 242).unwrap(),
+            &w.pq_quote(REGTEST_FAUCET_MNEMONIC, &to, 0, &scan_json, 242)
+                .unwrap(),
         )
         .unwrap();
         assert!(max_quote["sendMax"].as_bool().unwrap());
