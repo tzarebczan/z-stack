@@ -26,7 +26,9 @@ use zakura_pq_keys::{
     external_discovery_end, PqKeyIndex, PqKeyPolicy, PqSignRequest, PqSigner, SeedPqSigner,
 };
 use zcash_client_backend::data_api::read_history_transaction;
-use zcash_client_backend::pq_transparent::payment::{propose, Change, PaymentAmount, SelectedCoin};
+use zcash_client_backend::pq_transparent::payment::{
+    propose, Change, PaymentAmount, SelectedCoin, MAX_IRONWOOD_PAYMENT_NOTES,
+};
 use zcash_client_backend::pq_transparent::PqTransparentReceiver;
 use zcash_primitives::transaction::fees::zip317 as prim_zip317;
 use zcash_primitives::transaction::pq::pczt::KeyOrigin;
@@ -513,8 +515,9 @@ impl crate::web::WebWallet {
 
     /// Propose a payment from shielded notes through the PQ transparent
     /// payment API: shielded inputs, PQ transparent or shielded output,
-    /// change returns to the wallet's internal Ironwood receiver. Inputs are
-    /// added greedily until the exact amount plus its fee is covered.
+    /// change returns to the wallet's internal Ironwood receiver. For an exact
+    /// amount, inputs are added greedily until the amount plus its fee is
+    /// covered; send-max spends every note worth more than its marginal fee.
     fn pq_shielded_propose(
         &mut self,
         mnemonic: &str,
@@ -551,6 +554,37 @@ impl crate::web::WebWallet {
                 Zatoshis::from_u64(amount_zat).map_err(|_| failed("pq_amount_invalid"))?,
             )
         };
+        // Send-max spends every eligible note (largest first, up to what fits
+        // one payment), not just the first one that covers the fee. Like the
+        // wallet's own note selection, it skips notes worth no more than the
+        // marginal fee: spending them would lower what the recipient gets.
+        if matches!(payment_amount, PaymentAmount::Max) {
+            let fee = marginal_fee(&self.network(), target);
+            let count = coins
+                .iter()
+                .take_while(|coin| match coin {
+                    SelectedCoin::Ironwood { note, .. } => note.value().inner() > fee,
+                    _ => false,
+                })
+                .count()
+                .min(MAX_IRONWOOD_PAYMENT_NOTES);
+            if count == 0 {
+                return Err(failed("pq_insufficient_funds"));
+            }
+            return match propose(
+                &self.network(),
+                target,
+                &coins[..count],
+                &recipient,
+                payment_amount,
+                Some(&change),
+                &rule,
+            ) {
+                Ok(quote) => Ok((quote, count)),
+                Err(PaymentError::InsufficientFunds) => Err(failed("pq_insufficient_funds")),
+                Err(e) => Err(failed(format!("pq_quote: {e:?}"))),
+            };
+        }
         let mut last_err = failed("pq_insufficient_funds");
         for count in 1..=coins.len() {
             match propose(
@@ -1054,9 +1088,71 @@ mod tests {
         assert!(max_quote["sendMax"].as_bool().unwrap());
         assert_eq!(max_quote["changeZat"].as_u64().unwrap(), 0);
         assert!(max_quote["recipientZat"].as_u64().unwrap() > 0);
-        assert!(
-            max_quote["recipientZat"].as_u64().unwrap() + max_quote["feeZat"].as_u64().unwrap()
-                <= shielded_ironwood_available(&w.balance())
+        assert_eq!(
+            max_quote["recipientZat"].as_u64().unwrap() + max_quote["feeZat"].as_u64().unwrap(),
+            shielded_ironwood_available(&w.balance()),
+            "send-max pays the whole spendable balance minus the fee"
+        );
+    }
+
+    /// Send-max from notes spends every note worth more than its marginal
+    /// fee, not only the largest, and leaves smaller notes behind.
+    #[test]
+    fn pq_shielded_send_max_spends_every_note_above_the_fee() {
+        let mut w = wallet();
+        crate::set_regtest_nu6_3_height_for_thread(2);
+        crate::set_regtest_nu7_nu8_heights_for_thread(5, 10);
+        extend_chain(&mut w, 12);
+        w.apply_utxos_json(
+            r#"{"utxos":[{"txid":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","index":0,"script":"76a914d3c0870e8e13a9ec320f1280889127aa15a4c0a188ac","valueZat":625000000,"height":2,"address":"tmV1zYhR2xisn6VWdCNKHpeD4S7L1U1nPH6"}]}"#,
+        )
+        .unwrap();
+        crate::web::scan_address_fixture_structure(&mut w);
+        let shield = w.prove_shield(REGTEST_FAUCET_MNEMONIC, 1).unwrap();
+        w.apply_mined_raw_tx(&shield, 1).unwrap();
+
+        // Ordinary sends to the wallet's own address split the shielded note:
+        // a 1 ZEC note, a 500 zat note below the 1_000 zat marginal fee, and
+        // the change.
+        let own = w.unified_address().to_string();
+        let split = w
+            .prove_send(REGTEST_FAUCET_MNEMONIC, &own, "1", None)
+            .unwrap();
+        w.apply_mined_raw_tx(&split, 2).unwrap();
+        let dust = w
+            .prove_send(REGTEST_FAUCET_MNEMONIC, &own, "0.000005", None)
+            .unwrap();
+        w.apply_mined_raw_tx(&dust, 3).unwrap();
+        let unspent = |w: &WebWallet| {
+            w.spend_notes
+                .iter()
+                .filter(|n| n.pool == "ironwood" && !n.spent && n.spent_in.is_none())
+                .map(|n| n.value_zat)
+                .collect::<Vec<_>>()
+        };
+        let notes = unspent(&w);
+        assert_eq!(notes.len(), 3, "three notes after the splits: {notes:?}");
+        assert!(notes.contains(&500), "the small note: {notes:?}");
+
+        let receiver: serde_json::Value =
+            serde_json::from_str(&w.pq_receiver_encoded(REGTEST_FAUCET_MNEMONIC, 15).unwrap())
+                .unwrap();
+        let to = receiver["unifiedAddress"].as_str().unwrap().to_string();
+        let max_quote: serde_json::Value = serde_json::from_str(
+            &w.pq_shielded_quote(REGTEST_FAUCET_MNEMONIC, &to, 0, 15)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            max_quote["inputCount"].as_u64().unwrap(),
+            2,
+            "send-max spends both notes above the fee"
+        );
+        assert_eq!(max_quote["changeZat"].as_u64().unwrap(), 0);
+        assert_eq!(
+            max_quote["recipientZat"].as_u64().unwrap() + max_quote["feeZat"].as_u64().unwrap(),
+            shielded_ironwood_available(&w.balance()) - 500,
+            "send-max pays every note but the small one, minus the fee"
         );
     }
 
