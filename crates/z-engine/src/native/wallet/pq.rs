@@ -688,3 +688,103 @@ impl NativeWallet {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use secrecy::SecretVec;
+    use zakura_pq_keys::{external_discovery_end, PqKeyIndex, PqKeyPolicy};
+    use zip32::{fingerprint::SeedFingerprint, AccountId};
+
+    fn pin_regtest() {
+        // Per-thread, so parallel native tests keep their own schedules.
+        crate::set_regtest_nu6_3_height_for_thread(150);
+        crate::set_regtest_nu7_nu8_heights_for_thread(170, 200);
+    }
+
+    #[test]
+    fn marginal_fee_halves_exactly_at_nu7() {
+        pin_regtest();
+        assert_eq!(
+            marginal_fee(ZNetwork::Regtest, BlockHeight::from_u32(169)),
+            5_000
+        );
+        assert_eq!(
+            marginal_fee(ZNetwork::Regtest, BlockHeight::from_u32(170)),
+            1_000
+        );
+        assert_eq!(
+            marginal_fee(ZNetwork::Regtest, BlockHeight::from_u32(500)),
+            1_000
+        );
+    }
+
+    /// The PCZT key origin is what lets a hardware or remote signer re-derive
+    /// the right key, so every component of the ZIP 333 path is pinned.
+    #[test]
+    fn key_origin_carries_the_zip333_path_of_the_derived_key() {
+        pin_regtest();
+        let seed = SecretVec::new(vec![7u8; 64]);
+        let target = BlockHeight::from_u32(250);
+        let account = AccountId::try_from(2).unwrap();
+        let mut signer = SeedPqSigner::new(&seed, &ZNetwork::Regtest, target).unwrap();
+        let key = signer
+            .keygen_public(
+                account,
+                PqKeyPolicy::first_slice(),
+                PqKeyIndex::ZERO..external_discovery_end([]),
+            )
+            .unwrap()
+            .into_iter()
+            .next()
+            .expect("index zero key");
+
+        let fingerprint = SeedFingerprint::from_seed(seed.expose_secret()).unwrap();
+        let origin = key_origin_for(&fingerprint, ZNetwork::Regtest, account, &key);
+
+        assert_eq!(origin.seed_fingerprint(), &fingerprint.to_bytes());
+        assert_eq!(origin.zip_number(), 333);
+        assert_eq!(
+            origin.path(),
+            &[
+                coin_type(ZNetwork::Regtest),
+                2,
+                u32::from(key.origin.scope.code()),
+                key.origin.index.index(),
+            ]
+        );
+        assert_eq!(origin.scheme(), key.origin.policy.scheme.code());
+        assert_eq!(origin.mode(), key.origin.policy.profile.code());
+    }
+
+    #[test]
+    fn key_origin_differs_by_account_and_seed() {
+        pin_regtest();
+        let derive = |byte: u8, account: u32| {
+            let seed = SecretVec::new(vec![byte; 64]);
+            let account = AccountId::try_from(account).unwrap();
+            let mut signer =
+                SeedPqSigner::new(&seed, &ZNetwork::Regtest, BlockHeight::from_u32(250)).unwrap();
+            let key = signer
+                .keygen_public(
+                    account,
+                    PqKeyPolicy::first_slice(),
+                    PqKeyIndex::ZERO..external_discovery_end([]),
+                )
+                .unwrap()
+                .remove(0);
+            let fp = SeedFingerprint::from_seed(seed.expose_secret()).unwrap();
+            (
+                key_origin_for(&fp, ZNetwork::Regtest, account, &key),
+                key.public_key,
+            )
+        };
+        let (a0, pk_a0) = derive(7, 0);
+        let (a1, pk_a1) = derive(7, 1);
+        let (b0, pk_b0) = derive(9, 0);
+        assert_ne!(a0.path(), a1.path());
+        assert_ne!(a0.seed_fingerprint(), b0.seed_fingerprint());
+        assert_ne!(pk_a0, pk_a1, "accounts must not share keys");
+        assert_ne!(pk_a0, pk_b0, "seeds must not share keys");
+    }
+}
