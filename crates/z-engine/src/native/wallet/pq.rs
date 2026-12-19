@@ -700,9 +700,18 @@ mod tests {
     #[test]
     fn marginal_fee_halves_exactly_at_nu7() {
         pin_regtest();
-        assert_eq!(marginal_fee(ZNetwork::Regtest, BlockHeight::from_u32(169)), 5_000);
-        assert_eq!(marginal_fee(ZNetwork::Regtest, BlockHeight::from_u32(170)), 1_000);
-        assert_eq!(marginal_fee(ZNetwork::Regtest, BlockHeight::from_u32(500)), 1_000);
+        assert_eq!(
+            marginal_fee(ZNetwork::Regtest, BlockHeight::from_u32(169)),
+            5_000
+        );
+        assert_eq!(
+            marginal_fee(ZNetwork::Regtest, BlockHeight::from_u32(170)),
+            1_000
+        );
+        assert_eq!(
+            marginal_fee(ZNetwork::Regtest, BlockHeight::from_u32(500)),
+            1_000
+        );
     }
 
     /// The PCZT key origin is what lets a hardware or remote signer re-derive
@@ -760,7 +769,10 @@ mod tests {
                 .unwrap()
                 .remove(0);
             let fp = SeedFingerprint::from_seed(seed.expose_secret()).unwrap();
-            (key_origin_for(&fp, ZNetwork::Regtest, account, &key), key.public_key)
+            (
+                key_origin_for(&fp, ZNetwork::Regtest, account, &key),
+                key.public_key,
+            )
         };
         let (a0, pk_a0) = derive(7, 0);
         let (a1, pk_a1) = derive(7, 1);
