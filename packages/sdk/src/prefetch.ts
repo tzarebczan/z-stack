@@ -34,6 +34,12 @@ export type BlockPrefetchOpts = {
   /** Optional height grid alignment (e.g. 500 for Private Cloud) so batches end on grid boundaries. */
   alignGrid?: number;
   fetch: (start: number, end: number, signal: AbortSignal) => Promise<Uint8Array>;
+  /**
+   * True when a failed range was refused only because its response was too
+   * large. Such a range is split in half and each half is fetched on its own,
+   * and later ranges use the smaller size. Any other failure still ends the scan.
+   */
+  splitOnError?: (error: unknown) => boolean;
   signal?: AbortSignal;
   cancelled?: () => boolean;
 };
@@ -55,6 +61,10 @@ export function createBlockPrefetch(opts: BlockPrefetchOpts): BlockPrefetch {
   }
   const cancelled = opts.cancelled ?? (() => false);
   let nextFetch = opts.start;
+  // Ranges waiting to be refetched after a size-limit split, in height order.
+  const pending: Array<{ start: number; end: number }> = [];
+  // Dense chain regions can exceed the byte cap at the configured batch size.
+  let batchLimit = Math.floor(opts.batch);
   let nextApply = opts.start;
   let inFlight = 0;
   let live = true;
@@ -105,17 +115,24 @@ export function createBlockPrefetch(opts: BlockPrefetchOpts): BlockPrefetch {
   const launch = () => {
     if (cancelled() || opts.signal?.aborted) dispose();
     if (!live || failed) return;
-    while (inFlight < prefetch && ready.size + inFlight < buffer && nextFetch <= opts.tip &&
+    while (inFlight < prefetch && ready.size + inFlight < buffer && (pending.length > 0 || nextFetch <= opts.tip) &&
         reservedBytes() + COMPACT_RANGE_WORKING_BYTES <= maxReservedBytes) {
-      const start = nextFetch;
-      let end = Math.min(opts.tip, start + opts.batch - 1);
-      if (alignGrid > 0 && end < opts.tip) {
-        const aligned = end - (end % alignGrid);
-        // A birthday on the last block of a page needs one singleton.
-        // Skipping it would split *every* later page across two cloud reads.
-        if (aligned > start || (aligned === start && opts.batch >= alignGrid)) end = aligned;
+      let start: number;
+      let end: number;
+      const queued = pending.shift();
+      if (queued) {
+        ({ start, end } = queued);
+      } else {
+        start = nextFetch;
+        end = Math.min(opts.tip, start + batchLimit - 1);
+        if (alignGrid > 0 && end < opts.tip) {
+          const aligned = end - (end % alignGrid);
+          // A birthday on the last block of a page needs one singleton.
+          // Skipping it would split *every* later page across two cloud reads.
+          if (aligned > start || (aligned === start && batchLimit >= alignGrid)) end = aligned;
+        }
+        nextFetch = end + 1;
       }
-      nextFetch = end + 1;
       inFlight += 1;
       let released = false;
       const release = () => {
@@ -136,6 +153,19 @@ export function createBlockPrefetch(opts: BlockPrefetchOpts): BlockPrefetch {
         opts.signal?.removeEventListener("abort", dispose);
         notify();
       };
+      const splitOrReject = (error: unknown) => {
+        if (live && !failed && end > start && opts.splitOnError?.(error)) {
+          release();
+          const mid = start + Math.ceil((end - start + 1) / 2);
+          pending.push({ start, end: mid - 1 }, { start: mid, end });
+          pending.sort((a, b) => a.start - b.start);
+          batchLimit = Math.max(1, Math.min(batchLimit, mid - start));
+          launch();
+          notify();
+          return;
+        }
+        rejectRange(error);
+      };
       void Promise.resolve().then(() => {
         controller.signal.throwIfAborted();
         return opts.fetch(start, end, controller.signal);
@@ -152,7 +182,7 @@ export function createBlockPrefetch(opts: BlockPrefetchOpts): BlockPrefetch {
           launch();
           notify();
         },
-        rejectRange,
+        splitOrReject,
       );
     }
   };
@@ -185,12 +215,12 @@ export function createBlockPrefetch(opts: BlockPrefetchOpts): BlockPrefetch {
           launch();
           return job;
         }
-        if (inFlight === 0 && nextFetch > opts.tip) {
+        if (inFlight === 0 && nextFetch > opts.tip && pending.length === 0) {
           throw new Error(`prefetch stalled at ${nextApply} (tip ${opts.tip})`);
         }
         launch();
         await waitUntil(
-          () => !live || cancelled() || failed || ready.has(nextApply) || (inFlight === 0 && nextFetch > opts.tip),
+          () => !live || cancelled() || failed || ready.has(nextApply) || (inFlight === 0 && nextFetch > opts.tip && pending.length === 0),
         );
       }
     },
