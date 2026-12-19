@@ -8,8 +8,9 @@ their UI, authentication, and backup service.
 see [licensing](docs/LICENSING.md) and
 [release status](docs/RELEASE.md).
 The [alpha.17 preview](https://github.com/tzarebczan/z-stack/releases/tag/v0.1.0-alpha.17)
-includes NU7 support and prebuilt browser SDK archives, with both single-threaded
-and threaded WASM engines. No Rust toolchain is needed to use these archives.
+includes NU8 and post-quantum transparent support (ZIP-333 revision 2 quantum-safe
+receivers: provision, scan, spend and shield), NU7 consensus, and prebuilt browser SDK
+archives, with both single-threaded and threaded WASM engines. No Rust toolchain is needed to use these archives.
 Alpha.1 and alpha.2 predate NU7.
 
 ## Start here
@@ -33,7 +34,7 @@ Alpha.1 and alpha.2 predate NU7.
 
 ## Run the published preview
 
-The current prebuilt preview is **alpha.17**, with NU7 support. Node 22.18+ is required.
+The current prebuilt preview is **alpha.17**, with NU8 and post-quantum transparent support. Node 22.18+ is required.
 Follow the [funding walkthrough](docs/GETTING-STARTED.md#funded-testing) for test coins
 and the recorded public receive/self-send results.
 

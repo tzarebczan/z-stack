@@ -1,7 +1,7 @@
 # Package builds and verification
 
 The current preview is [`0.1.0-alpha.17`](https://github.com/tzarebczan/z-stack/releases/tag/v0.1.0-alpha.17),
-with NU7 support and downloadable archives. Alpha.1 and alpha.2 predate NU7. Packages are not published to npm or Cargo. The browser SDK includes
+with NU8 and post-quantum transparent support, NU7 consensus and downloadable archives. Alpha.1 and alpha.2 predate NU7. Packages are not published to npm or Cargo. The browser SDK includes
 production WASM engines, so an app consuming built packages does not need Rust. See the
 [walkthrough](GETTING-STARTED.md) and [support limits](SUPPORT.md).
 

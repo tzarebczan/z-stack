@@ -21,7 +21,7 @@ and [funded regtest](#reproducible-funded-regtest) are separate troubleshooting 
 
 ## 1. Get matching archives
 
-The published **alpha.17** preview includes NU7 support. Use Node 22.18+ and npm;
+The published **alpha.17** preview includes NU8 and post-quantum transparent support. Use Node 22.18+ and npm;
 no Rust toolchain or npm account is needed for these built archives. The SDK
 archive includes compiled single-threaded and threaded WASM engines, bindings,
 workers, integrity manifests, and bundled core and passkey helpers. Building
