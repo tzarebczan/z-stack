@@ -631,6 +631,8 @@ impl crate::web::WebWallet {
     /// Sign the PCZT of a confirmed shielded-input PQ quote and return the
     /// raw transaction bytes (hex). Rebuilt deterministically: the snapshot
     /// and the mnemonic pin the same notes, witnesses and change receiver.
+    /// The signed payment is recorded as pending, like every other send: its
+    /// notes stay reserved until it is mined or expires.
     pub fn pq_shielded_sign(
         &mut self,
         mnemonic: &str,
@@ -642,6 +644,7 @@ impl crate::web::WebWallet {
         let target = BlockHeight::from_u32(target_height);
         check_nu8(&self.network(), target)?;
         let (quote, _count) = self.pq_shielded_propose(mnemonic, to, amount_zat, target)?;
+        let fee = quote.fee;
         let usk = crate::web::prove::usk_from_mnemonic(self, mnemonic)?;
         let request_pczt = v3::Pczt::parse(&quote.pczt.serialize(), &self.network(), target)
             .map_err(|e| failed(format!("pq pczt: {e:?}")))?;
@@ -672,11 +675,77 @@ impl crate::web::WebWallet {
         let mut bytes = Vec::new();
         tx.write(&mut bytes)
             .map_err(|_| failed("pq transaction encoding"))?;
+        self.record_pq_shielded_send(&tx, target, fee)?;
         Ok(serde_json::json!({
             "txHex": to_hex(&bytes),
             "txid": tx.txid().to_string(),
         })
         .to_string())
+    }
+
+    /// Records a signed shielded-input PQ payment through the same path as the
+    /// wallet's other sends: the notes it spends are marked pending (and come
+    /// back if it expires unmined), and outputs back to this wallet, such as
+    /// change, count as pending receipts.
+    fn record_pq_shielded_send(
+        &mut self,
+        tx: &zcash_primitives::transaction::Transaction,
+        target: BlockHeight,
+        fee: Zatoshis,
+    ) -> Result<()> {
+        use zcash_client_backend::data_api::{SentTransaction, SentTransactionOutput, WalletWrite};
+        use zcash_client_backend::wallet::{Note as WalletNote, Recipient};
+        use zcash_client_backend::TransferType;
+        let mut keys = std::collections::HashMap::new();
+        keys.insert(crate::web::write::ACCOUNT, self.decode_ufvk()?);
+        let tip = BlockHeight::from_u32(self.scanned_height());
+        let decrypted =
+            zcash_client_backend::decrypt_transaction(&self.network(), None, Some(tip), tx, &keys);
+        let mut outputs = Vec::new();
+        for output in decrypted.ironwood_outputs() {
+            if !matches!(
+                output.transfer_type(),
+                TransferType::Incoming | TransferType::AccountInternal
+            ) {
+                continue;
+            }
+            let (note, pool) = output.note();
+            outputs.push(SentTransactionOutput::from_parts(
+                output.index(),
+                Recipient::InternalShielded {
+                    receiving_account: crate::web::write::ACCOUNT,
+                    external_address: None,
+                    note: Box::new(WalletNote::Orchard {
+                        note: note.clone(),
+                        pool: *pool,
+                    }),
+                },
+                Zatoshis::from_u64(note.value().inner())
+                    .map_err(|_| failed("pq record: note value"))?,
+                None,
+            ));
+        }
+        #[cfg(feature = "transparent-inputs")]
+        let sent = SentTransaction::new(
+            tx,
+            std::time::UNIX_EPOCH.into(),
+            target.into(),
+            crate::web::write::ACCOUNT,
+            &outputs,
+            fee,
+            &[],
+        );
+        #[cfg(not(feature = "transparent-inputs"))]
+        let sent = SentTransaction::new(
+            tx,
+            std::time::UNIX_EPOCH.into(),
+            target.into(),
+            crate::web::write::ACCOUNT,
+            &outputs,
+            fee,
+        );
+        self.store_transactions_to_be_sent(&[sent])
+            .map_err(|e| failed(format!("pq record: {e}")))
     }
 
     /// Sign the PCZT of a confirmed quote and return the raw transaction
@@ -1045,6 +1114,23 @@ mod tests {
         );
         assert!(quote["inputCount"].as_u64().unwrap() >= 1);
 
+        // Send-max (zero amount) pays the whole note value minus the exact
+        // fee and creates no change. Quoted before signing: the signed
+        // payment reserves the note.
+        let max_quote: serde_json::Value = serde_json::from_str(
+            &w.pq_shielded_quote(REGTEST_FAUCET_MNEMONIC, &to, 0, 13)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(max_quote["sendMax"].as_bool().unwrap());
+        assert_eq!(max_quote["changeZat"].as_u64().unwrap(), 0);
+        assert!(max_quote["recipientZat"].as_u64().unwrap() > 0);
+        assert_eq!(
+            max_quote["recipientZat"].as_u64().unwrap() + max_quote["feeZat"].as_u64().unwrap(),
+            shielded_ironwood_available(&w.balance()),
+            "send-max pays the whole spendable balance minus the fee"
+        );
+
         let signed: serde_json::Value = serde_json::from_str(
             &w.pq_shielded_sign(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, 13)
                 .unwrap(),
@@ -1082,22 +1168,6 @@ mod tests {
         assert!(bundle.actions().len() >= 2, "spend plus change action");
         let vk = orchard::circuit::VerifyingKey::build(bundle.bundle_version().circuit_version());
         bundle.verify_proof(&vk).expect("proof verifies");
-
-        // Send-max (zero amount) pays the whole note value minus the exact
-        // fee and creates no change.
-        let max_quote: serde_json::Value = serde_json::from_str(
-            &w.pq_shielded_quote(REGTEST_FAUCET_MNEMONIC, &to, 0, 13)
-                .unwrap(),
-        )
-        .unwrap();
-        assert!(max_quote["sendMax"].as_bool().unwrap());
-        assert_eq!(max_quote["changeZat"].as_u64().unwrap(), 0);
-        assert!(max_quote["recipientZat"].as_u64().unwrap() > 0);
-        assert_eq!(
-            max_quote["recipientZat"].as_u64().unwrap() + max_quote["feeZat"].as_u64().unwrap(),
-            shielded_ironwood_available(&w.balance()),
-            "send-max pays the whole spendable balance minus the fee"
-        );
     }
 
     /// Send-max from notes spends every note worth more than its marginal
@@ -1159,6 +1229,96 @@ mod tests {
             shielded_ironwood_available(&w.balance()) - 500,
             "send-max pays every note but the small one, minus the fee"
         );
+    }
+
+    /// A wallet holding one shielded note, at regtest heights where NU8 is
+    /// active, plus a PQ receiver to pay.
+    fn one_note_wallet() -> (WebWallet, String) {
+        let mut w = wallet();
+        crate::set_regtest_nu6_3_height_for_thread(2);
+        crate::set_regtest_nu7_nu8_heights_for_thread(5, 10);
+        extend_chain(&mut w, 12);
+        w.apply_utxos_json(
+            r#"{"utxos":[{"txid":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","index":0,"script":"76a914d3c0870e8e13a9ec320f1280889127aa15a4c0a188ac","valueZat":625000000,"height":2,"address":"tmV1zYhR2xisn6VWdCNKHpeD4S7L1U1nPH6"}]}"#,
+        )
+        .unwrap();
+        crate::web::scan_address_fixture_structure(&mut w);
+        let shield = w.prove_shield(REGTEST_FAUCET_MNEMONIC, 1).unwrap();
+        w.apply_mined_raw_tx(&shield, 1).unwrap();
+        let receiver: serde_json::Value =
+            serde_json::from_str(&w.pq_receiver_encoded(REGTEST_FAUCET_MNEMONIC, 13).unwrap())
+                .unwrap();
+        let to = receiver["unifiedAddress"].as_str().unwrap().to_string();
+        (w, to)
+    }
+
+    fn signed_bytes(signed: &str) -> Vec<u8> {
+        let signed: serde_json::Value = serde_json::from_str(signed).unwrap();
+        let hex = signed["txHex"].as_str().unwrap();
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// A signed shielded-input PQ payment reserves its notes like any other
+    /// send: the balance drops at once, its change shows as pending, and a
+    /// second payment cannot pick the same notes before the first is mined.
+    #[test]
+    fn pq_shielded_sign_records_the_payment_as_pending() {
+        let (mut w, to) = one_note_wallet();
+        let quote: serde_json::Value = serde_json::from_str(
+            &w.pq_shielded_quote(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, 13)
+                .unwrap(),
+        )
+        .unwrap();
+        let change = quote["changeZat"].as_u64().unwrap();
+        assert!(change > 0);
+
+        let raw = signed_bytes(
+            &w.pq_shielded_sign(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, 13)
+                .unwrap(),
+        );
+        let balance = w.balance();
+        assert_eq!(balance.ironwood_available, 0, "the only note is reserved");
+        assert_eq!(balance.ironwood_pending, change, "the change is pending");
+        let again = w
+            .pq_shielded_quote(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, 13)
+            .unwrap_err();
+        assert!(
+            again.to_string().contains("pq_insufficient_funds"),
+            "the reserved note cannot fund a second payment: {again}"
+        );
+
+        // Once mined, the change is spendable and nothing stays pending.
+        w.apply_mined_raw_tx(&raw, 2).unwrap();
+        let balance = w.balance();
+        assert_eq!(balance.ironwood_available, change);
+        assert_eq!(balance.ironwood_pending, 0);
+    }
+
+    /// A signed payment that never gets mined gives its notes back once it
+    /// expires, like any other send.
+    #[test]
+    fn pq_shielded_sign_reservation_ends_at_expiry() {
+        let (mut w, to) = one_note_wallet();
+        let available = w.balance().ironwood_available;
+        let raw = signed_bytes(
+            &w.pq_shielded_sign(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, 13)
+                .unwrap(),
+        );
+        assert_eq!(w.balance().ironwood_available, 0);
+        let tx = read_history_transaction(&raw, BranchId::Nu8).unwrap();
+        let expiry = u32::from(tx.expiry_height());
+        assert!(expiry > 13, "the payment expires after the tip");
+
+        extend_chain(&mut w, expiry);
+        let balance = w.balance();
+        assert_eq!(balance.ironwood_available, available, "the note is back");
+        assert_eq!(balance.ironwood_pending, 0);
+        assert!(w
+            .pq_shielded_quote(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, expiry)
+            .is_ok());
     }
 
     /// Notes the wallet does not have cannot fund a PQ payment, and a target
