@@ -1,5 +1,10 @@
 # NU7 light-server fixture
 
+> **Retired.** The `nu7-container` publishing workflow was removed, so no new
+> images are built or tested. The NU8 stack uses zakurad with zingod instead of
+> Zaino. This directory and the local `Z_STACK_NU7_ZAINO_IMAGE` option stay only
+> for reproducing the NU7-era fixture; previously published images are unchanged.
+
 This is optional local test infrastructure, not a wallet dependency or a
 production deployment. The official Zaino 0.10.1 image passed the funded
 `ironwood_turnstile_shield_send` test before NU7 on Zakura 1.6.0, but its indexer
@@ -71,14 +76,8 @@ available through the `docker logs` command printed at startup.
 
 The image tags are the SDK version and `sha-<full source commit>`, without a
 mutable `latest` tag. Use the digest from the receipt for reproducible fixtures.
-The [publishing workflow](../../.github/workflows/nu7-container.yml) builds and tests
-before publishing, preserves the tested image and signs GitHub build provenance.
-First-time package visibility must be set to public before anonymous pulls work.
-Maintainers can dispatch it on `main` for an already-published SDK release;
-subsequent published releases also trigger it. Existing tags are never overwritten.
-If publication stops after pushing tags, preserve them and reconcile their digests
-with the tested artifact before preparing a separate recovery change; a blind
-rerun is intentionally refused.
+The publishing workflow was retired; images published earlier keep their tags and
+digests.
 
 ## Build from source
 

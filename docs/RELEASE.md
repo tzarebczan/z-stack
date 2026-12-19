@@ -246,10 +246,10 @@ manually with the `dry-run` input enabled (the default): everything except tag
 and release creation executes, and the staged assets plus the verification
 receipt are uploaded as a workflow artifact for inspection.
 
-After publication, the `nu7-container` workflow reacts to the `published`
-event and attaches its container build receipt to the same release when its
-funded acceptance passes; that flow is independent and not part of this
-pipeline. Application deploys remain application-owned and separate.
+Nothing runs automatically after publication. The `nu7-container` workflow that
+used to attach a container receipt was retired because its funded acceptance
+targeted the NU7 fixture, not the NU8 stack. Application deploys remain
+application-owned and separate.
 
 ## Assemble downloadable release assets manually (fallback)
 
