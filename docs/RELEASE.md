@@ -68,7 +68,10 @@ do not substitute a newer crypto engine during routine packaging.
 ## NU7 acceptance
 
 Use [Zakura 1.6.0](https://github.com/zakura-core/zakura/releases/tag/v1.6.0)
-or a compatible later validator and a matching light server. The official
+or a compatible later validator and a matching light server. This legacy NU7
+fixture is not the NU8 acceptance path: NU8 regtest needs zakurad 1.10.1 or
+later with zingod 1.3.0 (see [PQ-TRANSPARENT.md](PQ-TRANSPARENT.md#regtest-verification-performed-2026-12-16)
+and [UPSTREAM.md](UPSTREAM.md)). The official
 Zaino 0.10.1 image passed `ironwood_turnstile_shield_send` before NU7, but rejects
 the published NU7 branch ID on this fixture; see the
 [official release check](../infra/nu7/README.md#official-release-check).

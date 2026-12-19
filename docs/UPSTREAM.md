@@ -66,7 +66,7 @@ Local mainnet checks with Zakura 1.6.0 and Zaino 0.10.1 found that
 `GetBlock` at that height and `GetTreeState` by its block hash succeeded.
 The returned tree state matched the requested height, network and display-order
 block hash. This is a server selector compatibility issue, independent of the
-pinned `zakura-client-backend` 0.1.0-rc7 parser.
+pinned `zakura-client-backend` parser (0.1.0-rc7 at the time of that check; 0.2.0-rc.8 now).
 
 `z-engine` handles this in `native/tree_state.rs`, without patching upstream
 crates or selecting another endpoint. It first requests the exact height. On an
@@ -174,7 +174,7 @@ vendored tree without updating its reproducible patch.
 | Older Zaino `GetSubtreeRoots` protocols lack `ironwood = 2`. Ironwood subtree support depends on the server version and network. | Native sync requests Ironwood roots except on regtest. An InvalidArgument answer still becomes an empty stream in `LwdChannel`. `Z_STACK_SKIP_IRONWOOD_SUBTREES=1\|0` overrides this. The web pipe decides from its `--network` too, and the WASM client requests Ironwood roots except on regtest. |
 | Zaino 0.10.0 `GetSubtreeRoots` calls `getblock` (verbosity 1) once per root, one at a time, under a 30 s × 4 stream deadline. On an archive node that is 0.2–1.5 s per historical root, so a request for every root from shard 0 on mainnet never completes. | Native requests roots from the scan-start shard, in small concurrent pages delivered in order, and waits at most 2 s once the scan is done. Worth an upstream Zaino fix: only the completing height and root are needed, and the validator's `z_getsubtreesbyindex` already returns both in milliseconds. |
 | Zaino 0.8/0.10 regtest `SendTransaction` on local fixtures (`InternalServerError: error receiving data from backing node`) | On regtest, `NativeWallet` submits via Zebra `sendrawtransaction` (`LightServer::zebra_rpc_url`). The funded browser fixture uses the same guarded validator fallback; LWD submit remains the path for remote servers. |
-| `zakura-client-sqlite` 0.1.0-rc7 `FsBlockDb` lacks `BlockCache` | `FsBlockCache` in `z-engine` (`wallet-data/blocks/*.pb`) |
+| `zakura-client-sqlite` 0.1.0-rc7 and 0.2.0-rc.8 `FsBlockDb` lacks `BlockCache` | `FsBlockCache` in `z-engine` (`wallet-data/blocks/*.pb`) |
 | sqlite orchard feature omits `pczt/io-finalizer` needed by migration | We enable `pczt` features ourselves for unification |
 | Common packages share the **2.2.0** release | Wallet backend/sqlite rc7 and PCZT rc4 use the same Common family. Native enhancement and status queues are separate; private-routed work is never sent through a public transport. |
 | `zakura-client-memory` is crates.io-reserved `0.0.0` | WASM uses `z-engine::web` snapshot + `scan_block` + in-memory shardtrees / `WalletWrite`. Do **not** take crates.io `zcash_client_memory` (upstream orchard). Swap the store when Zakura publishes the memory backend. |

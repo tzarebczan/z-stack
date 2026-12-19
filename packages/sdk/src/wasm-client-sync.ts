@@ -22,7 +22,7 @@ import {
   type WalletSnapshot
 } from "@z-stack/core";
 import { createLightServerRecovery, LightServerUnavailableError, type LightServerRecovery } from "./light-server-recovery";
-import { assertCompactBlockHeight, isTransientLightServerError } from "./lwd";
+import { assertCompactBlockHeight, isRangeSizeLimitError, isTransientLightServerError } from "./lwd";
 import { createBlockPrefetch } from "./prefetch";
 import { COMPACT_PREFETCH_PRIVATE_CLOUD_MAX_BYTES } from "./transport-bounds";
 import { supportsTransparentCompact, syncPublicData } from "./public-data";
@@ -727,6 +727,7 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
         buffer: prefetchBuffer(prefetch),
         maxReservedBytes: privateCloud && prefetch === 8 ? COMPACT_PREFETCH_PRIVATE_CLOUD_MAX_BYTES : undefined,
         alignGrid: privateCloud ? 500 : undefined,
+        splitOnError: isRangeSizeLimitError,
         fetch: (h, end, signal) => {
           if (combinedTransparent) {
             assertCombinedTransparentCurrent();

@@ -713,3 +713,58 @@ test("prefetch rejects an oversized custom backing buffer and cancels siblings b
     assert.equal(prefetch.inFlight(), 0);
   } finally { prefetch.dispose(); }
 });
+
+test("a size-limit refusal splits the range, keeps height order and shrinks later batches", async () => {
+  const limit = new Error("response body size limit exceeded");
+  const calls: Array<[number, number]> = [];
+  const fetch = async (s: number, e: number) => {
+    calls.push([s, e]);
+    if (e - s + 1 > 250) throw limit;
+    return new Uint8Array([s & 255]);
+  };
+  const p = createBlockPrefetch({
+    start: 1, tip: 3_000, batch: 1_000, prefetch: 2,
+    fetch, splitOnError: (error) => error === limit,
+  });
+  const got: Array<[number, number]> = [];
+  for (let r = await p.next(); r; r = await p.next()) got.push([r.start, r.end]);
+  p.dispose();
+  let expected = 1;
+  for (const [s, e] of got) {
+    assert.equal(s, expected, "ranges apply contiguously in height order");
+    assert.ok(e - s + 1 <= 250);
+    expected = e + 1;
+  }
+  assert.equal(expected, 3_001, "every block through the tip is delivered");
+  // Two 1,000-block ranges were already in flight when the first refusal landed.
+  const later = calls.filter(([s]) => s > 2_000);
+  assert.ok(later.length > 0 && later.every(([s, e]) => e - s + 1 <= 500), "a refusal lowers the size of later requests");
+});
+
+test("only a size-limit refusal splits; other failures and single blocks still fail the scan", async () => {
+  const boom = new Error("grpc-web GetBlockRange: HTTP 400");
+  const a = createBlockPrefetch({
+    start: 1, tip: 100, batch: 100, prefetch: 1,
+    fetch: async () => { throw boom; }, splitOnError: () => false,
+  });
+  await assert.rejects(a.next(), boom);
+  a.dispose();
+  const limit = new Error("response body size limit exceeded");
+  let calls = 0;
+  const b = createBlockPrefetch({
+    start: 5, tip: 5, batch: 100, prefetch: 1,
+    fetch: async () => { calls++; throw limit; }, splitOnError: () => true,
+  });
+  await assert.rejects(b.next(), limit);
+  assert.equal(calls, 1, "one block cannot be split further");
+  b.dispose();
+});
+
+test("range size-limit classification covers body-size errors and hop size_limit only", async () => {
+  const { isRangeSizeLimitError } = await import("../src/lwd.ts");
+  const hop = Object.assign(new Error("Response exceeds configured size limit."), { name: "HopError", code: "size_limit" });
+  assert.equal(isRangeSizeLimitError(hop), true);
+  assert.equal(isRangeSizeLimitError(Object.assign(new Error("x"), { name: "HopError", code: "timeout" })), false);
+  assert.equal(isRangeSizeLimitError(new TypeError("network")), false);
+  assert.equal(isRangeSizeLimitError(new Error("response body size limit exceeded")), false, "only the transport's own error class qualifies");
+});
