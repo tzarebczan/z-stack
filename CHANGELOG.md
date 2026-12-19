@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.0-alpha.17
+
+- NU8 consensus support. Zakura Common 7.0.1-rc.3 and wallet-libraries 0.2.0-rc.8 carry the v7 transaction and NU8 branch rules. Regtest fixtures accept a NU8 activation height everywhere, and the production record uses zingod 1.3.0 in place of zainod.
+- Post-quantum transparent lifecycle (#93, #96, #97). ZIP-333 revision 2 quantum-safe transparent receivers: provision, scan, address, quote, send and exact-bytes resubmit, with reserve-first persistence — the signed bytes are the only copy of a spend and are stored before broadcast. PQ coins can pay transparent, PQ transparent and Orchard-bearing unified recipients; payments to an Orchard receiver arrive as Ironwood pool notes. Shielded-input PQ payments (`pq_shielded_propose`/`quote`/`sign`) pay a PQ receiver directly from Ironwood notes, memoless, with Ironwood change. Transparent inputs cannot fund a PQ payment.
+- Transparent-funded sends (#97). `prove_send_transparent_funded` and its estimate/max entry points spend only the account's non-coinbase transparent UTXOs; shielded notes never join the inputs of a reviewed public spend, change still returns shielded, and multi-payment ZIP-321 URIs stay shielded-only.
+- Typed ZIP-320 TEX sends (#95). `sendTex`, `estimateTexFee` and `supportsTexSend` on the engine client, exact two-step bundle proofs, durable reservations before broadcast, TEX routes on the native loopback bridge, and exact `maxSend` quoting for TEX destinations.
+- Enhance PIR migrates to the upstream v9 protocol (#94): revision `ironwood-enhance-pir-v9-native-two-mask-m29` (schema 11) through zakura-pir-client 0.2.0-rc.9. The retired v7/q48 profile is cryptographically incompatible; the gateway capability renamed `enhanceV7` to `enhanceV9`, so outdated peers refuse to connect.
+- Private Cloud sync improvements (#90): page-aligned compact requests, bounded parallel public header reads, whole-file snapshot reuse, fewer redundant memo queries, prepared incoming viewing keys, and preserved mined heights for sparse scan history.
+- Integrators installing preview archives must use the matching alpha.17 package set.
+
 ## 0.1.0-alpha.16
 
 - Fix spending from a browser wallet restored with a viewing key narrower than its seed's, such as an Orchard-only UFVK. Unlock accepted the phrase, but every send, including a send to a transparent address, then failed with "Wallet does not contain an account corresponding to the provided spending key" and broadcast nothing. Building a transaction now accepts the same phrases unlock does: the phrase's viewing key must contain every item of the wallet's viewing key, unchanged. Other phrases are still refused, and hardware-wallet accounts still match only their exact viewing key. The native wallet was not affected.

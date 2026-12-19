@@ -13,7 +13,7 @@ members = [
 exclude = ["vendor/zakura"]
 
 [workspace.package]
-version = "0.1.0-alpha.16"
+version = "0.1.0-alpha.17"
 edition = "2021"
 rust-version = "1.98"
 license = "Apache-2.0"
