@@ -1,0 +1,264 @@
+name: release
+
+# Automated alpha preview publication. When a commit landing on main carries a
+# synchronized release version with no existing tag or release, this workflow
+# builds both production WASM engines fresh from that exact source — no engine
+# cache, because the version bump invalidates the source fingerprint and the
+# packing gate rejects stale engines — runs the full release check, packs all
+# seven archives and the preview bundle, publishes the GitHub prerelease, and
+# verifies the published assets by downloading them back.
+#
+# Publication is immutable: an existing tag, draft or published release for the
+# same version fails fast, and a version already published on main skips
+# quietly. Rehearse the whole pipeline without publishing with
+# workflow_dispatch and dry-run enabled. See docs/RELEASE.md.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: "Rehearse the full pipeline without creating a tag or release"
+        type: boolean
+        default: true
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  # Same release used for the verified local production MT build.
+  Z_STACK_WASM_MT_TOOLCHAIN: nightly-2026-09-22
+  Z_STACK_WASM_PACK_VERSION: "0.15.0"
+  CARGO_BUILD_JOBS: "2"
+  GH_TOKEN: ${{ github.token }}
+
+# One release pipeline at a time. Publication is ordered and immutable; a
+# queued run re-detects against the then-current tag state, so a version that
+# an earlier run already published skips instead of racing the tag creation.
+concurrency:
+  group: release-automation
+  cancel-in-progress: false
+
+jobs:
+  detect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      action: ${{ steps.detect.outputs.action }}
+      version: ${{ steps.detect.outputs.version }}
+      tag: ${{ steps.detect.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22.23.3"
+      - name: Publication only ever runs from main
+        if: github.ref != 'refs/heads/main' && inputs.dry-run != true
+        run: |
+          echo "Refusing to publish a release from ${GITHUB_REF}; only main may publish. Rehearse with dry-run enabled instead."
+          exit 1
+      - name: Detect the release trigger
+        id: detect
+        env:
+          REHEARSAL: ${{ inputs.dry-run == true && '--rehearsal' || '' }}
+        run: node scripts/release-detect.mjs $REHEARSAL
+
+  wasm:
+    needs: detect
+    if: needs.detect.outputs.action == 'publish' || needs.detect.outputs.action == 'rehearse'
+    runs-on: ubuntu-24.04
+    # Both production engines compile from scratch: no cache may participate in
+    # a published artifact's provenance. Hosted runners take well under this
+    # bound; the budget absorbs a cold rustup and dependency compile.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      # rust-toolchain.toml pins the stable channel (1.98); install it
+      # explicitly so the recorded compiler version is deterministic.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.98"
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22.23.3"
+      - name: Threaded WASM toolchain
+        run: |
+          rustup toolchain install "$Z_STACK_WASM_MT_TOOLCHAIN" --profile minimal --component rust-src
+          rustup target add wasm32-unknown-unknown --toolchain "$Z_STACK_WASM_MT_TOOLCHAIN"
+      # Prebuilt, checksum-verified binary instead of compiling it every run.
+      - uses: taiki-e/install-action@ab6895351a88b908e96a4697860d4ffea5e57dbe # v2.87.27
+        with:
+          tool: wasm-pack@${{ env.Z_STACK_WASM_PACK_VERSION }}
+      - run: corepack enable
+      - name: Build both production WASM engines from scratch
+        run: |
+          pnpm build:wasm
+          # Both scripts own variant subdirectories of the target base.
+          pnpm build:wasm:mt
+          node scripts/ci-wasm-cache.mjs record
+      - name: Verify fresh engine integrity
+        run: node scripts/ci-wasm-cache.mjs verify
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-engines-${{ github.sha }}
+          path: |
+            packages/sdk/src/generated/**
+            !packages/sdk/src/generated/README.md
+            packages/sdk/src/generated-mt/**
+            !packages/sdk/src/generated-mt/README.md
+            .cache/ci-wasm.json
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: [detect, wasm]
+    if: needs.detect.outputs.action == 'publish' || needs.detect.outputs.action == 'rehearse'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: write
+    env:
+      RELEASE_SOURCE_COMMIT: ${{ github.sha }}
+      RELEASE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22.23.3"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.98"
+          targets: wasm32-unknown-unknown
+      - name: Threaded toolchain for receipt evidence
+        run: rustup toolchain install "$Z_STACK_WASM_MT_TOOLCHAIN" --profile minimal
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: release-engines-${{ github.sha }}
+          path: .
+      - name: Verify the fresh engines before packaging
+        run: node scripts/ci-wasm-cache.mjs verify
+      # check:licenses reads crate sources offline; fetch them all up front.
+      - name: Fetch crates
+        run: cargo fetch --locked
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - name: Build integrator packages
+        run: pnpm build:packages
+      - name: Full release check
+        run: pnpm release:check
+        env:
+          RELEASE_CHECK_PASSED: "true"
+      - name: Record the passing release check
+        run: echo "RELEASE_CHECK_PASSED=true" >> "$GITHUB_ENV"
+      - name: Pack all archives and the preview bundle
+        run: |
+          pnpm pack:sdk
+          pnpm pack:base
+          pnpm pack:gift-cards
+          pnpm pack:solana
+          pnpm pack:swaps
+          pnpm bundle:preview
+      - name: Outer full-set checksums
+        working-directory: artifacts
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: |
+          short="${VERSION#0.1.0-}"
+          sha256sum "z-stack-core-$VERSION.tgz" "z-stack-passkey-$VERSION.tgz" \
+            "z-stack-sdk-$VERSION.tgz" "z-stack-base-$VERSION.tgz" \
+            "z-stack-gift-cards-$VERSION.tgz" "z-stack-solana-$VERSION.tgz" \
+            "z-stack-swaps-$VERSION.tgz" \
+            "z-stack-preview-$VERSION.tgz" > "SHA256SUMS-$short"
+          sha256sum --quiet -c "SHA256SUMS-$short"
+      - name: Verify the packed assets before publishing
+        working-directory: artifacts
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: node ../scripts/release-verify-download.mjs --source-dir . --out "/tmp/download-verification-${VERSION#0.1.0-}.json"
+      - name: Compose release notes from the changelog
+        run: node scripts/release-notes.mjs --out artifacts/release-notes.md
+
+      - name: Create the draft release with all assets
+        if: needs.detect.outputs.action == 'publish'
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+          TAG: ${{ needs.detect.outputs.tag }}
+        run: |
+          cd artifacts
+          gh release create "$TAG" \
+            --draft --prerelease \
+            --target "$RELEASE_SOURCE_COMMIT" \
+            --title "z-stack $VERSION — research preview" \
+            --notes-file release-notes.md \
+            z-stack-*.tgz z-stack-preview-*.tgz.sha256 "SHA256SUMS-${VERSION#0.1.0-}"
+          gh release view "$TAG" --json isDraft --jq 'if .isDraft then "draft created" else error("release must be a draft until verification passes") end'
+      - name: Verify the draft release assets round-trip
+        if: needs.detect.outputs.action == 'publish'
+        run: |
+          node scripts/release-verify-download.mjs
+          node scripts/release-receipt.mjs
+      - name: Checksums of the verification receipts
+        if: needs.detect.outputs.action == 'publish'
+        working-directory: artifacts
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: |
+          short="${VERSION#0.1.0-}"
+          sha256sum "release-verification-$short.json" "download-verification-$short.json" > "SHA256SUMS-verification-$short"
+          sha256sum --quiet -c "SHA256SUMS-verification-$short"
+      - name: Attach the verification receipts
+        if: needs.detect.outputs.action == 'publish'
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+          TAG: ${{ needs.detect.outputs.tag }}
+        run: |
+          short="${VERSION#0.1.0-}"
+          cd artifacts
+          gh release upload "$TAG" "release-verification-$short.json" "download-verification-$short.json" "SHA256SUMS-verification-$short"
+      - name: Verify the attached receipts round-trip
+        if: needs.detect.outputs.action == 'publish'
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+          TAG: ${{ needs.detect.outputs.tag }}
+        run: |
+          short="${VERSION#0.1.0-}"
+          check="$(mktemp -d)"
+          gh release download "$TAG" --clobber --dir "$check" \
+            --pattern "release-verification-$short.json" \
+            --pattern "download-verification-$short.json" \
+            --pattern "SHA256SUMS-verification-$short"
+          (cd "$check" && sha256sum --quiet -c "SHA256SUMS-verification-$short")
+          cmp "$check/release-verification-$short.json" "artifacts/release-verification-$short.json"
+          cmp "$check/download-verification-$short.json" "artifacts/download-verification-$short.json"
+          rm -rf "$check"
+      - name: Publish the verified release
+        if: needs.detect.outputs.action == 'publish'
+        env:
+          TAG: ${{ needs.detect.outputs.tag }}
+        run: |
+          gh release edit "$TAG" --draft=false
+          gh release view "$TAG" --json isDraft,assets --jq '"published with \(.assets | length) assets"'
+
+      - name: Rehearsal artifacts for inspection
+        if: needs.detect.outputs.action == 'rehearse'
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: cp "/tmp/download-verification-${VERSION#0.1.0-}.json" artifacts/ || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: needs.detect.outputs.action == 'rehearse'
+        with:
+          name: release-rehearsal-${{ github.sha }}
+          path: |
+            artifacts/*
+          retention-days: 7
+          if-no-files-found: error

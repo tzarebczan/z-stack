@@ -199,12 +199,63 @@ remain experimental and may change between previews. Registry publication is a
 separate distribution step; Cargo consumers must also account for the workspace
 patch boundary described in [UPSTREAM.md](UPSTREAM.md).
 
-## Assemble downloadable release assets
+## Automated preview publication
 
-The filenames below use the checkout's current version for local rehearsal.
-For alpha.17, update the synchronized package versions and filenames, and verify
-that committed revision before publishing. Keep existing published alpha.16 and
-earlier assets and tags unchanged. A Cargo workspace version change also changes the WASM
+When a commit that raises the synchronized release version lands on `main`, the
+`release` workflow publishes the preview automatically. The detection step
+compares the version in `packages/sdk/package.json` — verified consistent across
+the package set, the Cargo workspace and `SDK_VERSION` — against the git tag and
+GitHub release state:
+
+- **No tag or release exists for `v<version>`** — the pipeline publishes.
+- **The version is already published and its tag is on this main ancestry** —
+  the run skips quietly, so later feature pushes never retrigger or overwrite.
+- **A draft exists, a tag exists without a release, or a published release's
+  tag is not on this main ancestry** — the run fails fast. Publication is
+  immutable; inspect and resolve the leftover state manually instead of
+  overwriting it.
+
+A version bump must add its `## <version>` section to the
+[changelog](../CHANGELOG.md); detection and the release-notes extraction refuse
+a version without changelog entries.
+
+The pipeline then:
+
+1. Builds both production WASM engines **fresh, with no cache**, from the exact
+   source commit — a version bump invalidates the engine source fingerprint
+   because the workspace `Cargo.toml` and `Cargo.lock` are fingerprint inputs,
+   and the packing gate rejects stale engines.
+2. Verifies engine integrity, builds all packages and runs the full
+   `pnpm release:check` gate.
+3. Packs all seven archives and the preview bundle, creates the full-set outer
+   checksums and verifies the staged assets end-to-end (checksums, sidecar,
+   internal bundle inventory, nested archives, scaffolded browser-wallet build).
+4. Creates a **draft** prerelease with the assets and release notes derived
+   from the changelog section, downloads every asset back, repeats the full
+   verification against the downloaded bytes, composes the
+   `release-verification` and `download-verification` receipts, attaches them
+   with their checksums and verifies those round-trip too.
+5. Only then publishes the release. If verification fails at any point the
+   draft is never published; delete the draft manually before re-running.
+
+To rehearse the entire pipeline without publishing, run the `release` workflow
+manually with the `dry-run` input enabled (the default): everything except tag
+and release creation executes, and the staged assets plus the verification
+receipt are uploaded as a workflow artifact for inspection.
+
+After publication, the `nu7-container` workflow reacts to the `published`
+event and attaches its container build receipt to the same release when its
+funded acceptance passes; that flow is independent and not part of this
+pipeline. Application deploys remain application-owned and separate.
+
+## Assemble downloadable release assets manually (fallback)
+
+Use this path when the automated workflow is unavailable or when cutting a
+release by hand, as the alphas before automation were. The filenames below use
+the checkout's current version for local rehearsal.
+Update the synchronized package versions and filenames, and verify
+that committed revision before publishing. Keep existing published assets and
+tags unchanged. A Cargo workspace version change also changes the WASM
 source fingerprint, so rebuild both engines after the version bump.
 
 From a clean, signed, verified source commit, run the build/check commands above,
