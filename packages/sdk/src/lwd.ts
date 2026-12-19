@@ -242,6 +242,13 @@ const RESPONSE_MESSAGE_MAX = PIPE_HTTP_MAX;
 
 class TransportLimitError extends Error {}
 
+/** True when a compact range was refused only for size, so a smaller range may succeed. */
+export function isRangeSizeLimitError(error: unknown): boolean {
+  if (error instanceof TransportLimitError) return /body size limit/.test(error.message);
+  // hops.ts imports this module, so match its error by shape instead of importing it.
+  return error instanceof Error && error.name === "HopError" && (error as { code?: unknown }).code === "size_limit";
+}
+
 type FrameLimits = { messages: number; exact?: boolean };
 
 function rangeMessages(start: number, end: number): number {
