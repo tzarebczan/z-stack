@@ -115,6 +115,33 @@ Z_STACK_REGTEST=1 cargo test -p z-engine --features native --test regtest \
 pnpm regtest:native:down
 ```
 
+## NU8 post-quantum transparent acceptance
+
+NU8 needs zakurad 1.10.1 or later (Coffer bootstrap currently needs 1.10.0, so use
+1.10.2 here) and zingod 1.3.0, not Zaino. Verify the downloaded binaries against
+their release checksums. `scripts/regtest-native.mjs` starts zingod when `ZINGOD`
+is set, and zingod reads the activation schedule from the validator, so the
+validator and the client must agree on all three heights:
+
+```sh
+export ZAKURAD=/path/to/zakurad ZINGOD=/path/to/zingod
+export Z_STACK_REGTEST_DIR=/path/to/disposable-nu8-chain
+export Z_STACK_REGTEST_NU6_3=150 Z_STACK_REGTEST_NU7=170 Z_STACK_REGTEST_NU8=200
+pnpm regtest:native:up
+Z_STACK_REGTEST=1 cargo test -p z-engine --test pq_regtest -- --ignored --nocapture --test-threads=1
+pnpm regtest:native:down
+```
+
+`pq_regtest` mines past NU8 itself, moves the faucet's coinbase through the shielded
+pool to ordinary legacy transparent funds (PQ spending never selects coinbase),
+migrates 0.5 ZEC to a PQ receiver, spends part of it to a legacy address, and
+drains the rest with a send-max. It passes on a fresh chain and on a reused one.
+
+The validator and light server use fixed loopback ports (29232, 28233, 28137,
+28080). If an earlier fixture, such as one under `~/.local/share/z-stack/regtest`,
+is still running, the new validator panics on the bind and `up` can still report
+the old chain's height as ready. Check `ss -ltnp` for those ports before `up`.
+
 ## Browser acceptance
 
 Install Playwright Chromium, Firefox and WebKit, then run:

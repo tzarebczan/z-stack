@@ -12,6 +12,8 @@
  * and the SDK harness so the wallet uses the validator's schedule.
  *
  * Set Z_STACK_NU7_ZAINO_IMAGE to use the optional Linux container in place of ZAINOD.
+ * Set ZINGOD to use zingod (the NU8 light server, 1.3.0+) in place of Zaino; it
+ * takes the validator's activation schedule from the validator itself.
  * Binaries: ZAKURAD / ZAINOD, else the newest `zakurad-*` / `zainod-*` under
  * ~/.local/share/z-stack/mainnet/bin. Chain data and logs live in
  * Z_STACK_REGTEST_DIR (default ~/.local/share/z-stack/regtest); `--fresh`
@@ -160,12 +162,32 @@ path = "${join(dir, "zaino")}"
 `;
 }
 
+function zingodConfig() {
+  return `# Written by scripts/regtest-native.mjs.
+network = "regtest"
+validator_client = "legacy_rpc"
+
+[[trusted_validators]]
+jsonrpc_address = "127.0.0.1:${rpcPort}"
+
+[serve]
+grpc_listen_address = "127.0.0.1:${lwdPort}"
+state_dir = "${join(dir, "zingod", "state")}"
+
+[p2p]
+enabled = false
+
+${["compact_block", "block_hash", "tree_state", "transparent_address", "txid_location"]
+  .map((name) => `[index.${name}]\nenabled = true\npath = "${join(dir, "zingod", "indexes", name)}"\n`)
+  .join("\n")}`;
+}
+
 if (cmd === "down") {
   let containerError;
   try {
     if (stopContainer(dir)) console.log("stopped fixture Zaino container");
   } catch (error) { containerError = error; }
-  for (const name of ["zaino", "zakura"]) {
+  for (const name of ["zingod", "zaino", "zakura"]) {
     const pid = stop(name);
     console.log(pid ? `stopped ${name} (${pid})` : `${name} not running`);
   }
@@ -180,8 +202,9 @@ if (cmd !== "up") {
 
 const zakurad = process.env.ZAKURAD || newest("zakurad");
 const zainod = process.env.ZAINOD || newest("zainod");
-if (!zakurad || (!zainod && !zainoImage)) {
-  console.error(`set ZAKURAD and either ZAINOD or Z_STACK_NU7_ZAINO_IMAGE (nothing under ${binDir})`);
+const zingod = process.env.ZINGOD;
+if (!zakurad || (!zainod && !zainoImage && !zingod)) {
+  console.error(`set ZAKURAD and one of ZINGOD, ZAINOD or Z_STACK_NU7_ZAINO_IMAGE (nothing under ${binDir})`);
   process.exit(1);
 }
 if (!Number.isInteger(nu63) || nu63 < 3) {
@@ -202,10 +225,11 @@ if (!zainoImage && existsSync(join(dir, "zaino.container"))) throw new Error("Co
 if (zainoImage) containerRunning(dir, zainoImage);
 if (fresh) {
   stopContainer(dir);
+  stop("zingod");
   stop("zaino");
   stop("zakura");
   await new Promise((r) => setTimeout(r, 1000));
-  for (const d of ["zakura", "zaino", "peer"]) rmSync(join(dir, d), { recursive: true, force: true });
+  for (const d of ["zakura", "zaino", "zingod", "peer"]) rmSync(join(dir, d), { recursive: true, force: true });
   rmSync(join(dir, "nu63"), { force: true });
   rmSync(join(dir, "nu7"), { force: true });
   rmSync(join(dir, "nu8"), { force: true });
@@ -223,10 +247,11 @@ const recordedNu8 = existsSync(join(dir, "nu8")) ? readFileSync(join(dir, "nu8")
 if (recorded !== undefined && recordedNu8 !== String(nu8 ?? "unscheduled")) {
   throw new Error("this chain has a different NU8 schedule; restore its setting or use --fresh");
 }
-for (const d of ["zakura", "zaino", "peer", "logs"]) mkdirSync(join(dir, d), { recursive: true });
+for (const d of ["zakura", "zaino", "zingod", "peer", "logs"]) mkdirSync(join(dir, d), { recursive: true });
 mkdirSync(join(dir, "identity"), { recursive: true, mode: 0o700 });
 writeFileSync(join(dir, "zakura.toml"), zakuraConfig());
 writeFileSync(join(dir, "zaino.toml"), zainoConfig());
+if (zingod) writeFileSync(join(dir, "zingod.toml"), zingodConfig());
 writeFileSync(join(dir, "nu63"), String(nu63));
 writeFileSync(join(dir, "nu7"), String(nu7 ?? "unscheduled"));
 writeFileSync(join(dir, "nu8"), String(nu8 ?? "unscheduled"));
@@ -255,13 +280,14 @@ if (scheduledNu8 !== nu8) {
 }
 if ((Number(info.blocks) || 0) < 2) await generate(2 - (Number(info.blocks) || 0));
 if (zainoImage) startContainer(dir, zainoImage);
+else if (zingod) { if (!running("zingod")) start("zingod", zingod, ["-c", join(dir, "zingod.toml"), "start"]); }
 else if (!running("zaino")) start("zaino", zainod, ["start", "--config", join(dir, "zaino.toml")]);
 await waitPort(lwdPort);
 if (zainoImage && !containerRunning(dir, zainoImage))
   throw new Error("Fixture Zaino container exited; inspect its container logs before retrying");
 const after = await waitForZebra();
-console.log(`ready: height=${after.blocks}, NU6.3 at ${nu63}, NU7 ${nu7 ?? "unscheduled"}`);
-console.log(`  validator RPC http://127.0.0.1:${rpcPort}   Zaino gRPC http://127.0.0.1:${lwdPort}`);
+console.log(`ready: height=${after.blocks}, NU6.3 at ${nu63}, NU7 ${nu7 ?? "unscheduled"}, NU8 ${nu8 ?? "unscheduled"}`);
+console.log(`  validator RPC http://127.0.0.1:${rpcPort}   light server gRPC http://127.0.0.1:${lwdPort}`);
 console.log(`  export Z_STACK_REGTEST_NU6_3=${nu63}${nu7 === undefined ? "" : ` Z_STACK_REGTEST_NU7=${nu7}`}   logs: ${join(dir, "logs")}`);
 
 if (zainoImage) console.log(`  container logs: docker logs ${readFileSync(join(dir, "zaino.container"), "utf8").trim()}`);

@@ -53,6 +53,10 @@ t-address savings):
 
 ## Regtest verification (performed 2026-12-16)
 
+Repeatable as `crates/z-engine/tests/pq_regtest.rs` (see
+[RELEASE.md](RELEASE.md#nu8-post-quantum-transparent-acceptance)); re-run on
+zakurad 1.10.2 + zingod 1.3.0 on 2026-12-19, fresh and reused chain.
+
 On zakurad 1.10.1 + zingod 1.3.0, NU6.3@150/NU7@170/NU8@200, at tip ~226:
 
 - v7 coinbase and shielded v7 transactions mine and scan post-activation.
