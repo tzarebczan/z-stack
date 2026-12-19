@@ -731,7 +731,9 @@ impl crate::web::WebWallet {
                     message: request.digest().to_vec(),
                     ctx: request.signing_context().into(),
                 }])?;
-                Ok::<_, zakura_pq_keys::PqSignerError>(Some(sig.into_iter().next().unwrap().0))
+                // One request in, one signature out; a short reply is an error, never a panic.
+                let first = sig.into_iter().next().ok_or(zakura_pq_keys::PqSignerError::InvalidRange)?;
+                Ok::<_, zakura_pq_keys::PqSignerError>(Some(first.0))
             })
             .map_err(|e| failed(format!("pq signing: {e:?}")))?;
         // Combine request and signed reply, finalize the PQ spends, extract the
