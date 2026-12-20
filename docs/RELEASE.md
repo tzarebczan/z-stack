@@ -1,11 +1,11 @@
 # Package builds and verification
 
-The current preview is [`0.1.0-alpha.17`](https://github.com/tzarebczan/z-stack/releases/tag/v0.1.0-alpha.17),
+The current preview is [`0.1.0-alpha.18`](https://github.com/tzarebczan/z-stack/releases/tag/v0.1.0-alpha.18),
 with NU8 and post-quantum transparent support, NU7 consensus and downloadable archives. Alpha.1 and alpha.2 predate NU7. Packages are not published to npm or Cargo. The browser SDK includes
 production WASM engines, so an app consuming built packages does not need Rust. See the
 [walkthrough](GETTING-STARTED.md) and [support limits](SUPPORT.md).
 
-The alpha.17 preview includes the optional gift-card archive introduced in alpha.10.
+The alpha.18 preview includes the optional gift-card archive introduced in alpha.10.
 Alpha.12 through alpha.14 were source versions without downloadable releases. Alpha.9
 predates gift cards and remains available with its original assets and checksums.
 
@@ -298,13 +298,13 @@ pnpm pack:base
 pnpm pack:gift-cards
 pnpm bundle:preview
 cd artifacts
-sha256sum z-stack-core-0.1.0-alpha.17.tgz z-stack-passkey-0.1.0-alpha.17.tgz \
-  z-stack-sdk-0.1.0-alpha.17.tgz z-stack-base-0.1.0-alpha.17.tgz \
-  z-stack-gift-cards-0.1.0-alpha.17.tgz z-stack-solana-0.1.0-alpha.17.tgz \
-  z-stack-swaps-0.1.0-alpha.17.tgz \
-  z-stack-preview-0.1.0-alpha.17.tgz > SHA256SUMS-alpha.17
-sha256sum --quiet -c SHA256SUMS-alpha.17
-# macOS: generate with shasum -a 256; verify with shasum -q -a 256 -c SHA256SUMS-alpha.17.
+sha256sum z-stack-core-0.1.0-alpha.18.tgz z-stack-passkey-0.1.0-alpha.18.tgz \
+  z-stack-sdk-0.1.0-alpha.18.tgz z-stack-base-0.1.0-alpha.18.tgz \
+  z-stack-gift-cards-0.1.0-alpha.18.tgz z-stack-solana-0.1.0-alpha.18.tgz \
+  z-stack-swaps-0.1.0-alpha.18.tgz \
+  z-stack-preview-0.1.0-alpha.18.tgz > SHA256SUMS-alpha.18
+sha256sum --quiet -c SHA256SUMS-alpha.18
+# macOS: generate with shasum -a 256; verify with shasum -q -a 256 -c SHA256SUMS-alpha.18.
 ```
 
 Use a directory with exactly one preview bundle for this version. Upload these
@@ -327,7 +327,7 @@ pnpm bundle:preview
 ```
 
 The optional `z-stack-zaino-image.json` asset is a container build receipt, separate
-from the SDK archives. `SHA256SUMS-alpha.17` covers only its named files; a passing
+from the SDK archives. `SHA256SUMS-alpha.18` covers only its named files; a passing
 checksum does not verify additional downloads. Verify the receipt's GitHub artifact
 attestation separately with `gh attestation verify z-stack-zaino-image.json --repo tzarebczan/z-stack`, then use its immutable image digest. The SDK preview does not
 need this container or receipt.

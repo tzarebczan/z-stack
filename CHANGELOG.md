@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.0-alpha.18
+
+- Fix a from-scratch scan stall (#102). A compact-block range the server refuses only for size, such as a 1,000-block page near height 1.72M that exceeds the 32 MiB response ceiling, is now split in half, fetched, and applied in height order, and later ranges keep the smaller size. Before, the scan stopped at "response body size limit exceeded". Only size refusals split: verification failures, frame-size and message-count limits, and every other error still end the scan, and a single block that is refused still fails. `createBlockPrefetch` takes `splitOnError`; the 32 MiB ceiling and byte reservation are unchanged.
+- Fix PQ shielded send-max (#99).
+- PQ signing returns an error, not a panic, when a signer replies with no signature (#104). Unit tests now pin the native PQ fee schedule and PCZT key origin (#105).
+- NU8 post-quantum transparent regtest (#108): `crates/z-engine/tests/pq_regtest.rs` migrates legacy transparent funds to a PQ receiver, spends to a legacy address and drains the PQ balance, against zakurad 1.10.x and zingod 1.3.0. `scripts/regtest-native.mjs` starts zingod when `ZINGOD` is set. This is a manual acceptance test, not part of CI. The `nu7-container` workflow was retired (#106).
+- `@z-stack/accounts` core (recovery shares, 25-word format, policy analysis) is in the source tree (#84) but is private and not part of the archive set.
+- Integrators installing preview archives must use the matching alpha.18 package set.
+
 ## 0.1.0-alpha.17
 
 - NU8 consensus support. Zakura Common 7.0.1-rc.3 and wallet-libraries 0.2.0-rc.8 carry the v7 transaction and NU8 branch rules. Regtest fixtures accept a NU8 activation height everywhere, and the production record uses zingod 1.3.0 in place of zainod.

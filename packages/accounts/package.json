@@ -1,6 +1,6 @@
 {
   "name": "@z-stack/accounts",
-  "version": "0.1.0-alpha.17",
+  "version": "0.1.0-alpha.18",
   "private": true,
   "description": "Open a wallet with any k of n holders: this device, a passkey, a security key, the app's server, recovery words. Chain-neutral.",
   "type": "module",
