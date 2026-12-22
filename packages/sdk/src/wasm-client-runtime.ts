@@ -523,6 +523,13 @@ export type WasmClient = Omit<EngineClient, "getWallet"> & {
   pqShieldedQuote(mnemonic: string, to: string, amountZat: string | number, targetHeight: number): Promise<{ recipientZat: number; changeZat: number; feeZat: number; inputCount: number; pcztHex: string; sendMax?: boolean }>;
   /** Send a shielded-input PQ payment. Saved, retried and released like any other send; it creates no PQ reserve. */
   pqShieldedSend(mnemonic: string, to: string, amountZat: string | number, targetHeight: number): Promise<{ txid: string; outcome: string }>;
+  /**
+   * Quote a payment to a PQ receiver funded only by legacy transparent coins. Zero is
+   * send-max. Needs no phrase. Change returns to the shielded pool.
+   */
+  pqTransparentFundedQuote(to: string, amountZat: string | number, targetHeight: number): Promise<{ recipientZat: number; changeZat: number; feeZat: number; inputCount: number; sendMax?: boolean }>;
+  /** Send that payment. Saved, retried and released like any other send; it creates no PQ reserve. */
+  pqTransparentFundedSend(mnemonic: string, to: string, amountZat: string | number, targetHeight: number): Promise<{ txid: string; outcome: string }>;
   /** Estimate total ZIP-317 fee across both steps of a ZIP-320 TEX send. */
   estimateTexFee(to: string, amountZec: string): Promise<import("./engine").FeeEstimate>;
   /** Execute a two-step ZIP-320 TEX send (shielded -> ephemeral t1 -> TEX). */

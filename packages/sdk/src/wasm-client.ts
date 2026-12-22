@@ -854,6 +854,26 @@ export function createWasmClient(
       await finishSpend(txid, operation, source);
       return { txid, outcome: "accepted" };
     },
+    pqTransparentFundedQuote: async (to, amountZat, targetHeight) => {
+      if (!currentSession() && !(await loadIfNeeded())) throw WalletError.fromMessage("no wasm wallet");
+      const source = session!;
+      if (typeof source.pqTransparentFundedQuote !== "function") throw new WalletError("unknown", "this wasm build cannot fund quantum-safe payments from transparent coins");
+      try {
+        const raw = await source.pqTransparentFundedQuote(to.trim(), String(amountZat), targetHeight);
+        return JSON.parse(raw) as { recipientZat: number; changeZat: number; feeZat: number; inputCount: number; sendMax?: boolean };
+      } catch (e) { throw WalletError.fromUnknown(e); }
+    },
+    pqTransparentFundedSend: async (mnemonic, to, amountZat, targetHeight) => {
+      if (!currentSession() && !(await loadIfNeeded())) throw WalletError.fromMessage("no wasm wallet");
+      const operation = sessionOperation!;
+      const source = session!;
+      assertSource(operation, source);
+      if (typeof source.pqTransparentFundedSign !== "function") throw new WalletError("unknown", "this wasm build cannot fund quantum-safe payments from transparent coins");
+      const txid = await proveAndSubmit("sendPqTransparentFunded", mnemonic, { to: to.trim(), amountZat: String(amountZat), targetHeight });
+      if (!txid) throw new WalletError("unknown", "The engine did not return a transaction ID.");
+      await finishSpend(txid, operation, source);
+      return { txid, outcome: "accepted" };
+    },
     estimateTransparentFee: async (to, amountZec) => {
       const ready = await transparentSendSource();
       if (!ready?.supported) throw new Error("transparent swap outputs are unavailable for this wallet or WASM build");

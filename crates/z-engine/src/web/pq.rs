@@ -675,7 +675,7 @@ impl crate::web::WebWallet {
         let mut bytes = Vec::new();
         tx.write(&mut bytes)
             .map_err(|_| failed("pq transaction encoding"))?;
-        self.record_pq_shielded_send(&tx, target, fee)?;
+        self.record_pq_send(&tx, target, fee)?;
         Ok(serde_json::json!({
             "txHex": to_hex(&bytes),
             "txid": tx.txid().to_string(),
@@ -683,11 +683,227 @@ impl crate::web::WebWallet {
         .to_string())
     }
 
-    /// Records a signed shielded-input PQ payment through the same path as the
-    /// wallet's other sends: the notes it spends are marked pending (and come
+    /// Spendable legacy transparent coins with the key each one needs, largest first.
+    /// Eligibility is the wallet's ordinary transparent rule. Known coinbase is left
+    /// out: consensus lets it fund shielded outputs only. So are coins worth no more
+    /// than their own marginal fee.
+    #[cfg(feature = "transparent-inputs")]
+    fn pq_legacy_inputs(
+        &mut self,
+        target: BlockHeight,
+    ) -> Result<
+        Vec<(
+            SelectedCoin,
+            transparent::keys::TransparentKeyScope,
+            transparent::keys::NonHardenedChildIndex,
+        )>,
+    > {
+        use transparent::address::Script;
+        use transparent::bundle::{OutPoint, TxOut};
+        use transparent::keys::{NonHardenedChildIndex, TransparentKeyScope};
+        let entries = self.public_transparent_entries()?;
+        let ufvk = self.decode_ufvk()?;
+        let account = ufvk
+            .transparent()
+            .ok_or_else(|| failed("payment_key_failed"))?;
+        let policy = crate::confirmations_policy(self.network());
+        let conflicts = self.ineligible_pending_transactions();
+        let floor = marginal_fee(&self.network(), target);
+        let mut coins = Vec::new();
+        for utxo in self.utxos.iter().filter(|utxo| {
+            !utxo.spent
+                && utxo.value_zat > floor
+                && utxo.coinbase != crate::web::store::CoinbaseStatus::Coinbase
+        }) {
+            if !self.utxo_ready(utxo, target.into(), &policy, &conflicts) {
+                continue;
+            }
+            let script = unhex(&utxo.script)?;
+            let Some((_, _, scope, index)) = entries.iter().find(|(known, _, scope, _)| {
+                *known == script && *scope != TransparentKeyScope::EPHEMERAL
+            }) else {
+                continue;
+            };
+            let index = NonHardenedChildIndex::from_index(*index)
+                .ok_or_else(|| failed("payment_key_failed"))?;
+            let public_key = account
+                .derive_address_pubkey(*scope, index)
+                .map_err(|_| failed("payment_key_failed"))?;
+            let txid: [u8; 32] = unhex(&utxo.txid)?
+                .try_into()
+                .map_err(|_| failed("pq legacy outpoint"))?;
+            let mut script_pubkey = Script::default();
+            script_pubkey.0 .0 = script;
+            coins.push((
+                SelectedCoin::Legacy {
+                    outpoint: OutPoint::new(txid, utxo.index),
+                    coin: TxOut::new(
+                        Zatoshis::from_u64(utxo.value_zat)
+                            .map_err(|_| failed("pq_amount_invalid"))?,
+                        script_pubkey,
+                    ),
+                    public_key,
+                },
+                *scope,
+                index,
+            ));
+        }
+        coins.sort_by_key(|(coin, _, _)| match coin {
+            SelectedCoin::Legacy { coin, .. } => std::cmp::Reverse(coin.value().into_u64()),
+            _ => std::cmp::Reverse(0),
+        });
+        Ok(coins)
+    }
+
+    /// Propose a payment from legacy transparent coins only. Change returns to the
+    /// wallet's internal Ironwood receiver, as for its other transparent-funded sends.
+    /// Notes never join: a payment reviewed as public must not spend private funds.
+    #[cfg(feature = "transparent-inputs")]
+    #[allow(clippy::type_complexity)]
+    fn pq_transparent_funded_propose(
+        &mut self,
+        to: &str,
+        amount_zat: u64,
+        target: BlockHeight,
+    ) -> Result<(
+        zcash_client_backend::pq_transparent::payment::QuotedPayment,
+        Vec<(
+            transparent::keys::TransparentKeyScope,
+            transparent::keys::NonHardenedChildIndex,
+        )>,
+    )> {
+        use zcash_client_backend::pq_transparent::payment::PaymentError;
+        let recipient = crate::pq_recipient::resolve_pq_recipient(&self.network(), target, to)?;
+        let (coins, keys): (Vec<_>, Vec<_>) = self
+            .pq_legacy_inputs(target)?
+            .into_iter()
+            .map(|(coin, scope, index)| (coin, (scope, index)))
+            .unzip();
+        let ufvk = self.decode_ufvk()?;
+        let change = Change::Ironwood {
+            network: self.network().network_type(),
+            address: ufvk
+                .orchard()
+                .ok_or_else(|| failed("payment_key_failed"))?
+                .address_at(0u32, zip32::Scope::Internal),
+            ovk: None,
+        };
+        let rule = prim_zip317::FeeRule::standard().with_marginal_fee(
+            Zatoshis::from_u64(marginal_fee(&self.network(), target))
+                .map_err(|_| failed("pq_amount_invalid"))?,
+        );
+        let amount = if amount_zat == 0 {
+            PaymentAmount::Max
+        } else {
+            PaymentAmount::Exact(
+                Zatoshis::from_u64(amount_zat).map_err(|_| failed("pq_amount_invalid"))?,
+            )
+        };
+        // An exact amount takes as few coins as cover it. Send-max takes them all, or the
+        // largest that fit in one transaction.
+        let counts: Vec<usize> = match amount {
+            PaymentAmount::Max => (1..=coins.len()).rev().collect(),
+            PaymentAmount::Exact(_) => (1..=coins.len()).collect(),
+        };
+        for count in counts {
+            match propose(
+                &self.network(),
+                target,
+                &coins[..count],
+                &recipient,
+                amount,
+                Some(&change),
+                &rule,
+            ) {
+                Ok(quote) => return Ok((quote, keys[..count].to_vec())),
+                Err(PaymentError::InsufficientFunds | PaymentError::TooLarge) => {}
+                Err(e) => return Err(failed(format!("pq_quote: {e:?}"))),
+            }
+        }
+        Err(failed("pq_insufficient_funds"))
+    }
+
+    /// Quote a payment from legacy transparent coins to a PQ transparent recipient.
+    /// Zero amount is send-max. Needs no recovery phrase.
+    #[cfg(feature = "transparent-inputs")]
+    pub fn pq_transparent_funded_quote(
+        &mut self,
+        to: &str,
+        amount_zat: u64,
+        target_height: u32,
+    ) -> Result<String> {
+        let target = BlockHeight::from_u32(target_height);
+        check_nu8(&self.network(), target)?;
+        let (quote, keys) = self.pq_transparent_funded_propose(to, amount_zat, target)?;
+        Ok(serde_json::json!({
+            "recipientZat": quote.recipient_value.into_u64(),
+            "changeZat": quote.change_value.into_u64(),
+            "feeZat": quote.fee.into_u64(),
+            "inputCount": keys.len(),
+            "sendMax": amount_zat == 0,
+        })
+        .to_string())
+    }
+
+    /// Sign a payment from legacy transparent coins and record it as pending, like
+    /// every other send.
+    ///
+    /// The wallet keeps no raw funding transactions, so the coins are not checked
+    /// against them here. Every signature commits to the value and script of every
+    /// input, so a coin a server misreported makes the payment invalid, never costlier.
+    #[cfg(feature = "transparent-inputs")]
+    pub fn pq_transparent_funded_sign(
+        &mut self,
+        mnemonic: &str,
+        to: &str,
+        amount_zat: u64,
+        target_height: u32,
+    ) -> Result<String> {
+        use pczt::v3;
+        let target = BlockHeight::from_u32(target_height);
+        check_nu8(&self.network(), target)?;
+        let usk = crate::web::prove::usk_from_mnemonic(self, mnemonic)?;
+        let (quote, keys) = self.pq_transparent_funded_propose(to, amount_zat, target)?;
+        let fee = quote.fee;
+        let mut pczt = v3::Pczt::parse(&quote.pczt.serialize(), &self.network(), target)
+            .map_err(|e| failed(format!("pq pczt: {e:?}")))?;
+        pczt.finalize_io()
+            .map_err(|e| failed(format!("pq io finalize: {e:?}")))?;
+        // Shielded change needs a proof; without change this does nothing.
+        let pk = zcash_primitives::transaction::builder::cached_orchard_proving_key(
+            orchard::circuit::OrchardCircuitVersion::PostNu6_3,
+        )
+        .map_err(|e| failed(format!("pq proving key: {e:?}")))?;
+        pczt.prove(&pk)
+            .map_err(|e| failed(format!("pq proving: {e:?}")))?;
+        for (input, (scope, index)) in keys.into_iter().enumerate() {
+            let key = usk
+                .transparent()
+                .derive_secret_key(scope, index)
+                .map_err(|_| failed("payment_key_failed"))?;
+            pczt.sign_legacy(input, &key)
+                .map_err(|e| failed(format!("pq legacy signing: {e:?}")))?;
+        }
+        let tx = pczt
+            .finalize()
+            .and_then(|signed| signed.extract())
+            .map_err(|e| failed(format!("pq finalize: {e:?}")))?;
+        let mut bytes = Vec::new();
+        tx.write(&mut bytes)
+            .map_err(|_| failed("pq transaction encoding"))?;
+        self.record_pq_send(&tx, target, fee)?;
+        Ok(serde_json::json!({
+            "txHex": to_hex(&bytes),
+            "txid": tx.txid().to_string(),
+        })
+        .to_string())
+    }
+
+    /// Records a signed note- or legacy-funded PQ payment through the same path as the
+    /// wallet's other sends: the funds it spends are marked pending (and come
     /// back if it expires unmined), and outputs back to this wallet, such as
     /// change, count as pending receipts.
-    fn record_pq_shielded_send(
+    fn record_pq_send(
         &mut self,
         tx: &zcash_primitives::transaction::Transaction,
         target: BlockHeight,
@@ -1318,6 +1534,136 @@ mod tests {
         assert_eq!(balance.ironwood_pending, 0);
         assert!(w
             .pq_shielded_quote(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, expiry)
+            .is_ok());
+    }
+
+    /// A wallet holding two legacy transparent coins of 5 and 1 ZEC and one coinbase
+    /// coin, at heights where NU8 is active, plus a PQ receiver to pay.
+    #[cfg(feature = "transparent-inputs")]
+    fn legacy_wallet() -> (WebWallet, String, String) {
+        use crate::web::store::CoinbaseStatus;
+        let mut w = wallet();
+        crate::set_regtest_nu6_3_height_for_thread(2);
+        crate::set_regtest_nu7_nu8_heights_for_thread(5, 10);
+        extend_chain(&mut w, 150);
+        let coin = |byte: &str, value: u64| {
+            format!(
+                r#"{{"txid":"{}","index":0,"script":"76a914d3c0870e8e13a9ec320f1280889127aa15a4c0a188ac","valueZat":{value},"height":2,"address":"tmV1zYhR2xisn6VWdCNKHpeD4S7L1U1nPH6"}}"#,
+                byte.repeat(32)
+            )
+        };
+        w.apply_utxos_json(&format!(
+            r#"{{"utxos":[{},{},{}]}}"#,
+            coin("01", 500_000_000),
+            coin("02", 100_000_000),
+            coin("03", 900_000_000)
+        ))
+        .unwrap();
+        for utxo in &mut w.utxos {
+            utxo.coinbase = CoinbaseStatus::from_transaction(utxo.value_zat == 900_000_000);
+        }
+        let receiver: serde_json::Value =
+            serde_json::from_str(&w.pq_receiver_encoded(REGTEST_FAUCET_MNEMONIC, 151).unwrap())
+                .unwrap();
+        (
+            w,
+            receiver["unifiedAddress"].as_str().unwrap().to_string(),
+            receiver["commitmentHex"].as_str().unwrap().to_string(),
+        )
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn funded_quote(w: &mut WebWallet, to: &str, amount: u64) -> serde_json::Value {
+        serde_json::from_str(&w.pq_transparent_funded_quote(to, amount, 151).unwrap()).unwrap()
+    }
+
+    /// Legacy coins pay a PQ receiver directly, with change into the shielded pool, and
+    /// the coin stays reserved until the payment is mined.
+    #[cfg(feature = "transparent-inputs")]
+    #[test]
+    fn pq_transparent_funded_payment_spends_only_legacy_coins() {
+        let (mut w, to, commitment) = legacy_wallet();
+        let quote = funded_quote(&mut w, &to, 50_000_000);
+        assert_eq!(quote["inputCount"], 1);
+        let change = quote["changeZat"].as_u64().unwrap();
+        let fee = quote["feeZat"].as_u64().unwrap();
+        assert!(fee > 0);
+        assert_eq!(50_000_000 + change + fee, 500_000_000);
+
+        let raw = signed_bytes(
+            &w.pq_transparent_funded_sign(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, 151)
+                .unwrap(),
+        );
+        let tx = read_history_transaction(&raw, BranchId::Nu8).unwrap();
+        let legacy = tx.transparent_bundle().expect("legacy input");
+        assert_eq!(legacy.vin.len(), 1);
+        assert_eq!(legacy.vin[0].prevout().hash(), &[1; 32]);
+        assert!(legacy.vout.is_empty(), "no public change");
+        let parts = tx.pq_parts().expect("pq output");
+        assert!(parts.inputs().is_empty());
+        assert_eq!(parts.outputs().len(), 1);
+        assert_eq!(to_hex(parts.outputs()[0].commitment()), commitment);
+        assert_eq!(parts.outputs()[0].value().into_u64(), 50_000_000);
+        let bundle = tx.ironwood_bundle().expect("shielded change");
+        let vk = orchard::circuit::VerifyingKey::build(bundle.bundle_version().circuit_version());
+        bundle.verify_proof(&vk).expect("proof verifies");
+
+        assert!(w
+            .utxos
+            .iter()
+            .any(|u| u.value_zat == 500_000_000 && u.spent));
+        assert_eq!(w.balance().ironwood_pending, change);
+        // Only the 1 ZEC coin is left; the coinbase coin never funds this payment.
+        let again = w
+            .pq_transparent_funded_quote(&to, 200_000_000, 151)
+            .unwrap_err();
+        assert!(again.to_string().contains("pq_insufficient_funds"));
+
+        w.apply_mined_raw_tx(&raw, 1).unwrap();
+        assert_eq!(w.balance().ironwood_available, change);
+    }
+
+    /// Send-max spends every eligible coin with no change, and asking for that exact
+    /// amount builds the same payment.
+    #[cfg(feature = "transparent-inputs")]
+    #[test]
+    fn pq_transparent_funded_send_max_has_no_change() {
+        let (mut w, to, _) = legacy_wallet();
+        let max = funded_quote(&mut w, &to, 0);
+        assert_eq!(max["inputCount"], 2);
+        assert_eq!(max["changeZat"], 0);
+        let amount = max["recipientZat"].as_u64().unwrap();
+        assert_eq!(amount + max["feeZat"].as_u64().unwrap(), 600_000_000);
+        let exact = funded_quote(&mut w, &to, amount);
+        assert_eq!(exact["changeZat"], 0);
+        assert_eq!(exact["feeZat"], max["feeZat"]);
+
+        let raw = signed_bytes(
+            &w.pq_transparent_funded_sign(REGTEST_FAUCET_MNEMONIC, &to, amount, 151)
+                .unwrap(),
+        );
+        let tx = read_history_transaction(&raw, BranchId::Nu8).unwrap();
+        assert_eq!(tx.transparent_bundle().unwrap().vin.len(), 2);
+        assert!(tx.ironwood_bundle().is_none());
+    }
+
+    /// An unmined payment gives its coin back at expiry.
+    #[cfg(feature = "transparent-inputs")]
+    #[test]
+    fn pq_transparent_funded_reservation_ends_at_expiry() {
+        let (mut w, to, _) = legacy_wallet();
+        let raw = signed_bytes(
+            &w.pq_transparent_funded_sign(REGTEST_FAUCET_MNEMONIC, &to, 450_000_000, 151)
+                .unwrap(),
+        );
+        assert!(w
+            .pq_transparent_funded_quote(&to, 450_000_000, 151)
+            .is_err());
+        let tx = read_history_transaction(&raw, BranchId::Nu8).unwrap();
+        let expiry = u32::from(tx.expiry_height());
+        extend_chain(&mut w, expiry);
+        assert!(w
+            .pq_transparent_funded_quote(&to, 450_000_000, expiry + 1)
             .is_ok());
     }
 

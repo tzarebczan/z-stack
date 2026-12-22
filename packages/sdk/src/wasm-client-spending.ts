@@ -49,7 +49,7 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
   }
 
   function proveAndSubmit(
-    kind: "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "sendPqShielded" | "shield",
+    kind: "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "sendPqShielded" | "sendPqTransparentFunded" | "shield",
     seed: SpendSeed,
     args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; thresholdZat?: number; amountZat?: string; targetHeight?: number },
     beforeBroadcast?: () => boolean,
@@ -59,7 +59,7 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
   }
 
   async function proveAndSubmitHere(
-    kind: "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "sendPqShielded" | "shield",
+    kind: "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "sendPqShielded" | "sendPqTransparentFunded" | "shield",
     seed: SpendSeed,
     args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; thresholdZat?: number; amountZat?: string; targetHeight?: number },
     beforeBroadcast?: () => boolean,
@@ -198,9 +198,10 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
       // Session home proves on the scan worker with the phrase it holds, on
       // either thread mode; the request carries no phrase.
       // Like the scan-worker proof, signing here records the payment in this session.
-      const scanProof = kind === "sendPqShielded"
+      const scanProof = kind === "sendPqShielded" || kind === "sendPqTransparentFunded"
         ? async () => {
-          const signed = JSON.parse(await source.pqShieldedSign!(seed as string, args.to ?? "", args.amountZat ?? "", args.targetHeight ?? 0)) as { txHex: string; txid: string };
+          const sign = kind === "sendPqShielded" ? source.pqShieldedSign! : source.pqTransparentFundedSign!;
+          const signed = JSON.parse(await sign(seed as string, args.to ?? "", args.amountZat ?? "", args.targetHeight ?? 0)) as { txHex: string; txid: string };
           return { hex: signed.txHex, txid: signed.txid, steps: undefined };
         }
         : seed === WORKER_HELD_SEED
@@ -229,7 +230,7 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
           throw new WalletError("wallet_changed", "the wallet was saved by another tab");
         }
       } else {
-        if (seed === WORKER_HELD_SEED || kind === "sendPqShielded") throw new Error(lockedMessage(kind));
+        if (seed === WORKER_HELD_SEED || kind === "sendPqShielded" || kind === "sendPqTransparentFunded") throw new Error(lockedMessage(kind));
         let proved: runtime.ProveResult;
         const worker = runtime.getProveWorker();
         if (worker) {
@@ -304,7 +305,7 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
       }
       ctx.assertSource(operation, source);
       assertBroadcastAllowed();
-      ctx.bus.emit("broadcast", { kind: (kind === "sendTransparent" || kind === "sendTransparentFunded" || kind === "sendTex" || kind === "sendPqShielded") ? "send" : kind, ...(sentTxid ? { txid: sentTxid } : {}) });
+      ctx.bus.emit("broadcast", { kind: (kind === "sendTransparent" || kind === "sendTransparentFunded" || kind === "sendTex" || kind === "sendPqShielded" || kind === "sendPqTransparentFunded") ? "send" : kind, ...(sentTxid ? { txid: sentTxid } : {}) });
       ctx.assertSource(operation, source);
       assertBroadcastAllowed();
       broadcastStarted = true;

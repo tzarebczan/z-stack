@@ -123,6 +123,9 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
    */
   pqShieldedQuote?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => Promise<string>;
   pqShieldedSign?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => Promise<string>;
+  /** Legacy transparent coins to a PQ receiver. The quote needs no phrase. */
+  pqTransparentFundedQuote?: (to: string, amountZat: string, targetHeight: number) => Promise<string>;
+  pqTransparentFundedSign?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => Promise<string>;
   snapshotJson: (server: string, summaryOnly?: boolean) => Promise<string>;
   toSnapshot: () => Promise<Uint8Array>;
   persistenceSnapshot: (binary?: boolean) => Promise<{ bytes: Uint8Array; previewJson: string }>;
@@ -264,6 +267,8 @@ type WalletHandle = HardwareWalletHandle & {
   pqSign?: (mnemonic: string, to: string, amountZat: string, scanJson: string, targetHeight: number) => string;
   pqShieldedQuote?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => string;
   pqShieldedSign?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => string;
+  pqTransparentFundedQuote?: (to: string, amountZat: string, targetHeight: number) => string;
+  pqTransparentFundedSign?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => string;
 };
 
 function parseRawTxs(json: unknown): string[] {
@@ -544,6 +549,16 @@ export function localScanSession(
       const cur = w();
       if (typeof cur.pqShieldedSign !== "function") throw new Error("this wasm build cannot sign shielded-input PQ payments");
       return cur.pqShieldedSign(mnemonic, to, amountZat, targetHeight);
+    },
+    pqTransparentFundedQuote: async (to, amountZat, targetHeight) => {
+      const cur = w();
+      if (typeof cur.pqTransparentFundedQuote !== "function") throw new Error("this wasm build cannot fund PQ payments from transparent coins");
+      return cur.pqTransparentFundedQuote(to, amountZat, targetHeight);
+    },
+    pqTransparentFundedSign: async (mnemonic, to, amountZat, targetHeight) => {
+      const cur = w();
+      if (typeof cur.pqTransparentFundedSign !== "function") throw new Error("this wasm build cannot fund PQ payments from transparent coins");
+      return cur.pqTransparentFundedSign(mnemonic, to, amountZat, targetHeight);
     },
     snapshotJson: async (server, summaryOnly) => {
       const cur = w();
@@ -1226,6 +1241,14 @@ export function workerScanSession(): ScanSession | null {
     pqShieldedSign: async (mnemonic, to, amountZat, targetHeight) => {
       const data = await sessionRpc("pqShieldedSign", { mnemonic, to, amountZat, targetHeight });
       return String(data.data ?? data.json ?? "");
+    },
+    pqTransparentFundedQuote: async (to, amountZat, targetHeight) => {
+      const data = await sessionRpc("pqTransparentFundedQuote", { to, amountZat, targetHeight });
+      return String(data.json ?? "");
+    },
+    pqTransparentFundedSign: async (mnemonic, to, amountZat, targetHeight) => {
+      const data = await sessionRpc("pqTransparentFundedSign", { mnemonic, to, amountZat, targetHeight });
+      return String(data.json ?? "");
     },
     pqSign: async (mnemonic, to, amountZat, scanJson, targetHeight) => {
       const data = await sessionRpc("pqSign", { mnemonic, to, amountZat, scanJson, targetHeight });

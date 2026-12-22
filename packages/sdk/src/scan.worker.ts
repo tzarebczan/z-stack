@@ -105,6 +105,8 @@ type Wallet = HardwareWalletHandle & {
   pqSign?: (mnemonic: string, to: string, amountZat: string, scanJson: string, targetHeight: number) => string;
   pqShieldedQuote?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => string;
   pqShieldedSign?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => string;
+  pqTransparentFundedQuote?: (to: string, amountZat: string, targetHeight: number) => string;
+  pqTransparentFundedSign?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => string;
 };
 
 type Req = {
@@ -603,6 +605,16 @@ async function handle(msg: Req): Promise<void> {
         const w = needWallet();
         if (typeof w.pqScan !== "function") throw new Error("this wasm build has no PQ transparent support");
         post({ id: msg.id, json: w.pqScan(msg.commitmentHex ?? "", msg.historyJson ?? "[]") });
+        return;
+      }
+      case "pqTransparentFundedQuote":
+      case "pqTransparentFundedSign": {
+        const w = needWallet();
+        const json = msg.op === "pqTransparentFundedQuote"
+          ? w.pqTransparentFundedQuote?.(msg.to ?? "", msg.amountZat ?? "", msg.targetHeight ?? 0)
+          : w.pqTransparentFundedSign?.(msg.mnemonic ?? "", msg.to ?? "", msg.amountZat ?? "", msg.targetHeight ?? 0);
+        if (typeof json !== "string") throw new Error("this wasm build cannot fund PQ payments from transparent coins");
+        post({ id: msg.id, json });
         return;
       }
       case "pqShieldedQuote":

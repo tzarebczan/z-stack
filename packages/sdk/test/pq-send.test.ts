@@ -53,6 +53,7 @@ function wallet(t: TestContext) {
     history: () => "[]", nextUnifiedAddress() {}, hardwareReleaseLocks: () => 0,
     abandon() { pending = false; return true; },
     pqShieldedSign() { pending = true; return JSON.stringify({ txHex: "c0de", txid: TXID }); },
+    pqTransparentFundedSign() { pending = true; return JSON.stringify({ txHex: "c0de", txid: TXID }); },
   });
   attachWasmBindings({ generateMnemonic: () => "fixture", WasmWallet: {
     create: (_n: string, name: string) => handle(name), fromUfvk: (_n: string, name: string) => handle(name),
@@ -62,8 +63,8 @@ function wallet(t: TestContext) {
 }
 const savedPending = async () => JSON.parse(new TextDecoder().decode((await readSavedSnapshot())!)).pending as boolean;
 
-for (const outcome of ["accepted", "unknown", "refused"] as const) {
-  test(`a shielded-funded PQ payment is saved before broadcast (${outcome})`, async (t) => {
+for (const send of ["pqShieldedSend", "pqTransparentFundedSend"] as const) for (const outcome of ["accepted", "unknown", "refused"] as const) {
+  test(`${send} is saved before broadcast (${outcome})`, async (t) => {
     const db = wallet(t);
     let savedAtBroadcast: boolean | undefined;
     let context: unknown;
@@ -80,7 +81,7 @@ for (const outcome of ["accepted", "unknown", "refused"] as const) {
     } });
     await c.restore("fixture", "regtest", 1);
     c.on("balance", value => balances.push(value));
-    const sent = c.pqShieldedSend("fixture", "tu1recipient", "5", 11);
+    const sent = c[send]("fixture", "tu1recipient", "5", 11);
     if (outcome === "accepted") assert.equal((await sent).txid, TXID);
     else await assert.rejects(sent, (error: { code?: string; txid?: string }) =>
       error.code === (outcome === "refused" ? "broadcast_rejected" : "broadcast_failed") && error.txid === TXID);
