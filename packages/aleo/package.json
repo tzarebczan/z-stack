@@ -1,0 +1,62 @@
+{
+  "name": "@z-stack/aleo",
+  "version": "0.1.0-alpha.18",
+  "private": true,
+  "description": "Optional Aleo USDCx (private dollars) derivation, balance, record, and transfer primitives for z-stack integrations",
+  "type": "module",
+  "license": "Apache-2.0",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "@z-stack/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "THIRD_PARTY_LICENSES.txt",
+    "THIRD_PARTY_DEPENDENCIES.json"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/build-package.mjs aleo",
+    "typecheck": "tsc --noEmit",
+    "prepack": "node ../../scripts/check-package.mjs aleo"
+  },
+  "dependencies": {
+    "@scure/bip39": "2.4.0"
+  },
+  "peerDependencies": {
+    "@provablehq/sdk": "^0.13.0"
+  },
+  "peerDependenciesMeta": {
+    "@provablehq/sdk": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tzarebczan/z-stack.git",
+    "directory": "packages/aleo"
+  },
+  "homepage": "https://github.com/tzarebczan/z-stack/tree/main/packages/aleo",
+  "bugs": {
+    "url": "https://github.com/tzarebczan/z-stack/issues"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "package": "@z-stack/aleo",
+  "edges": "runtime",
+  "dependencies": [
+    {
+      "name": "@noble/hashes",
+      "version": "2.4.0",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@noble/hashes/-/hashes-2.4.0.tgz",
+      "legalFiles": [
+        {
+          "filename": "LICENSE",
+          "sha256": "4f221aee6e072336700c408c68ab3b96a3fc09f6aebe6f48f1bd99e5ef13faec"
+        }
+      ]
+    },
+    {
+      "name": "@scure/bip39",
+      "version": "2.4.0",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@scure/bip39/-/bip39-2.4.0.tgz",
+      "legalFiles": [
+        {
+          "filename": "LICENSE",
+          "sha256": "1565efd0ec4580bfaa96c7eeaaa9af3791baa1cc562c3bde62d0a055910b9ec7"
+        }
+      ]
+    }
+  ]
+}

@@ -18,7 +18,7 @@ assert.ok(changes.length === 0 || process.argv.includes('--allow-dirty'), 'Commi
 // Ignored dist/ and archives can come from an older same-version commit.
 // Build from the current sources, then repack before associating them with HEAD.
 // The pack gate checks both WASM source fingerprints; stale Rust builds fail.
-for (const command of ['build:packages', 'docs:api', 'pack:sdk', 'pack:base', 'pack:gift-cards', 'pack:solana', 'pack:swaps']) {
+for (const command of ['build:packages', 'docs:api', 'pack:sdk', 'pack:base', 'pack:gift-cards', 'pack:solana', 'pack:swaps', 'pack:aleo']) {
   const result = spawnSync('pnpm', [command], {cwd: root, stdio: 'inherit', shell: process.platform === 'win32'});
   assert.equal(result.status, 0, `${command} failed; no preview source receipt was issued`);
 }
@@ -28,7 +28,7 @@ const currentChanges = execFileSync('git', ['status', '--porcelain', '--untracke
   .trimEnd().split('\n').filter(line => line && !line.slice(3).startsWith('coord/'));
 assert.deepEqual(currentChanges, changes, 'Source worktree changed while rebuilding preview artifacts');
 assert.ok(existsSync(join(root, 'docs/api/index.html')), 'Missing rebuilt offline API reference');
-const packages = inspectArchives(join(root, 'artifacts'), undefined, ['core', 'passkey', 'sdk', 'base', 'gift-cards', 'solana', 'swaps']);
+const packages = inspectArchives(join(root, 'artifacts'), undefined, ['core', 'passkey', 'sdk', 'base', 'gift-cards', 'solana', 'swaps', 'aleo']);
 assert.ok([...packages.values()].every(pkg => pkg.version === version), 'Archive versions must match the bundle release version');
 const output = join(root, 'artifacts', `z-stack-preview-${version}${changes.length ? '-dirty' : ''}.tgz`);
 const scratch = mkdtempSync(join(tmpdir(), 'z-stack-preview-'));
@@ -43,7 +43,7 @@ try {
   copy('examples/shared-base');
   copy('examples/README.md'); copy('examples/templates.json');
   for (const template of Object.keys(JSON.parse(readFileSync(join(root, 'examples/templates.json'))))) copyTemplate(template, join(bundle, 'examples', template));
-  for (const name of ['sdk', 'core', 'passkey', 'base', 'gift-cards', 'solana', 'swaps']) copy(`packages/${name}/README.md`);
+  for (const name of ['sdk', 'core', 'passkey', 'base', 'gift-cards', 'solana', 'swaps', 'aleo']) copy(`packages/${name}/README.md`);
   mkdirSync(join(bundle, 'scripts')); copy('scripts/create-example.mjs'); copy('scripts/check-testnet-chain.mjs');
   mkdirSync(join(bundle, 'artifacts'));
   for (const pkg of packages.values()) cpSync(pkg.file, join(bundle, 'artifacts', pkg.filename));
