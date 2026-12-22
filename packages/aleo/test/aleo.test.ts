@@ -591,4 +591,78 @@ describe("@z-stack/aleo RPC, records & transfers", () => {
     assert.equal(balance.privateScanned, true);
     assert.equal(sdkLoads, 1);
   });
+
+  it("builds slash-delimited explorer URLs, fires onRegistered early, and validates confirmed tx responses", async () => {
+    const rpc = new AleoRpcClient({
+      network: ALEO_MAINNET,
+      fetch: async (input) => {
+        const url = String(input);
+        if (url.includes("/mapping/balances/")) {
+          return new Response('"5000000u128"', { status: 200 });
+        }
+        if (url.includes("/transaction/confirmed/at1malformed")) {
+          return new Response("<html>proxy error</html>", { status: 200 });
+        }
+        if (url.includes("/transaction/confirmed/at1unshaped")) {
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        if (url.includes("/transaction/confirmed/at1accepted")) {
+          return new Response(
+            JSON.stringify({ status: "accepted", block_height: 15_000_000, transaction: {} }),
+            { status: 200 },
+          );
+        }
+        return new Response("null", { status: 404 });
+      },
+    });
+
+    // M8: unexpected 200 text or unshaped JSON must remain pending, never confirmed.
+    assert.equal((await rpc.getTransactionStatus("at1malformed")).status, "pending");
+    assert.equal((await rpc.getTransactionStatus("at1unshaped")).status, "pending");
+    const accepted = await rpc.getTransactionStatus("at1accepted");
+    assert.equal(accepted.status, "confirmed");
+    assert.equal(accepted.blockHeight, 15_000_000);
+
+    // M7: explorer URLs keep the `/` separator after /transaction.
+    const sdk = createMockSdk();
+    const account = await deriveAleoAccountWithSdk(TEST_MNEMONIC, sdk);
+    const res = await executeUsdcxTransfer({
+      sdk,
+      rpc,
+      account,
+      mode: "public",
+      recipient: SECOND_ALEO_ADDRESS,
+      amount: 1_000_000n,
+    });
+    assert.match(res.explorerUrl, /^https:\/\/explorer\.provable\.com\/transaction\/at1/);
+
+    // M1: onRegistered fires immediately when scanner registration completes, even if findRecords fails.
+    let registeredImmediately: string | null = null;
+    const failingScannerSdk = createMockSdk({
+      RecordScanner: class {
+        uuid = "early-uuid-123";
+        async register() {
+          return { ok: true as const, data: { uuid: "early-uuid-123" } };
+        }
+        async checkStatus() {
+          return { ok: true as const, data: { synced: true, percentage: 100 } };
+        }
+        async findRecords() {
+          return { ok: false as const, error: { message: "boom" } };
+        }
+      },
+    });
+    await assert.rejects(() =>
+      scanUsdcxBalanceWithViewKey({
+        sdk: failingScannerSdk,
+        address: VALID_ALEO_ADDRESS,
+        viewKey: "AViewKey1test",
+        onRegistered: (uuid) => {
+          registeredImmediately = uuid;
+        },
+        fetch: async () => new Response('"0u128"', { status: 200 }),
+      }),
+    );
+    assert.equal(registeredImmediately, "early-uuid-123");
+  });
 });

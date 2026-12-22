@@ -238,21 +238,29 @@ export class AleoRpcClient {
     signal?: AbortSignal,
   ): Promise<AleoTransactionStatus> {
     return aleoOperation(async () => {
-      const confirmed = await fetchJsonOrNull<Record<string, unknown>>(
+      const confirmed = await fetchJsonOrNull<unknown>(
         this.url(`/transaction/confirmed/${encodeURIComponent(transactionId)}`),
         this.fetchFn,
         signal,
       );
-      if (!confirmed) {
+      if (!confirmed || typeof confirmed !== "object" || Array.isArray(confirmed)) {
         return { transactionId, status: "pending" };
       }
-      const statusStr = String(confirmed.status ?? "").toLowerCase();
+      const record = confirmed as Record<string, unknown>;
+      const statusStr = String(record.status ?? "").toLowerCase();
       if (statusStr === "rejected") {
         return { transactionId, status: "rejected" };
       }
+      // Require an explicit accepted confirmation shape (status === "accepted" or transaction payload).
+      const hasTxPayload =
+        (typeof record.transaction === "object" && record.transaction !== null) ||
+        (typeof record.execution === "object" && record.execution !== null);
+      if (statusStr !== "accepted" && !hasTxPayload) {
+        return { transactionId, status: "pending" };
+      }
       const heightRaw =
-        confirmed.block_height ??
-        (confirmed.finalize as Record<string, unknown> | undefined)?.block_height;
+        record.block_height ??
+        (record.finalize as Record<string, unknown> | undefined)?.block_height;
       const blockHeight = typeof heightRaw === "number" ? heightRaw : undefined;
       return { transactionId, status: "confirmed", blockHeight };
     });

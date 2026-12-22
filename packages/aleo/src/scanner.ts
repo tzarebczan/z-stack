@@ -81,6 +81,7 @@ export class AleoRecordScanner {
   private readonly parsedViewKey: unknown;
   private readonly sdk: ProvableSdkModule;
   private readonly startBlock: number;
+  private readonly onRegistered?: (uuid: string) => void;
   private registration: Promise<void> | null = null;
   private registeredUuid: string | null = null;
 
@@ -89,12 +90,15 @@ export class AleoRecordScanner {
     network: AleoNetworkConfig;
     viewKey: string;
     startBlock?: number;
+    /** Invoked immediately once remote registration succeeds (before sync/pagination). */
+    onRegistered?: (uuid: string) => void;
   }) {
     if (!options.sdk.RecordScanner) {
       throw new AleoError("sdk_unavailable", undefined, "RecordScanner export missing");
     }
     this.sdk = options.sdk;
     this.startBlock = options.startBlock ?? options.network.usdcxStartBlock;
+    this.onRegistered = options.onRegistered;
     this.parsedViewKey = options.sdk.ViewKey.from_string(options.viewKey);
     // @provablehq/sdk's RecordScanner appends the network segment itself and
     // rejects URLs that already end in `/mainnet` or `/testnet`.
@@ -143,7 +147,10 @@ export class AleoRecordScanner {
         }
         const uuid =
           res.data?.uuid ?? (typeof this.scanner.uuid === "string" ? this.scanner.uuid : null);
-        if (uuid) this.registeredUuid = uuid;
+        if (uuid) {
+          this.registeredUuid = uuid;
+          this.onRegistered?.(uuid);
+        }
       })();
     }
     return this.registration;
@@ -229,10 +236,16 @@ export class AleoRecordScanner {
     const allRecords: AleoOwnedRecord[] = [];
 
     for (let page = 0; page < MAX_PAGES; page++) {
+      if (options.signal?.aborted) {
+        throw new AleoError("cancelled");
+      }
       let pageRows: Array<Record<string, unknown>> | null = null;
       let lastError = "unknown error";
 
       for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+        if (options.signal?.aborted) {
+          throw new AleoError("cancelled");
+        }
         try {
           const res = await this.scanner.owned({
             unspent: true,

@@ -1,6 +1,6 @@
 import { assertValidAleoAddress, type AleoDerivedAccount } from "./account";
 import { AleoError } from "./errors";
-import { networkEndpoint, type AleoNetworkConfig } from "./network";
+import { aleoExplorerTxUrl, networkEndpoint, type AleoNetworkConfig } from "./network";
 import type { AleoRpcClient } from "./rpc";
 import {
   AleoRecordScanner,
@@ -273,10 +273,10 @@ async function executeDelegatedProgram(options: {
 
   const broadcastStatus = result.data.broadcast_result?.status;
   if (broadcastStatus && broadcastStatus !== "Accepted") {
-    // Preserve txId so callers never lose track of a proved transaction that may have broadcast.
-    const code = broadcastStatus === "Skipped" ? "broadcast_failed" : "submission_unknown";
+    // Preserve txId so callers never lose track of a proved transaction; treat any
+    // non-Accepted broadcast result as `submission_unknown` unless explicitly proven otherwise.
     throw new AleoError(
-      code,
+      "submission_unknown",
       result.data.broadcast_result,
       result.data.broadcast_result?.message ?? broadcastStatus,
       txId,
@@ -308,9 +308,11 @@ export async function executeUsdcxTransfer(options: {
   records?: readonly AleoUsdcxTokenRecord[];
   signal?: AbortSignal;
   beforeSubmit?: () => void | Promise<void>;
+  onScannerRegistered?: (uuid: string) => void;
   onProgress?: (progress: UsdcxTransferProgress) => void;
 }): Promise<UsdcxTransferResult> {
-  const { sdk, rpc, account, mode, amount, signal, beforeSubmit, onProgress } = options;
+  const { sdk, rpc, account, mode, amount, signal, beforeSubmit, onScannerRegistered, onProgress } =
+    options;
   const recipient = assertValidAleoAddress(options.recipient);
   if (amount <= 0n) {
     throw new AleoError("invalid_amount");
@@ -344,6 +346,7 @@ export async function executeUsdcxTransfer(options: {
         sdk,
         network,
         viewKey: account.viewKey,
+        onRegistered: onScannerRegistered,
       });
       records = await scanner.findUnspentUsdcxRecords(network.usdcxProgram, {
         waitForSync: true,
@@ -379,7 +382,7 @@ export async function executeUsdcxTransfer(options: {
     mode,
     recipient,
     amount,
-    explorerUrl: `${network.explorerTxUrl}${encodeURIComponent(transactionId)}`,
+    explorerUrl: aleoExplorerTxUrl(network, transactionId),
   };
 }
 
@@ -414,6 +417,6 @@ export async function joinUsdcxRecords(options: {
   return {
     transactionId,
     combinedAmount: options.firstRecord.amount + options.secondRecord.amount,
-    explorerUrl: `${options.network.explorerTxUrl}${encodeURIComponent(transactionId)}`,
+    explorerUrl: aleoExplorerTxUrl(options.network, transactionId),
   };
 }

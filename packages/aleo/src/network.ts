@@ -112,3 +112,11 @@ export function networkEndpoint(baseUrl: string, network: AleoNetworkName): stri
   const trimmed = baseUrl.replace(/\/+$/, "").replace(/\/(mainnet|testnet)$/, "");
   return `${trimmed}/${network}`;
 }
+
+/** Builds a properly slash-delimited block explorer transaction URL. */
+export function aleoExplorerTxUrl(
+  network: Pick<AleoNetworkConfig, "explorerTxUrl">,
+  transactionId: string,
+): string {
+  return `${network.explorerTxUrl.replace(/\/+$/, "")}/${encodeURIComponent(transactionId)}`;
+}
