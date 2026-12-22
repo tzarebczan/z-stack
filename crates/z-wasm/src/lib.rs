@@ -993,6 +993,35 @@ impl WasmWallet {
             .map_err(js_err)
     }
 
+    /// Quote a payment from legacy transparent coins to a PQ transparent recipient.
+    /// Zero amount is send-max. Needs no recovery phrase.
+    #[wasm_bindgen(js_name = pqTransparentFundedQuote)]
+    pub fn pq_transparent_funded_quote(
+        &mut self,
+        to: &str,
+        amount_zat: u64,
+        target_height: u32,
+    ) -> Result<String, JsValue> {
+        self.inner
+            .pq_transparent_funded_quote(to, amount_zat, target_height)
+            .map_err(js_err)
+    }
+
+    /// Sign a payment from legacy transparent coins. The wallet records it as pending;
+    /// save the wallet before broadcasting.
+    #[wasm_bindgen(js_name = pqTransparentFundedSign)]
+    pub fn pq_transparent_funded_sign(
+        &mut self,
+        mnemonic: &str,
+        to: &str,
+        amount_zat: u64,
+        target_height: u32,
+    ) -> Result<String, JsValue> {
+        self.inner
+            .pq_transparent_funded_sign(mnemonic, to, amount_zat, target_height)
+            .map_err(js_err)
+    }
+
     #[wasm_bindgen(js_name = applyUtxos)]
     pub fn apply_utxos(&mut self, json: &str) -> Result<u32, JsValue> {
         self.inner.apply_utxos_json(json).map_err(js_err)
