@@ -9,6 +9,7 @@ export {
   PROVABLE_EDGE_SCANNER_URL,
   USDCX_DECIMALS,
   USDCX_SCALE,
+  aleoExplorerTxUrl,
   assertValidEndpointUrl,
   freezeAleoNetwork,
   networkEndpoint,

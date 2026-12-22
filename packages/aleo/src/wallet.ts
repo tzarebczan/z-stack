@@ -50,6 +50,7 @@ export interface AleoWallet {
     includePrivate?: boolean;
     waitForSync?: boolean;
     syncTimeoutMs?: number;
+    onRegistered?: (uuid: string) => void;
     onScanProgress?: (progress: AleoScanProgress) => void;
     signal?: AbortSignal;
   }): Promise<UsdcxBalance>;
@@ -62,6 +63,7 @@ export interface AleoWallet {
     records?: readonly AleoUsdcxTokenRecord[];
     signal?: AbortSignal;
     beforeSubmit?: () => void | Promise<void>;
+    onScannerRegistered?: (uuid: string) => void;
     onProgress?: (progress: UsdcxTransferProgress) => void;
   }): Promise<UsdcxTransferResult>;
   /** Convenience helper: shields public USDCx to this wallet's own private Token record. */
@@ -166,8 +168,11 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
               sdk,
               network,
               viewKey: account.viewKey,
+              onRegistered: opts.onRegistered,
             }),
           };
+        } else if (opts.onRegistered && cachedScanner.instance.getUuid()) {
+          opts.onRegistered(cachedScanner.instance.getUuid()!);
         }
 
         const records = await cachedScanner.instance.findUnspentUsdcxRecords(
@@ -208,6 +213,7 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
           records: params.records,
           signal: params.signal,
           beforeSubmit: params.beforeSubmit,
+          onScannerRegistered: params.onScannerRegistered,
           onProgress: params.onProgress,
         }),
       );
@@ -272,6 +278,7 @@ export async function scanUsdcxBalanceWithViewKey(options: {
   fetch?: FetchLike;
   waitForSync?: boolean;
   syncTimeoutMs?: number;
+  onRegistered?: (uuid: string) => void;
   onScanProgress?: (progress: AleoScanProgress) => void;
   signal?: AbortSignal;
 }): Promise<UsdcxBalance> {
@@ -286,6 +293,7 @@ export async function scanUsdcxBalanceWithViewKey(options: {
     sdk: options.sdk,
     network,
     viewKey: options.viewKey,
+    onRegistered: options.onRegistered,
   });
   const records = await scanner.findUnspentUsdcxRecords(network.usdcxProgram, {
     waitForSync: options.waitForSync ?? true,
