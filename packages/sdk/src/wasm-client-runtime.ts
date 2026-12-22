@@ -519,10 +519,9 @@ export type WasmClient = Omit<EngineClient, "getWallet"> & {
   /**
    * Quote a payment through the PQ transparent API funded by SHIELDED notes
    * (not transparent coins). Same zero-means-send-max contract as `pqQuote`.
-   * The signed bytes of `pqShieldedSend` are the same reserve-first object.
    */
   pqShieldedQuote(mnemonic: string, to: string, amountZat: string | number, targetHeight: number): Promise<{ recipientZat: number; changeZat: number; feeZat: number; inputCount: number; pcztHex: string; sendMax?: boolean }>;
-  /** Send a shielded-input PQ payment. Same reserve-first broadcast contract as `pqSend`. */
+  /** Send a shielded-input PQ payment. Saved, retried and released like any other send; it creates no PQ reserve. */
   pqShieldedSend(mnemonic: string, to: string, amountZat: string | number, targetHeight: number): Promise<{ txid: string; outcome: string }>;
   /** Estimate total ZIP-317 fee across both steps of a ZIP-320 TEX send. */
   estimateTexFee(to: string, amountZec: string): Promise<import("./engine").FeeEstimate>;
