@@ -190,6 +190,7 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
           totalUsdcx: publicUsdcx + privateUsdcx,
           records,
           privateScanned: true,
+          scannerUuid: cachedScanner.instance.getUuid(),
         };
       });
     },
@@ -255,5 +256,55 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
     async getTransactionStatus(transactionId: string, signal?: AbortSignal) {
       return rpc.getTransactionStatus(transactionId, signal);
     },
+  };
+}
+
+/**
+ * Scans public + private USDCx balances using only the read-only Aleo address
+ * and viewing key (no mnemonic or spending key required). Ideal for periodic
+ * background balance refreshes after the user has turned on Aleo.
+ */
+export async function scanUsdcxBalanceWithViewKey(options: {
+  sdk: ProvableSdkModule;
+  network?: Partial<AleoNetworkConfig>;
+  address: string;
+  viewKey: string;
+  fetch?: FetchLike;
+  waitForSync?: boolean;
+  syncTimeoutMs?: number;
+  onScanProgress?: (progress: AleoScanProgress) => void;
+  signal?: AbortSignal;
+}): Promise<UsdcxBalance> {
+  const network = freezeAleoNetwork(options.network ?? ALEO_MAINNET);
+  const rpc = new AleoRpcClient({ network, fetch: options.fetch });
+  const publicPromise = rpc
+    .getPublicUsdcxBalance(options.address, options.signal)
+    .then((value) => ({ ok: true as const, value }))
+    .catch((error) => ({ ok: false as const, error }));
+
+  const scanner = new AleoRecordScanner({
+    sdk: options.sdk,
+    network,
+    viewKey: options.viewKey,
+  });
+  const records = await scanner.findUnspentUsdcxRecords(network.usdcxProgram, {
+    waitForSync: options.waitForSync ?? true,
+    syncTimeoutMs: options.syncTimeoutMs,
+    signal: options.signal,
+    onScanProgress: options.onScanProgress,
+  });
+
+  const publicResult = await publicPromise;
+  if (!publicResult.ok) throw publicResult.error;
+  const publicUsdcx = publicResult.value;
+  const privateUsdcx = records.reduce((sum, rec) => sum + rec.amount, 0n);
+
+  return {
+    publicUsdcx,
+    privateUsdcx,
+    totalUsdcx: publicUsdcx + privateUsdcx,
+    records,
+    privateScanned: true,
+    scannerUuid: scanner.getUuid(),
   };
 }

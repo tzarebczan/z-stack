@@ -20,6 +20,8 @@ import {
   parseAleoUintLiteral,
   parseUsdcx,
   parseUsdcxTokenPlaintext,
+  revokeAleoScannerUuid,
+  scanUsdcxBalanceWithViewKey,
   selectUsdcxRecord,
   type AleoUsdcxTokenRecord,
   type ProvableSdkModule,
@@ -401,6 +403,124 @@ describe("@z-stack/aleo RPC, records & transfers", () => {
         }),
       (err: unknown) => err instanceof AleoError && err.code === "submission_unknown",
     );
+  });
+
+  it("classifies SDK ok:false 500/502/504/200 as submission_unknown, 400/422 as proving_failed, and preserves txId on broadcast Failed", async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      if (String(input).includes("/mapping/balances/")) {
+        return new Response('"10000000u128"', { status: 200 });
+      }
+      return new Response("null", { status: 404 });
+    };
+    const rpc = new AleoRpcClient({ network: ALEO_MAINNET, fetch: mockFetch });
+
+    for (const status of [500, 502, 504, 200]) {
+      const sdk = createMockSdk({
+        AleoNetworkClient: class {
+          async submitProvingRequestSafe() {
+            return { ok: false as const, status, error: { message: `HTTP ${status}` } };
+          }
+        },
+      });
+      const account = await deriveAleoAccountWithSdk(TEST_MNEMONIC, sdk);
+      await assert.rejects(
+        () =>
+          executeUsdcxTransfer({
+            sdk,
+            rpc,
+            account,
+            mode: "public",
+            recipient: SECOND_ALEO_ADDRESS,
+            amount: 1_000_000n,
+          }),
+        (err: unknown) => err instanceof AleoError && err.code === "submission_unknown",
+      );
+    }
+
+    for (const status of [400, 422]) {
+      const sdk = createMockSdk({
+        AleoNetworkClient: class {
+          async submitProvingRequestSafe() {
+            return { ok: false as const, status, error: { message: "bad request" } };
+          }
+        },
+      });
+      const account = await deriveAleoAccountWithSdk(TEST_MNEMONIC, sdk);
+      await assert.rejects(
+        () =>
+          executeUsdcxTransfer({
+            sdk,
+            rpc,
+            account,
+            mode: "public",
+            recipient: SECOND_ALEO_ADDRESS,
+            amount: 1_000_000n,
+          }),
+        (err: unknown) => err instanceof AleoError && err.code === "proving_failed",
+      );
+    }
+
+    const failedBroadcastSdk = createMockSdk({
+      AleoNetworkClient: class {
+        async submitProvingRequestSafe() {
+          return {
+            ok: true as const,
+            data: {
+              transaction: { id: "at1preservedtxid0000000000000000000000000000000000000000000" },
+              broadcast_result: { status: "Failed", message: "timeout" },
+            },
+          };
+        }
+      },
+    });
+    const acct = await deriveAleoAccountWithSdk(TEST_MNEMONIC, failedBroadcastSdk);
+    await assert.rejects(
+      () =>
+        executeUsdcxTransfer({
+          sdk: failedBroadcastSdk,
+          rpc,
+          account: acct,
+          mode: "public",
+          recipient: SECOND_ALEO_ADDRESS,
+          amount: 1_000_000n,
+        }),
+      (err: unknown) =>
+        err instanceof AleoError &&
+        err.code === "submission_unknown" &&
+        err.transactionId === "at1preservedtxid0000000000000000000000000000000000000000000",
+    );
+  });
+
+  it("scans balance with read-only view key and revokes scanner UUID directly", async () => {
+    const sdk = createMockSdk();
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("/mapping/balances/")) {
+        return new Response('"1000000u128"', { status: 200 });
+      }
+      if (url.endsWith("/mainnet/revoke")) {
+        return new Response("{}", { status: 200 });
+      }
+      return new Response("null", { status: 404 });
+    };
+
+    const bal = await scanUsdcxBalanceWithViewKey({
+      sdk,
+      address: VALID_ALEO_ADDRESS,
+      viewKey: "AViewKey1mockviewkey",
+      fetch: mockFetch,
+    });
+    assert.equal(bal.publicUsdcx, 1_000_000n);
+    assert.equal(bal.privateUsdcx, 2_500_000n);
+    assert.equal(bal.totalUsdcx, 3_500_000n);
+    assert.equal(bal.scannerUuid, "mock-uuid");
+
+    const revoked = await revokeAleoScannerUuid({
+      network: ALEO_MAINNET,
+      uuid: bal.scannerUuid!,
+      fetch: mockFetch,
+    });
+    assert.equal(revoked, true);
   });
 
   it("rejects frozen addresses during freezelist proof generation", () => {
