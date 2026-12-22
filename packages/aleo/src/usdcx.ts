@@ -44,6 +44,8 @@ export interface UsdcxBalance {
   readonly records: readonly AleoUsdcxTokenRecord[];
   /** Whether private records could be scanned (false if scanner was skipped or unavailable). */
   readonly privateScanned: boolean;
+  /** Registered scanner UUID when private scanning ran (for revocation on disable/logout). */
+  readonly scannerUuid?: string | null;
 }
 
 /**
@@ -141,6 +143,8 @@ async function resolveFreezelistProof(
   });
 }
 
+const DEFINITE_PROVER_REJECTION_STATUSES = new Set([400, 401, 403, 404, 422]);
+
 async function executeDelegatedProgram(options: {
   sdk: ProvableSdkModule;
   network: AleoNetworkConfig;
@@ -181,26 +185,31 @@ async function executeDelegatedProgram(options: {
 
   const programManager = new sdk.ProgramManager(bareRpcUrl, keyProvider, undefined);
   const sdkAccount = new sdk.Account({ privateKey: account.privateKey });
-  programManager.setAccount(sdkAccount);
 
-  onProgress?.({ stage: "proving" });
   let provingRequest: unknown;
   try {
-    provingRequest = await programManager.provingRequest({
-      programName,
-      functionName,
-      priorityFee: 0,
-      privateFee: false,
-      inputs,
-      useFeeMaster,
-      broadcast: true,
-    });
-  } catch (error) {
-    throw new AleoError(
-      "proving_failed",
-      error,
-      error instanceof Error ? error.message : undefined,
-    );
+    programManager.setAccount(sdkAccount);
+
+    onProgress?.({ stage: "proving" });
+    try {
+      provingRequest = await programManager.provingRequest({
+        programName,
+        functionName,
+        priorityFee: 0,
+        privateFee: false,
+        inputs,
+        useFeeMaster,
+        broadcast: true,
+      });
+    } catch (error) {
+      throw new AleoError(
+        "proving_failed",
+        error,
+        error instanceof Error ? error.message : undefined,
+      );
+    }
+  } finally {
+    sdkAccount.free?.();
   }
 
   if (signal?.aborted) {
@@ -230,11 +239,21 @@ async function executeDelegatedProgram(options: {
   }
 
   if (!result.ok) {
+    const status =
+      result.status ??
+      (typeof result.error === "object" && result.error !== null && "status" in result.error
+        ? result.error.status
+        : undefined);
     const errMsg =
       typeof result.error === "string"
         ? result.error
         : result.error?.message ?? "delegated prover rejected request";
-    throw new AleoError("proving_failed", result.error, errMsg);
+    // @provablehq/sdk catches network drops, timeouts, and 5xx/200 parse errors into
+    // `{ ok: false, status }`. Treat anything other than a definite client rejection
+    // (400/401/403/404/422) as `submission_unknown` to prevent double-pay retries.
+    const isDefiniteRejection =
+      typeof status === "number" && DEFINITE_PROVER_REJECTION_STATUSES.has(status);
+    throw new AleoError(isDefiniteRejection ? "proving_failed" : "submission_unknown", result.error, errMsg);
   }
 
   const txObj = result.data.transaction;
@@ -254,10 +273,13 @@ async function executeDelegatedProgram(options: {
 
   const broadcastStatus = result.data.broadcast_result?.status;
   if (broadcastStatus && broadcastStatus !== "Accepted") {
+    // Preserve txId so callers never lose track of a proved transaction that may have broadcast.
+    const code = broadcastStatus === "Skipped" ? "broadcast_failed" : "submission_unknown";
     throw new AleoError(
-      "broadcast_failed",
+      code,
       result.data.broadcast_result,
       result.data.broadcast_result?.message ?? broadcastStatus,
+      txId,
     );
   }
 
@@ -323,7 +345,10 @@ export async function executeUsdcxTransfer(options: {
         network,
         viewKey: account.viewKey,
       });
-      records = await scanner.findUnspentUsdcxRecords(network.usdcxProgram);
+      records = await scanner.findUnspentUsdcxRecords(network.usdcxProgram, {
+        waitForSync: true,
+        signal,
+      });
     }
 
     const chosen = selectUsdcxRecord(records, amount);

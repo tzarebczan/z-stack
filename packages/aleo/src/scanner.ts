@@ -1,6 +1,6 @@
 import { AleoError } from "./errors";
-import type { AleoNetworkConfig } from "./network";
-import { parseAleoUintLiteral } from "./rpc";
+import { networkEndpoint, type AleoNetworkConfig } from "./network";
+import { parseAleoUintLiteral, type FetchLike } from "./rpc";
 import type { ProvableRecordScannerInstance, ProvableSdkModule } from "./sdk";
 
 export interface AleoOwnedRecord {
@@ -82,6 +82,7 @@ export class AleoRecordScanner {
   private readonly sdk: ProvableSdkModule;
   private readonly startBlock: number;
   private registration: Promise<void> | null = null;
+  private registeredUuid: string | null = null;
 
   constructor(options: {
     sdk: ProvableSdkModule;
@@ -108,16 +109,24 @@ export class AleoRecordScanner {
     });
   }
 
+  /** Returns the scanner registration UUID once registered (for revocation on disable/logout). */
+  getUuid(): string | null {
+    return this.registeredUuid ?? (typeof this.scanner.uuid === "string" ? this.scanner.uuid : null);
+  }
+
   /** Revokes the scanner registration if supported by the underlying SDK. */
-  async revoke(): Promise<void> {
+  async revoke(): Promise<boolean> {
     this.registration = null;
+    this.registeredUuid = null;
     if (typeof this.scanner.revoke === "function") {
       try {
-        await this.scanner.revoke();
+        const res = await this.scanner.revoke();
+        return Boolean(res?.ok);
       } catch {
-        // Best-effort revocation
+        return false;
       }
     }
+    return false;
   }
 
   private async ensureRegistered(): Promise<void> {
@@ -132,6 +141,9 @@ export class AleoRecordScanner {
             `HTTP ${res.status ?? "error"}: ${res.error?.message ?? "registration failed"}`,
           );
         }
+        const uuid =
+          res.data?.uuid ?? (typeof this.scanner.uuid === "string" ? this.scanner.uuid : null);
+        if (uuid) this.registeredUuid = uuid;
       })();
     }
     return this.registration;
@@ -140,6 +152,7 @@ export class AleoRecordScanner {
   /**
    * Polls `scanner.status()` until the remote scanner has caught up to tip
    * so freshly registered accounts never return partial/empty balances.
+   * Retries transient 429/5xx responses with bounded backoff.
    */
   async waitForSync(options: {
     timeoutMs?: number;
@@ -151,8 +164,9 @@ export class AleoRecordScanner {
     if (typeof this.scanner.status !== "function") return;
 
     const deadline = Date.now() + (options.timeoutMs ?? 90_000);
-    const pollMs = options.pollIntervalMs ?? 1000;
+    const pollMs = options.pollIntervalMs ?? 1500;
     let reregistered = false;
+    let transientRetries = 0;
 
     while (true) {
       if (options.signal?.aborted) {
@@ -165,6 +179,13 @@ export class AleoRecordScanner {
         reregistered = true;
         continue;
       }
+      if (!status.ok && (status.status === 429 || (status.status && status.status >= 500))) {
+        transientRetries += 1;
+        if (transientRetries <= 4 && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, pollMs * Math.min(transientRetries, 3)));
+          continue;
+        }
+      }
       if (!status.ok) {
         throw new AleoError(
           "scanner_failed",
@@ -172,6 +193,7 @@ export class AleoRecordScanner {
           `HTTP ${status.status ?? "error"}: ${status.error?.message ?? "status check failed"}`,
         );
       }
+      transientRetries = 0;
       const synced = Boolean(status.data?.synced);
       options.onProgress?.({ synced, percentage: status.data?.percentage });
       if (synced) return;
@@ -304,4 +326,32 @@ export function selectUsdcxRecord(
     throw new AleoError("record_fragmented");
   }
   return best;
+}
+
+/**
+ * Revokes a previously registered Record Scanner UUID directly over HTTPS without
+ * needing WASM or the user's mnemonic. Returns `true` if the server acknowledged
+ * revocation (HTTP 2xx or 404/422 already gone).
+ */
+export async function revokeAleoScannerUuid(options: {
+  network: AleoNetworkConfig;
+  uuid: string;
+  fetch?: FetchLike;
+  signal?: AbortSignal;
+}): Promise<boolean> {
+  const uuid = options.uuid.trim();
+  if (!uuid) return false;
+  const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis);
+  const url = `${networkEndpoint(options.network.scannerUrl, options.network.name)}/revoke`;
+  try {
+    const res = await fetchFn(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(uuid),
+      signal: options.signal,
+    });
+    return res.ok || res.status === 404 || res.status === 422;
+  } catch {
+    return false;
+  }
 }

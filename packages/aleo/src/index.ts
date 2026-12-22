@@ -48,6 +48,7 @@ export type { AleoRpcOptions, AleoTransactionStatus, FetchLike } from "./rpc";
 export {
   AleoRecordScanner,
   parseUsdcxTokenPlaintext,
+  revokeAleoScannerUuid,
   selectUsdcxRecord,
 } from "./scanner";
 export type { AleoOwnedRecord, AleoScanProgress, AleoUsdcxTokenRecord } from "./scanner";
@@ -81,5 +82,5 @@ export type {
   UsdcxTransferResult,
 } from "./usdcx";
 
-export { createAleoWallet } from "./wallet";
+export { createAleoWallet, scanUsdcxBalanceWithViewKey } from "./wallet";
 export type { AleoWallet, AleoWalletOptions } from "./wallet";

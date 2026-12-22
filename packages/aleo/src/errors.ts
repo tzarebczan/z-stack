@@ -28,10 +28,13 @@ export type AleoErrorCode = keyof typeof messages;
  * enumerable serialization and never appended to user-facing messages.
  */
 export class AleoError extends Error {
+  readonly transactionId?: string;
+
   constructor(
     readonly code: AleoErrorCode,
     cause?: unknown,
     detail?: string,
+    transactionId?: string,
   ) {
     super(messages[code]);
     this.name = "AleoError";
@@ -40,6 +43,9 @@ export class AleoError extends Error {
     }
     if (detail !== undefined) {
       Object.defineProperty(this, "detail", { value: detail, enumerable: false });
+    }
+    if (transactionId !== undefined) {
+      this.transactionId = transactionId;
     }
   }
 }

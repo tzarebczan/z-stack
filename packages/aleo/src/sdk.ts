@@ -6,9 +6,10 @@ import { AleoError } from "./errors";
  * strictly as an optional peer dependency.
  */
 export interface ProvableAccountInstance {
-  privateKey(): { to_string(): string };
-  viewKey(): { to_string(): string };
-  address(): { to_string(): string };
+  privateKey(): { to_string(): string; free?(): void };
+  viewKey(): { to_string(): string; free?(): void };
+  address(): { to_string(): string; free?(): void };
+  free?(): void;
 }
 
 export interface ProvableAccountConstructor {
@@ -70,12 +71,13 @@ export interface ProvableNetworkClientInstance {
           broadcast_result?: { status?: string; message?: string };
         };
       }
-    | { ok: false; error: { message?: string; status?: number } | string }
+    | { ok: false; status?: number; error?: { message?: string; status?: number } | string }
   >;
   submitTransaction?(transaction: string): Promise<string>;
 }
 
 export interface ProvableRecordScannerInstance {
+  uuid?: string;
   registerEncrypted(viewKey: unknown, start?: number): Promise<
     | { ok: true; data?: { uuid?: string } }
     | { ok: false; status?: number; error?: { message?: string } }
