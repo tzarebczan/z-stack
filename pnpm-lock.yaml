@@ -240,6 +240,15 @@ importers:
         specifier: ^5.9.3
         version: 5.9.3
 
+  packages/aleo:
+    dependencies:
+      '@provablehq/sdk':
+        specifier: ^0.13.0
+        version: 0.13.2
+      '@scure/bip39':
+        specifier: 2.4.0
+        version: 2.4.0
+
   packages/base:
     devDependencies:
       viem:
@@ -817,6 +826,12 @@ packages:
     resolution: {integrity: sha512-X5XaVWZIBCT7HHZGm5I7ZQXDwLG+bGXuSrMQAW+7Zvl87h1kmc1ZB1VSRJcpUfoUrGQp4Fkoxm5kZ+Ms+aW+eA==}
     engines: {node: '>= 20.19.0'}
 
+  '@provablehq/sdk@0.13.2':
+    resolution: {integrity: sha512-EBgz6kphhjH2T+eqCdTFuwbnYM6V347kjAyy1ZGN2CH+oS7yperFkd8VokQxOICrMkTgpPWNLeAXtxLXy7OsRQ==}
+
+  '@provablehq/wasm@0.13.2':
+    resolution: {integrity: sha512-I9e4lyNX/NLfTcEVhtFJFcEwG+lfW8rYaJJcifBaEWnaXm06aiLCVaNDsNIb2AsJOg06zF3eNR0Mb/RFRMVDlw==}
+
   '@rolldown/pluginutils@1.0.0-beta.27':
     resolution: {integrity: sha512-+d0F4MKMCbeVUJwG96uQ4SgAznZNSq93I3V+9NHA4OpvqG8mRCpGdKmK8l/dl02h2CCDHwW2FqilnTyDcAnqjA==}
 
@@ -972,6 +987,9 @@ packages:
 
   '@scure/bip39@2.4.0':
     resolution: {integrity: sha512-82dxFbZUYboyOf0AXiydsQrFQ5Q4h9mX+O2UkE91ROYmsc0BKMGZLwDmy96Jpa2+vrtoxomjUhy1RPIgH/r2nA==}
+
+  '@serenity-kit/noble-sodium@0.2.3':
+    resolution: {integrity: sha512-/IQuvJHJXg8M8SvrZexB/kI5vP0jkoMhNglFpm12h1SitJldncoOA0aF5asvtybJ8nldnkA/HwGEvEL7t+VIyw==}
 
   '@shikijs/engine-oniguruma@3.23.0':
     resolution: {integrity: sha512-1nWINwKXxKKLqPibT5f4pAFLej9oZzQTsby8942OTlsJzOBZ0MWKiwzMsd+jhzu8YPCHAswGnnN1YtQfirL35g==}
@@ -1253,6 +1271,9 @@ packages:
     resolution: {integrity: sha512-7NzBL0rN6fMUW+f7A6Io4h40qQlG+xGmtMxfbnH/K7TAtt8JQWVQK+6g0UXKMeVJoyV5EkkNsErQ8pVD3bLHbA==}
     engines: {node: ^12.17.0 || ^14.13 || >=16.0.0}
 
+  comlink@4.4.2:
+    resolution: {integrity: sha512-OxGdvBmJuNKSCMO4NTl1L47VRp6xn2wG4F/2hYzB6tiCb709otOxtEYCSvK80PtjODfXXZu8ds+Nw5kVCjqd2g==}
+
   commander@12.1.0:
     resolution: {integrity: sha512-Vw8qHK3bZM9y/P10u3Vib8o/DdkvA2OtPtZvD871QKjy74Wj1WSKFILMPRPSdUSx5RFK1arlJzEtA4PkFgnbuA==}
     engines: {node: '>=18'}
@@ -1266,6 +1287,9 @@ packages:
 
   convert-source-map@2.0.0:
     resolution: {integrity: sha512-Kvp459HrV2FEJ1CAsi1Ku+MY3kasH19TFykTz2xWmMeq6bk2NU3XXvfJ+Q61m0xktWwt+1HSYf3JZsTms3aRJg==}
+
+  core-js@3.52.0:
+    resolution: {integrity: sha512-mlIMGqd1XxzbdIJzEYnhj5V/z4ciyZ4V4xsw13z2ZINqviuET66XPGcqsUIWd4pcu7DIc9Ar/p9iwZV6PNDviA==}
 
   csstype@3.2.3:
     resolution: {integrity: sha512-z1HGKcYy2xA8AGQfwrn0PAy+PB7X/GSj3UVJW9qKyn43xWa+gl5nXmU4qqLMRzWVLFC8KusUX8T/0kCiOYpAIQ==}
@@ -1422,6 +1446,11 @@ packages:
   micro-packed@0.11.1:
     resolution: {integrity: sha512-agQGBnBCw8OoKQZMUxcaQPaOowdfxyEmBsq4CNAXAXCyB8KxlRG0lTl5GADJIsMEDaFb0trhXBHKYsjTWa5kuw==}
     engines: {node: '>= 20.19.0'}
+
+  mime@4.1.2:
+    resolution: {integrity: sha512-ikRzZ2RwbUVDyL9SsU0f2Phcmav4yq5r8faH5ZZKHtOZrMBLnrQOrj0uvqZ5R1uQnj+RO7Wcklw/lAf81mP9LQ==}
+    engines: {node: '>=16'}
+    hasBin: true
 
   minimatch@11.0.10:
     resolution: {integrity: sha512-L3/cjhQ5E6lft0VCp/2mO3Ic74RnutKy3rz7iGwp/6w1hKcO262g2rbfacFyw6eBig5OdI0nu5PpuA0/WQs9Tw==}
@@ -1730,6 +1759,10 @@ packages:
         optional: true
       utf-8-validate:
         optional: true
+
+  xmlhttprequest-ssl@4.0.0:
+    resolution: {integrity: sha512-b7DXzbCm8VWmII2mQiQHy5VG1L6YBUnNxuCooldWpMUXTwa08uXEz1q5Nv6wlULnSI5GiHuwBIq6pNJrqRh/8Q==}
+    engines: {node: '>=13.0.0'}
 
   yallist@3.1.1:
     resolution: {integrity: sha512-a4UGQaWPH59mOXUYnAG2ewncQS4i4F43Tv3JoAM+s2VDAmS9NsK8GpDMLrCHPksFT7h3K6TOoUNn2pb7RoXx4g==}
@@ -2070,6 +2103,18 @@ snapshots:
 
   '@noble/hashes@2.4.0': {}
 
+  '@provablehq/sdk@0.13.2':
+    dependencies:
+      '@provablehq/wasm': 0.13.2
+      '@scure/base': 2.4.0
+      '@serenity-kit/noble-sodium': 0.2.3
+      comlink: 4.4.2
+      core-js: 3.52.0
+      mime: 4.1.2
+      xmlhttprequest-ssl: 4.0.0
+
+  '@provablehq/wasm@0.13.2': {}
+
   '@rolldown/pluginutils@1.0.0-beta.27': {}
 
   '@rollup/rollup-android-arm-eabi@4.63.4':
@@ -2164,6 +2209,12 @@ snapshots:
 
   '@scure/bip39@2.4.0':
     dependencies:
+      '@noble/hashes': 2.4.0
+
+  '@serenity-kit/noble-sodium@0.2.3':
+    dependencies:
+      '@noble/ciphers': 2.4.0
+      '@noble/curves': 2.0.1
       '@noble/hashes': 2.4.0
 
   '@shikijs/engine-oniguruma@3.23.0':
@@ -2521,6 +2572,8 @@ snapshots:
 
   chalk@5.6.2: {}
 
+  comlink@4.4.2: {}
+
   commander@12.1.0: {}
 
   commander@14.0.3: {}
@@ -2528,6 +2581,8 @@ snapshots:
   commander@2.20.3: {}
 
   convert-source-map@2.0.0: {}
+
+  core-js@3.52.0: {}
 
   csstype@3.2.3: {}
 
@@ -2710,6 +2765,8 @@ snapshots:
   micro-packed@0.11.1:
     dependencies:
       '@scure/base': 2.4.0
+
+  mime@4.1.2: {}
 
   minimatch@11.0.10:
     dependencies:
@@ -2970,6 +3027,8 @@ snapshots:
     optionalDependencies:
       bufferutil: 4.2.0
       utf-8-validate: 6.0.6
+
+  xmlhttprequest-ssl@4.0.0: {}
 
   yallist@3.1.1: {}
 

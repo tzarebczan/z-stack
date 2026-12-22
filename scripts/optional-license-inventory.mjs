@@ -14,8 +14,8 @@ import {
   writeFileSync,
 } from "node:fs";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const name = process.argv.find(value => ['solana', 'swaps'].includes(value));
-assert.ok(name, 'Select solana or swaps');
+const name = process.argv.find(value => ['solana', 'swaps', 'aleo'].includes(value));
+assert.ok(name, 'Select solana, swaps or aleo');
 const packageDir = join(root, 'packages', name);
 const checksum = (text) => createHash("sha256").update(text).digest("hex");
 const workspaceSeen = new Set();

@@ -4,6 +4,7 @@ allowBuilds:
   esbuild: true
   bufferutil: false
   utf-8-validate: false
+  core-js: false
 # First stable viem that depends on ws 8.23.1 (GHSA-37g9-w4hg-h9qr). Newer than the release-age gate.
 minimumReleaseAgeExclude:
   - viem@2.58.10

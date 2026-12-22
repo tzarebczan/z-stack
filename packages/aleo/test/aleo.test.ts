@@ -1,0 +1,474 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  ALEO_DEFAULT_DERIVATION_PATH,
+  ALEO_MAINNET,
+  ALEO_TESTNET,
+  AleoError,
+  AleoRpcClient,
+  EMPTY_FREEZELIST_ROOT,
+  buildAleoDerivationPath,
+  createAleoWallet,
+  deriveAleoAccountWithSdk,
+  deriveAleoSeed,
+  executeUsdcxTransfer,
+  formatUsdcx,
+  freezeAleoNetwork,
+  generateFreezelistProof,
+  isValidAleoAddress,
+  networkEndpoint,
+  parseAleoUintLiteral,
+  parseUsdcx,
+  parseUsdcxTokenPlaintext,
+  selectUsdcxRecord,
+  type AleoUsdcxTokenRecord,
+  type ProvableSdkModule,
+} from "../src/index";
+
+const TEST_MNEMONIC =
+  "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+const VALID_ALEO_ADDRESS =
+  "aleo1rhgdu77hgyqd3xjj8ucu3jj9r2krwz6mnzyd80gncr5fxcwlh5rsvzp9px";
+const SECOND_ALEO_ADDRESS =
+  "aleo1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq3ljyzc";
+
+function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function createMockSdk(overrides: Partial<ProvableSdkModule> = {}): ProvableSdkModule {
+  const capturedProvingCalls: Array<Record<string, unknown>> = [];
+  const capturedHosts: { programManager?: string; scanner?: string; dps?: string } = {};
+  const mock: ProvableSdkModule & {
+    _provingCalls?: typeof capturedProvingCalls;
+    _hosts?: typeof capturedHosts;
+  } = {
+    Account: class {
+      private pk: string;
+      constructor(opts: { privateKey?: string }) {
+        this.pk = opts.privateKey ?? "APrivateKey1mock";
+      }
+      privateKey() {
+        return { to_string: () => this.pk };
+      }
+      viewKey() {
+        return { to_string: () => "AViewKey1mockviewkey" };
+      }
+      address() {
+        return { to_string: () => VALID_ALEO_ADDRESS };
+      }
+    },
+    PrivateKey: {
+      from_seed_unchecked(seed: Uint8Array) {
+        const hex = toHex(seed);
+        return { to_string: () => `APrivateKey1seed_${hex.slice(0, 16)}` };
+      },
+      from_string(key: string) {
+        return {
+          to_view_key: () => ({ to_string: () => "AViewKey1mockviewkey" }),
+          to_address: () => ({ to_string: () => VALID_ALEO_ADDRESS }),
+          to_string: () => key,
+        };
+      },
+    },
+    ViewKey: {
+      from_string(key: string) {
+        return {
+          to_address: () => ({ to_string: () => VALID_ALEO_ADDRESS }),
+          to_string: () => key,
+        };
+      },
+    },
+    AleoKeyProvider: class {
+      useCache(_enabled: boolean) {}
+    },
+    ProgramManager: class {
+      constructor(host?: string) {
+        if (host && /\/(mainnet|testnet)\/?$/.test(host)) {
+          throw new Error(`ProgramManager host must NOT include network segment: ${host}`);
+        }
+        capturedHosts.programManager = host;
+      }
+      setAccount() {}
+      async provingRequest(opts: Record<string, unknown>) {
+        capturedProvingCalls.push(opts);
+        return { toString: () => JSON.stringify(opts) };
+      }
+    },
+    AleoNetworkClient: class {
+      constructor(host: string) {
+        capturedHosts.dps = host;
+      }
+      async submitProvingRequestSafe() {
+        return {
+          ok: true as const,
+          data: {
+            transaction: { id: "at1mocktxid000000000000000000000000000000000000000000000000" },
+            broadcast_result: { status: "Accepted" },
+          },
+        };
+      }
+    },
+    RecordScanner: class {
+      constructor(opts: { url: string }) {
+        if (/\/(mainnet|testnet)\/?$/.test(opts.url)) {
+          throw new Error(
+            `The record scanning url should not include the specific network: ${opts.url}`,
+          );
+        }
+        capturedHosts.scanner = opts.url;
+      }
+      async registerEncrypted() {
+        return { ok: true as const, data: { uuid: "mock-uuid" } };
+      }
+      async revoke() {
+        return { ok: true as const };
+      }
+      async owned() {
+        return {
+          ok: true as const,
+          data: [
+            {
+              program_name: "usdcx_stablecoin.aleo",
+              record_name: "Token",
+              record_plaintext: `{ owner: ${VALID_ALEO_ADDRESS}.private, amount: 2500000u128.private, _nonce: 1group.public }`,
+              spent: false,
+              block_height: 123456,
+              transaction_id: "at1rec1",
+            },
+          ],
+        };
+      }
+    },
+    SealanceMerkleTree: class {
+      generateLeaves(_addresses: string[], _depth = 16) {
+        return [0n, 0n];
+      }
+      convertAddressToField(address: string) {
+        return address === SECOND_ALEO_ADDRESS ? 99n : 42n;
+      }
+      buildTree() {
+        return [0n, 0n, BigInt(EMPTY_FREEZELIST_ROOT.slice(0, -5))];
+      }
+      getLeafIndices() {
+        return [0, 1] as [number, number];
+      }
+      getSiblingPath(_tree: bigint[], leafIndex: number) {
+        return {
+          siblings: [0n, 0n, ...Array(14).fill(0n)],
+          leaf_index: leafIndex,
+        };
+      }
+      hashTwoElements() {
+        return {
+          toString: () => EMPTY_FREEZELIST_ROOT,
+          free() {},
+        };
+      }
+      formatMerkleProof() {
+        return "[{ siblings: [0field], leaf_index: 0u32 }, { siblings: [0field], leaf_index: 1u32 }]";
+      }
+    },
+    ...overrides,
+  };
+  mock._provingCalls = capturedProvingCalls;
+  mock._hosts = capturedHosts;
+  return mock;
+}
+
+describe("@z-stack/aleo derivation & validation", () => {
+  it("builds standard SLIP-0010 derivation paths", () => {
+    assert.equal(buildAleoDerivationPath(), ALEO_DEFAULT_DERIVATION_PATH);
+    assert.equal(buildAleoDerivationPath(1, 2), "m/44'/683'/1'/2'");
+    assert.throws(() => buildAleoDerivationPath(-1, 0), AleoError);
+  });
+
+  it("derives deterministic 32-byte BLS12-377 seeds from BIP-39 mnemonics", async () => {
+    const first = await deriveAleoSeed(TEST_MNEMONIC);
+    const second = await deriveAleoSeed(TEST_MNEMONIC);
+    const otherAccount = await deriveAleoSeed(TEST_MNEMONIC, { accountIndex: 1 });
+
+    assert.equal(first.seed.length, 32);
+    assert.equal(first.derivationPath, ALEO_DEFAULT_DERIVATION_PATH);
+    assert.equal(toHex(first.seed), toHex(second.seed));
+    assert.notEqual(toHex(first.seed), toHex(otherAccount.seed));
+
+    first.seed.fill(0);
+    second.seed.fill(0);
+    otherAccount.seed.fill(0);
+  });
+
+  it("rejects invalid mnemonics and unhardened paths", async () => {
+    await assert.rejects(() => deriveAleoSeed("not a valid mnemonic phrase"), AleoError);
+    await assert.rejects(
+      () => deriveAleoSeed(TEST_MNEMONIC, { derivationPath: "m/44/683/0/0" }),
+      AleoError,
+    );
+  });
+
+  it("validates Aleo Bech32m checksums and USDCx formatting/parsing", () => {
+    assert.equal(isValidAleoAddress(VALID_ALEO_ADDRESS), true);
+    assert.equal(isValidAleoAddress(SECOND_ALEO_ADDRESS), true);
+    // Flip last character — same length & charset, invalid Bech32m checksum
+    const badChecksum = VALID_ALEO_ADDRESS.slice(0, -1) + "q";
+    assert.equal(isValidAleoAddress(badChecksum), false);
+    assert.equal(isValidAleoAddress("0x1111111111111111111111111111111111111111"), false);
+    assert.equal(isValidAleoAddress("aleo1short"), false);
+
+    assert.equal(parseUsdcx("1"), 1_000_000n);
+    assert.equal(parseUsdcx("12.345678"), 12_345_678n);
+    assert.throws(() => parseUsdcx("0"), AleoError);
+    assert.throws(() => parseUsdcx("1.1234567"), AleoError);
+    assert.throws(() => parseUsdcx("-5"), AleoError);
+
+    assert.equal(formatUsdcx(0n), "0.00");
+    assert.equal(formatUsdcx(1_500_000n), "1.50");
+    assert.equal(formatUsdcx(1_234_567n), "1.234567");
+  });
+
+  it("validates network URLs and appends network segment cleanly", () => {
+    const net = freezeAleoNetwork();
+    assert.equal(net.name, "mainnet");
+    assert.equal(networkEndpoint("https://edge.provable.com/api/v2", "mainnet"), "https://edge.provable.com/api/v2/mainnet");
+    assert.equal(networkEndpoint("https://edge.provable.com/api/v2/mainnet/", "mainnet"), "https://edge.provable.com/api/v2/mainnet");
+    assert.equal(networkEndpoint("https://edge.provable.com/api/v2/mainnet", "testnet"), "https://edge.provable.com/api/v2/testnet");
+    assert.throws(() => freezeAleoNetwork({ rpcUrl: "http://evil.example.com" }), AleoError);
+    assert.equal(freezeAleoNetwork({ rpcUrl: "http://127.0.0.1:3030" }).rpcUrl, "http://127.0.0.1:3030");
+    assert.equal(ALEO_TESTNET.usdcxProgram, "test_usdcx_stablecoin.aleo");
+  });
+});
+
+describe("@z-stack/aleo RPC, records & transfers", () => {
+  it("parses Aleo uint literals and Token record plaintexts", () => {
+    assert.equal(parseAleoUintLiteral('"1250000u128"'), 1_250_000n);
+    assert.equal(parseAleoUintLiteral("500u64.private"), 500n);
+    assert.equal(parseAleoUintLiteral(null), 0n);
+
+    const parsed = parseUsdcxTokenPlaintext(
+      `{ owner: ${VALID_ALEO_ADDRESS}.private, amount: 42000000u128.private, _nonce: 123group.public }`,
+    );
+    assert.deepEqual(parsed, { amount: 42_000_000n, owner: VALID_ALEO_ADDRESS });
+  });
+
+  it("selects the smallest covering private USDCx record and detects fragmentation", () => {
+    const records: AleoUsdcxTokenRecord[] = [
+      { programName: "usdcx_stablecoin.aleo", recordPlaintext: "r10", amount: 10_000_000n },
+      { programName: "usdcx_stablecoin.aleo", recordPlaintext: "r3", amount: 3_000_000n },
+      { programName: "usdcx_stablecoin.aleo", recordPlaintext: "r2", amount: 2_000_000n },
+    ];
+    assert.equal(selectUsdcxRecord(records, 2_500_000n).recordPlaintext, "r3");
+    assert.throws(
+      () => selectUsdcxRecord(records, 12_000_000n),
+      (err: unknown) => err instanceof AleoError && err.code === "record_fragmented",
+    );
+    assert.throws(
+      () => selectUsdcxRecord(records, 20_000_000n),
+      (err: unknown) => err instanceof AleoError && err.code === "insufficient_funds",
+    );
+  });
+
+  it("queries public balance and freeze-list from Provable REST API", async () => {
+    const calls: string[] = [];
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes("/mapping/balances/")) {
+        return new Response('"5000000u128"', { status: 200 });
+      }
+      if (url.includes("/mapping/freeze_list_root/1u8")) {
+        return new Response(`"${EMPTY_FREEZELIST_ROOT}"`, { status: 200 });
+      }
+      if (url.includes("/compliance/freeze-list")) {
+        return new Response(
+          JSON.stringify(["0", "0", EMPTY_FREEZELIST_ROOT.slice(0, -5)]),
+          { status: 200 },
+        );
+      }
+      return new Response("null", { status: 404 });
+    };
+
+    const rpc = new AleoRpcClient({ network: ALEO_MAINNET, fetch: mockFetch });
+    const bal = await rpc.getPublicUsdcxBalance(VALID_ALEO_ADDRESS);
+    assert.equal(bal, 5_000_000n);
+
+    const frozen = await rpc.getFrozenAddresses();
+    assert.deepEqual(frozen, []);
+
+    const tree = await rpc.getComplianceFreezeListTree();
+    assert.equal(tree.length, 3);
+    assert.equal(calls.length, 3);
+  });
+
+  it("executes private, shield, and public USDCx transfers with delegated proving + FeeMaster", async () => {
+    const sdk = createMockSdk() as ProvableSdkModule & {
+      _provingCalls?: Array<Record<string, unknown>>;
+    };
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("/mapping/balances/")) {
+        return new Response('"10000000u128"', { status: 200 });
+      }
+      if (url.includes("/mapping/freeze_list_root/1u8")) {
+        return new Response(`"${EMPTY_FREEZELIST_ROOT}"`, { status: 200 });
+      }
+      if (url.includes("/compliance/freeze-list")) {
+        return new Response(
+          JSON.stringify(["0", "0", EMPTY_FREEZELIST_ROOT.slice(0, -5)]),
+          { status: 200 },
+        );
+      }
+      return new Response("null", { status: 404 });
+    };
+
+    const rpc = new AleoRpcClient({ network: ALEO_MAINNET, fetch: mockFetch });
+    const account = await deriveAleoAccountWithSdk(TEST_MNEMONIC, sdk);
+
+    const privRes = await executeUsdcxTransfer({
+      sdk,
+      rpc,
+      account,
+      mode: "private",
+      recipient: SECOND_ALEO_ADDRESS,
+      amount: 1_500_000n,
+    });
+    assert.equal(privRes.mode, "private");
+    assert.equal(privRes.transactionId, "at1mocktxid000000000000000000000000000000000000000000000000");
+
+    const shieldRes = await executeUsdcxTransfer({
+      sdk,
+      rpc,
+      account,
+      mode: "shield",
+      recipient: VALID_ALEO_ADDRESS,
+      amount: 4_000_000n,
+    });
+    assert.equal(shieldRes.mode, "shield");
+
+    assert.equal(sdk._provingCalls?.length, 2);
+    assert.equal(sdk._provingCalls?.[0]?.functionName, "transfer_private");
+    assert.equal(sdk._provingCalls?.[0]?.useFeeMaster, true);
+    assert.equal(sdk._provingCalls?.[1]?.functionName, "transfer_public_to_private");
+    // Contract checks: ProgramManager & RecordScanner get bare URLs; DPS gets /{network}.
+    const hosts = (sdk as { _hosts?: { programManager?: string; scanner?: string; dps?: string } })._hosts;
+    assert.equal(hosts?.programManager, "https://edge.provable.com/api/v2");
+    assert.equal(hosts?.scanner, "https://edge.provable.com/api/scanner");
+    assert.equal(hosts?.dps, "https://edge.provable.com/api/prove/mainnet");
+  });
+
+  it("aborts submission when beforeSubmit throws and classifies network drop as submission_unknown", async () => {
+    const sdk = createMockSdk({
+      AleoNetworkClient: class {
+        async submitProvingRequestSafe(): Promise<never> {
+          throw new Error("socket hang up");
+        }
+      },
+    });
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("/mapping/balances/")) {
+        return new Response('"10000000u128"', { status: 200 });
+      }
+      return new Response("null", { status: 404 });
+    };
+    const rpc = new AleoRpcClient({ network: ALEO_MAINNET, fetch: mockFetch });
+    const account = await deriveAleoAccountWithSdk(TEST_MNEMONIC, sdk);
+
+    await assert.rejects(
+      () =>
+        executeUsdcxTransfer({
+          sdk,
+          rpc,
+          account,
+          mode: "public",
+          recipient: SECOND_ALEO_ADDRESS,
+          amount: 1_000_000n,
+          beforeSubmit: () => {
+            throw new AleoError("cancelled");
+          },
+        }),
+      (err: unknown) => err instanceof AleoError && err.code === "cancelled",
+    );
+
+    await assert.rejects(
+      () =>
+        executeUsdcxTransfer({
+          sdk,
+          rpc,
+          account,
+          mode: "public",
+          recipient: SECOND_ALEO_ADDRESS,
+          amount: 1_000_000n,
+        }),
+      (err: unknown) => err instanceof AleoError && err.code === "submission_unknown",
+    );
+  });
+
+  it("rejects frozen addresses during freezelist proof generation", () => {
+    const sdk = createMockSdk({
+      SealanceMerkleTree: class {
+        generateLeaves() {
+          return [42n, 100n];
+        }
+        convertAddressToField() {
+          return 42n;
+        }
+        buildTree() {
+          return [42n, 100n, BigInt(EMPTY_FREEZELIST_ROOT.slice(0, -5))];
+        }
+        getLeafIndices() {
+          return [0, 1] as [number, number];
+        }
+        getSiblingPath() {
+          return { siblings: [0n], leaf_index: 0 };
+        }
+        hashTwoElements() {
+          return { toString: () => EMPTY_FREEZELIST_ROOT, free() {} };
+        }
+        formatMerkleProof() {
+          return "";
+        }
+      },
+    });
+    assert.throws(
+      () =>
+        generateFreezelistProof(sdk, {
+          address: VALID_ALEO_ADDRESS,
+          tree: ["42", "100", EMPTY_FREEZELIST_ROOT.slice(0, -5)],
+          root: EMPTY_FREEZELIST_ROOT,
+        }),
+      (err: unknown) => err instanceof AleoError && err.code === "frozen_address",
+    );
+  });
+
+  it("wallet facade makes zero network calls on construction and combines public + private balances", async () => {
+    let fetchCount = 0;
+    let sdkLoads = 0;
+    const mockFetch: typeof fetch = async (input) => {
+      fetchCount++;
+      const url = String(input);
+      if (url.includes("/mapping/balances/")) {
+        return new Response('"3000000u128"', { status: 200 });
+      }
+      return new Response("null", { status: 404 });
+    };
+
+    const wallet = createAleoWallet({
+      fetch: mockFetch,
+      loadSdk: async () => {
+        sdkLoads++;
+        return createMockSdk();
+      },
+      getMnemonic: async () => TEST_MNEMONIC,
+    });
+
+    assert.equal(fetchCount, 0);
+    assert.equal(sdkLoads, 0);
+
+    const balance = await wallet.getUsdcxBalance();
+    assert.equal(balance.publicUsdcx, 3_000_000n);
+    assert.equal(balance.privateUsdcx, 2_500_000n);
+    assert.equal(balance.totalUsdcx, 5_500_000n);
+    assert.equal(balance.privateScanned, true);
+    assert.equal(sdkLoads, 1);
+  });
+});
