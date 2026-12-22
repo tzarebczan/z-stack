@@ -641,10 +641,10 @@ describe("@z-stack/aleo RPC, records & transfers", () => {
     const failingScannerSdk = createMockSdk({
       RecordScanner: class {
         uuid = "early-uuid-123";
-        async register() {
+        async registerEncrypted() {
           return { ok: true as const, data: { uuid: "early-uuid-123" } };
         }
-        async checkStatus() {
+        async status() {
           return { ok: true as const, data: { synced: true, percentage: 100 } };
         }
         async findRecords() {
