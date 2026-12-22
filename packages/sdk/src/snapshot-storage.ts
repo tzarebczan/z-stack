@@ -398,6 +398,7 @@ export async function clearSavedWallet(opts?: { passkey?: boolean; expected?: Sn
     const remove = () => {
       deleteSnapshotRecords(tx.store);
       tx.store.delete("seed.enc");
+      tx.store.deletePrefix("pq-reserve:");
       if (opts?.passkey) {
         tx.store.delete("passkey.v1");
         tx.store.delete("passkey.vault.v1");

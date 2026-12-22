@@ -516,11 +516,12 @@ function decodeSubtreeRoot(buf: Uint8Array): { completingHeight: number; rootHas
   return { completingHeight: height, rootHash: toHex(hash) };
 }
 
-/** `TransparentAddressBlockFilter`: range=1 (BlockRange), address=2 (string). */
-function encodeTaddressFilter(address: string): Uint8Array {
+/** `TransparentAddressBlockFilter`: address=1 (string), range=2 (BlockRange). */
+function encodeTaddressFilter(address: string, tip: number): Uint8Array {
   const addr = new TextEncoder().encode(address);
-  const range = encodeBlockRange(1, 0xffffffff);
-  return new Uint8Array([0x0a, range.length, ...range, 0x12, addr.length, ...addr]);
+  const range = encodeBlockRange(1, tip);
+  // PQ lookup addresses can be 256 characters, past a one-byte length.
+  return new Uint8Array([0x0a, ...encodeVarint(addr.length), ...addr, 0x12, range.length, ...range]);
 }
 
 function toHexLocal(bytes: Uint8Array): string {
@@ -1270,9 +1271,12 @@ export function grpcWebTransport(lwdUrl: string, opts: GrpcWebTransportOpts = {}
       return msgs.map(decodeSubtreeRoot);
     },
     tAddressTransactions: async (address, signal) => {
+      // Servers refuse an open-ended range, so ask up to the current tip.
+      const latest = await call("GetLatestBlock", new Uint8Array(), 15_000, signal);
+      if (!latest[0]) throw new Error("empty GetLatestBlock");
       const msgs = await call(
         "GetTaddressTransactions",
-        encodeTaddressFilter(address),
+        encodeTaddressFilter(address, decodeBlockIdHeight(latest[0])),
         180_000,
         signal,
         { messages: RESPONSE_MESSAGE_MAX },

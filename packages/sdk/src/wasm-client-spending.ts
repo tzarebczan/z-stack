@@ -49,9 +49,9 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
   }
 
   function proveAndSubmit(
-    kind: "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "shield",
+    kind: "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "sendPqShielded" | "shield",
     seed: SpendSeed,
-    args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; thresholdZat?: number },
+    args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; thresholdZat?: number; amountZat?: string; targetHeight?: number },
     beforeBroadcast?: () => boolean,
     beforeSubmit?: HardwareSendOptions["beforeSubmit"],
   ): Promise<string | undefined> {
@@ -59,9 +59,9 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
   }
 
   async function proveAndSubmitHere(
-    kind: "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "shield",
+    kind: "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "sendPqShielded" | "shield",
     seed: SpendSeed,
-    args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; thresholdZat?: number },
+    args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; thresholdZat?: number; amountZat?: string; targetHeight?: number },
     beforeBroadcast?: () => boolean,
     beforeSubmit?: HardwareSendOptions["beforeSubmit"],
   ): Promise<string | undefined> {
@@ -197,7 +197,13 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
       let steps: Array<{ txid: string; hex: string }> | undefined;
       // Session home proves on the scan worker with the phrase it holds, on
       // either thread mode; the request carries no phrase.
-      const scanProof = seed === WORKER_HELD_SEED
+      // Like the scan-worker proof, signing here records the payment in this session.
+      const scanProof = kind === "sendPqShielded"
+        ? async () => {
+          const signed = JSON.parse(await source.pqShieldedSign!(seed as string, args.to ?? "", args.amountZat ?? "", args.targetHeight ?? 0)) as { txHex: string; txid: string };
+          return { hex: signed.txHex, txid: signed.txid, steps: undefined };
+        }
+        : seed === WORKER_HELD_SEED
         ? source.proveWithHeldSeed && (() => source.proveWithHeldSeed!(kind, args, { dropAfter: ctx.unlockPolicy === "each-spend" }))
         : source.prove && (() => source.prove!(kind, seed, args));
       if (seed === WORKER_HELD_SEED && (!scanProof || source.kind !== "worker")) throw new Error(lockedMessage(kind));
@@ -223,7 +229,7 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
           throw new WalletError("wallet_changed", "the wallet was saved by another tab");
         }
       } else {
-        if (seed === WORKER_HELD_SEED) throw new Error(lockedMessage(kind));
+        if (seed === WORKER_HELD_SEED || kind === "sendPqShielded") throw new Error(lockedMessage(kind));
         let proved: runtime.ProveResult;
         const worker = runtime.getProveWorker();
         if (worker) {
@@ -298,7 +304,7 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
       }
       ctx.assertSource(operation, source);
       assertBroadcastAllowed();
-      ctx.bus.emit("broadcast", { kind: (kind === "sendTransparent" || kind === "sendTransparentFunded" || kind === "sendTex") ? "send" : kind, ...(sentTxid ? { txid: sentTxid } : {}) });
+      ctx.bus.emit("broadcast", { kind: (kind === "sendTransparent" || kind === "sendTransparentFunded" || kind === "sendTex" || kind === "sendPqShielded") ? "send" : kind, ...(sentTxid ? { txid: sentTxid } : {}) });
       ctx.assertSource(operation, source);
       assertBroadcastAllowed();
       broadcastStarted = true;
