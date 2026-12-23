@@ -95,4 +95,7 @@ test("decimal formatting and parsing are exact", () => {
   assert.equal(parseAssetDecimal("0.000001", 6), 1n);
   assert.equal(parseAssetDecimal("0.0000001", 6), null);
   assert.equal(parseAssetDecimal("0", 6), null);
+  // H6: comma decimals must be rejected rather than silently stripped (0,10 != 10.00).
+  assert.equal(parseAssetDecimal("0,10", 6), null);
+  assert.equal(parseAssetDecimal("5,00", 6), null);
 });

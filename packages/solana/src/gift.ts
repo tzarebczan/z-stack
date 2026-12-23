@@ -7,11 +7,11 @@
  * - `"sponsored"` (default): A sponsor fee payer covers the transaction fee
  *   and any temporary ATA creation rent. On claim, closing the disposable
  *   gift card's empty ATA returns that rent directly to the sponsor, keeping
- *   sponsorship rent-neutral while allowing 0-SOL recipients to claim.
+ *   claim sponsorship rent-neutral while allowing 0-SOL recipients to claim.
  * - `"self-funded"`: Zero backend dependency. On fund, the sender includes a
- *   small SOL claim reserve alongside SPL tokens so the disposable gift card
- *   pays its own claim fee (and recipient ATA creation if needed), then closes
- *   its empty ATA and sweeps leftover lamports to the recipient.
+ *   SOL claim reserve alongside SPL tokens so the disposable gift card pays
+ *   its own claim fee (and recipient ATA creation if needed), then closes its
+ *   empty ATA and drains leftover lamports cleanly to 0 (no rent dust).
  */
 
 import { entropyToMnemonic } from '@scure/bip39';
@@ -50,13 +50,15 @@ import type { SolanaRpc } from './wallet';
 
 export type SolanaGiftFeeMode = 'sponsored' | 'self-funded';
 export type SolanaGiftAsset = 'sol' | 'usdc' | 'cyph';
+export type SolanaGiftTxKind = 'fund' | 'claim';
 
+/** Exact 1-signature Solana base transaction fee (lamports). */
+export const SOLANA_GIFT_TX_FEE_LAMPORTS = 5_000n;
 /** Lamports added by sender when self-funding an SPL gift card (covers 1 ATA + tx fee). */
 export const SOLANA_GIFT_CLAIM_RESERVE_LAMPORTS = 2_150_000n;
-/** Conservative base tx fee reserved when self-funding a native SOL claim. */
-export const SOLANA_GIFT_TX_FEE_LAMPORTS = 10_000n;
-/** Maximum lamports a sponsor is allowed to lose via priority fees in one gift tx. */
+/** Maximum priority fee lamports a sponsor may pay in a single gift transaction. */
 export const MAX_SPONSOR_GIFT_PRIORITY_FEE_LAMPORTS = 50_000n;
+const MAX_COMPUTE_UNIT_LIMIT = 400_000;
 
 const SYSTEM_TRANSFER_DISCRIMINATOR = 2;
 const SPL_TRANSFER_CHECKED_DISCRIMINATOR = 12;
@@ -81,7 +83,6 @@ export function resolveSolanaGiftFeeMode(options: {
     if (!options.sponsor) throw new Error('Sponsored Solana gift mode requires a sponsor fee payer.');
     return 'sponsored';
   }
-  // Default to gas-sponsored whenever a sponsor is configured.
   return options.sponsor ? 'sponsored' : 'self-funded';
 }
 
@@ -105,6 +106,7 @@ export async function withSolanaGiftSigner<T>(
 
 export interface BuiltSolanaGiftTransaction {
   readonly transaction: string;
+  readonly kind: SolanaGiftTxKind;
   readonly feeMode: SolanaGiftFeeMode;
   readonly feePayer: string;
   readonly lastValidBlockHeight: number;
@@ -142,6 +144,9 @@ export async function buildSolanaGiftFundTransaction(options: {
     feeMode === 'sponsored'
       ? new PublicKey(SolanaAddressSchema.parse(options.sponsor!))
       : ownerPubkey;
+  if (feeMode === 'sponsored' && (feePayerPubkey.equals(ownerPubkey) || feePayerPubkey.equals(giftPubkey))) {
+    throw new Error('Sponsor fee payer must be distinct from sender and gift address.');
+  }
 
   const instructions: TransactionInstruction[] = [];
   let claimReserve = 0n;
@@ -216,6 +221,7 @@ export async function buildSolanaGiftFundTransaction(options: {
 
   return Object.freeze({
     transaction: Buffer.from(tx.serialize()).toString('base64'),
+    kind: 'fund',
     feeMode,
     feePayer: feePayerPubkey.toBase58(),
     lastValidBlockHeight: latest.value.lastValidBlockHeight,
@@ -228,13 +234,16 @@ export async function buildSolanaGiftFundTransaction(options: {
  * Builds and signs (partially if sponsored, fully if self-funded) a transaction
  * sweeping 100% of a disposable Solana gift card into `destination`.
  *
- * For SPL tokens (`CYPH`, `USDC`), closes the disposable gift card's empty ATA
- * in the same atomic transaction — returning ATA rent to the sponsor (when
- * sponsored, keeping sponsorship rent-neutral) or to the recipient (when
- * self-funded).
+ * - For native SOL self-funded claims, sweeps `balance - 5_000` (exact 1-sig fee)
+ *   so the disposable account drains cleanly to 0 lamports without `InsufficientFundsForRent`.
+ * - For SPL tokens (`CYPH`, `USDC`), closes the disposable gift card's empty ATA
+ *   in the same atomic transaction — returning ATA rent to the sponsor (when
+ *   sponsored) or to the recipient (when self-funded). If a self-funded SPL card
+ *   is claimed in sponsored mode, any leftover SOL reserve is also swept to `destination`.
  */
 export async function buildSolanaGiftClaimTransaction(options: {
-  rpc: Pick<SolanaRpc, 'getLatestBlockhashAndContext' | 'getBalance'>;
+  rpc: Pick<SolanaRpc, 'getLatestBlockhashAndContext' | 'getBalance'> &
+    Partial<Pick<SolanaRpc, 'getMultipleAccountsInfo' | 'getMinimumBalanceForRentExemption'>>;
   giftSigner: Keypair;
   destination: string;
   asset: SolanaGiftAsset;
@@ -260,11 +269,17 @@ export async function buildSolanaGiftClaimTransaction(options: {
     feeMode === 'sponsored'
       ? new PublicKey(SolanaAddressSchema.parse(options.sponsor!))
       : giftPubkey;
+  if (
+    feeMode === 'sponsored' &&
+    (feePayerPubkey.equals(giftPubkey) || feePayerPubkey.equals(destinationPubkey))
+  ) {
+    throw new Error('Sponsor fee payer must be distinct from gift and destination.');
+  }
 
   const instructions: TransactionInstruction[] = [];
+  const giftBalance = BigInt(await options.rpc.getBalance(giftPubkey, 'confirmed'));
 
   if (options.asset === 'sol') {
-    const giftBalance = BigInt(await options.rpc.getBalance(giftPubkey, 'confirmed'));
     const sweepLamports =
       feeMode === 'sponsored'
         ? giftBalance
@@ -313,18 +328,42 @@ export async function buildSolanaGiftClaimTransaction(options: {
       createCloseAccountInstruction(giftAta, rentDestination, giftPubkey, [], programId),
     );
 
-    // If self-funded, sweep any leftover lamports above the tx fee to the recipient too.
-    if (feeMode === 'self-funded') {
-      const giftBalance = BigInt(await options.rpc.getBalance(giftPubkey, 'confirmed'));
-      // Reserve ~2,039,280 lamports if destAta might be created + 10,000 fee; rent from
-      // closing giftAta (~2,039,280) goes straight to destinationPubkey above.
-      const keepForCreationAndFee = SOLANA_GIFT_CLAIM_RESERVE_LAMPORTS;
-      if (giftBalance > keepForCreationAndFee) {
+    if (feeMode === 'sponsored') {
+      // If the card was originally self-funded, sweep any leftover SOL reserve to recipient too.
+      if (giftBalance > 0n) {
         instructions.push(
           SystemProgram.transfer({
             fromPubkey: giftPubkey,
             toPubkey: destinationPubkey,
-            lamports: giftBalance - keepForCreationAndFee,
+            lamports: giftBalance,
+          }),
+        );
+      }
+    } else {
+      // Self-funded SPL claim: check if destAta already exists so we drain giftPubkey to 0 lamports cleanly.
+      let destAtaRent = 0n;
+      if (options.rpc.getMultipleAccountsInfo) {
+        const infos = await options.rpc.getMultipleAccountsInfo([destAta], 'confirmed');
+        if (!infos[0]) {
+          const ataSpace = token.program === TOKEN_2022_PROGRAM_ID.toBase58() ? 170 : 165;
+          destAtaRent = options.rpc.getMinimumBalanceForRentExemption
+            ? BigInt(await options.rpc.getMinimumBalanceForRentExemption(ataSpace, 'confirmed'))
+            : SOLANA_GIFT_CLAIM_RESERVE_LAMPORTS - SOLANA_GIFT_TX_FEE_LAMPORTS;
+        }
+      } else {
+        destAtaRent = SOLANA_GIFT_CLAIM_RESERVE_LAMPORTS - SOLANA_GIFT_TX_FEE_LAMPORTS;
+      }
+      const requiredLamports = destAtaRent + SOLANA_GIFT_TX_FEE_LAMPORTS;
+      if (giftBalance < requiredLamports) {
+        throw new Error('This gift card does not have enough SOL reserve to self-fund its claim.');
+      }
+      const leftover = giftBalance - requiredLamports;
+      if (leftover > 0n) {
+        instructions.push(
+          SystemProgram.transfer({
+            fromPubkey: giftPubkey,
+            toPubkey: destinationPubkey,
+            lamports: leftover,
           }),
         );
       }
@@ -343,6 +382,7 @@ export async function buildSolanaGiftClaimTransaction(options: {
 
   return Object.freeze({
     transaction: Buffer.from(tx.serialize()).toString('base64'),
+    kind: 'claim',
     feeMode,
     feePayer: feePayerPubkey.toBase58(),
     lastValidBlockHeight: latest.value.lastValidBlockHeight,
@@ -353,28 +393,38 @@ export async function buildSolanaGiftClaimTransaction(options: {
 
 export interface ValidatedSolanaGiftTransaction {
   readonly transaction: VersionedTransaction;
+  readonly kind: SolanaGiftTxKind;
   readonly feePayer: string;
   readonly authority: string;
   readonly signature: string;
+  readonly maxPriorityFeeLamports: bigint;
+  readonly createsAta: boolean;
 }
 
 /**
- * Strictly inspects a base64 VersionedTransaction before a sponsor fee payer
- * co-signs it. Guarantees the sponsor can NEVER have its SOL or tokens drained
- * by a malicious client:
+ * Strictly validates a base64 VersionedTransaction against exact `fund` or
+ * `claim` gift templates before a sponsor co-signs it:
  *
- * - No address lookup tables (every account is static and inspected).
- * - Only SystemProgram.transfer (never from sponsor), ATA idempotent create
- *   (only for allowlisted mints, at most 1 per tx), SPL TransferChecked (only
- *   for allowlisted mints, never from sponsor), SPL CloseAccount (never
- *   closing sponsor's ATA), and bounded ComputeBudget instructions are allowed.
- * - Verifies the non-sponsor authority already signed the serialized message.
+ * - C1 defense: decodes ComputeBudget instructions, rejects duplicates,
+ *   requires explicit unit limit whenever price is set, and enforces
+ *   `units * microLamports / 1_000_000 <= MAX_SPONSOR_GIFT_PRIORITY_FEE_LAMPORTS`.
+ * - C2 defense:
+ *   - No address lookup tables.
+ *   - `fund` forbids `CloseAccount` completely.
+ *   - `ATA.create` (at most 1) MUST match `TransferChecked.destination`, and its
+ *     owner MUST differ from `authority` and `sponsor`.
+ *   - `claim` for SPL tokens REQUIRES `CloseAccount` closing the exact
+ *     `TransferChecked.source` ATA and sending 100% of its rent to `sponsor`.
+ *   - `SystemProgram.transfer` MUST be funded by `authority`, never `sponsor`,
+ *     and never be a self-transfer (`from !== to`).
  */
 export function validateSolanaGiftTransaction(
   encodedTransaction: string,
   options: {
     expectedSponsor: string;
+    kind: SolanaGiftTxKind;
     allowedTokens?: readonly SolanaToken[];
+    maxPriorityFeeLamports?: bigint;
     requireAuthoritySignature?: boolean;
     requireSponsorSignature?: boolean;
   },
@@ -406,13 +456,21 @@ export function validateSolanaGiftTransaction(
   const serializedMessage = message.serialize();
   if (options.requireAuthoritySignature !== false) {
     const authSig = tx.signatures[1];
-    if (!authSig || authSig.every((b) => b === 0) || !verifySolanaSignature(authorityPubkey.toBase58(), serializedMessage, authSig)) {
+    if (
+      !authSig ||
+      authSig.every((b) => b === 0) ||
+      !verifySolanaSignature(authorityPubkey.toBase58(), serializedMessage, authSig)
+    ) {
       throw new Error('Gift authority signature is missing or invalid.');
     }
   }
   if (options.requireSponsorSignature) {
     const sponsorSig = tx.signatures[0];
-    if (!sponsorSig || sponsorSig.every((b) => b === 0) || !verifySolanaSignature(sponsorPubkey.toBase58(), serializedMessage, sponsorSig)) {
+    if (
+      !sponsorSig ||
+      sponsorSig.every((b) => b === 0) ||
+      !verifySolanaSignature(sponsorPubkey.toBase58(), serializedMessage, sponsorSig)
+    ) {
       throw new Error('Sponsor signature is missing or invalid.');
     }
   }
@@ -424,23 +482,45 @@ export function validateSolanaGiftTransaction(
     throw new Error('Unexpected number of instructions in gift transaction.');
   }
 
-  let ataCreates = 0;
-  let valueTransfers = 0;
+  let computeUnitLimit: number | null = null;
+  let computeUnitPriceMicroLamports: bigint | null = null;
+  let ataCreate: { ata: PublicKey; owner: PublicKey; mint: PublicKey; token: SolanaToken } | null = null;
+  let splTransfer: {
+    source: PublicKey;
+    destination: PublicKey;
+    mint: PublicKey;
+    token: SolanaToken;
+  } | null = null;
+  let splClose: { account: PublicKey; destination: PublicKey; programId: PublicKey } | null = null;
+  let solTransfer: { from: PublicKey; to: PublicKey; lamports: bigint } | null = null;
 
   for (const ix of instructions) {
     const programId = keys[ix.programIdIndex];
     if (!programId) throw new Error('Missing instruction program ID.');
 
     if (programId.equals(ComputeBudgetProgram.programId)) {
-      // Allow compute unit limit / small priority fee only.
-      if (ix.data.length === 0) throw new Error('Invalid ComputeBudget instruction.');
-      const kind = ix.data[0];
-      if (kind !== 2 && kind !== 3) throw new Error('Unsupported ComputeBudget instruction.');
-      continue;
+      const view = new DataView(ix.data.buffer, ix.data.byteOffset, ix.data.byteLength);
+      if (ix.data.length === 5 && ix.data[0] === 2) {
+        if (computeUnitLimit !== null) throw new Error('Duplicate SetComputeUnitLimit instruction.');
+        const limit = view.getUint32(1, true);
+        if (limit === 0 || limit > MAX_COMPUTE_UNIT_LIMIT) {
+          throw new Error('Compute unit limit exceeds allowed gift transaction bound.');
+        }
+        computeUnitLimit = limit;
+        continue;
+      }
+      if (ix.data.length === 9 && ix.data[0] === 3) {
+        if (computeUnitPriceMicroLamports !== null) {
+          throw new Error('Duplicate SetComputeUnitPrice instruction.');
+        }
+        computeUnitPriceMicroLamports = view.getBigUint64(1, true);
+        continue;
+      }
+      throw new Error('Unsupported ComputeBudget instruction.');
     }
 
     if (programId.equals(SystemProgram.programId)) {
-      // Only SystemProgram.transfer (4-byte LE discriminator = 2, 8-byte LE lamports)
+      if (solTransfer !== null) throw new Error('At most one SOL transfer is allowed per gift tx.');
       if (ix.data.length !== 12 || ix.accountKeyIndexes.length !== 2) {
         throw new Error('Unsupported SystemProgram instruction in gift transaction.');
       }
@@ -449,37 +529,57 @@ export function validateSolanaGiftTransaction(
         throw new Error('Only SystemProgram.transfer is allowed in gift transactions.');
       }
       const fromKey = keys[ix.accountKeyIndexes[0]!];
-      if (!fromKey || fromKey.equals(sponsorPubkey) || !fromKey.equals(authorityPubkey)) {
+      const toKey = keys[ix.accountKeyIndexes[1]!];
+      if (!fromKey || !toKey || fromKey.equals(sponsorPubkey) || !fromKey.equals(authorityPubkey)) {
         throw new Error('System transfer must be funded by the authority, never the sponsor.');
+      }
+      if (toKey.equals(fromKey) || toKey.equals(sponsorPubkey)) {
+        throw new Error('System transfer destination must differ from authority and sponsor.');
       }
       const lamports = view.getBigUint64(4, true);
       if (lamports <= 0n) throw new Error('System transfer amount must be positive.');
-      valueTransfers += 1;
+      solTransfer = { from: fromKey, to: toKey, lamports };
       continue;
     }
 
     if (programId.equals(ASSOCIATED_TOKEN_PROGRAM_ID)) {
-      // Idempotent create (1-byte data === 1) or create (0-byte data), at most 1 per tx.
+      if (ataCreate !== null) throw new Error('At most one ATA creation is allowed per gift transaction.');
       if (ix.data.length > 1 || (ix.data.length === 1 && ix.data[0] !== 1)) {
         throw new Error('Unsupported AssociatedTokenProgram instruction.');
       }
-      if (ix.accountKeyIndexes.length < 6) {
-        throw new Error('Incomplete AssociatedTokenProgram instruction.');
+      if (ix.accountKeyIndexes.length !== 6) {
+        throw new Error('Unexpected account count on AssociatedTokenProgram instruction.');
       }
       const payerKey = keys[ix.accountKeyIndexes[0]!];
       const ataKey = keys[ix.accountKeyIndexes[1]!];
       const ownerKey = keys[ix.accountKeyIndexes[2]!];
       const mintKey = keys[ix.accountKeyIndexes[3]!];
+      const systemKey = keys[ix.accountKeyIndexes[4]!];
       const tokenProgramKey = keys[ix.accountKeyIndexes[5]!];
       const token = mintKey ? allowedMints.get(mintKey.toBase58()) : undefined;
-      if (!token || !payerKey || !ataKey || !ownerKey || !tokenProgramKey) {
+      if (
+        !token ||
+        !payerKey ||
+        !ataKey ||
+        !ownerKey ||
+        !mintKey ||
+        !systemKey ||
+        !tokenProgramKey ||
+        !systemKey.equals(SystemProgram.programId)
+      ) {
         throw new Error('Associated token creation is only allowed for supported gift tokens.');
+      }
+      if (!payerKey.equals(sponsorPubkey)) {
+        throw new Error('ATA creation payer must be the sponsor.');
+      }
+      if (ownerKey.equals(authorityPubkey) || ownerKey.equals(sponsorPubkey)) {
+        throw new Error('ATA owner must be the distinct recipient, not the signer or sponsor.');
       }
       if (tokenProgramKey.toBase58() !== token.program) {
         throw new Error('Token program mismatch on ATA creation.');
       }
       const expectedAta = getAssociatedTokenAddressSync(
-        mintKey!,
+        mintKey,
         ownerKey,
         false,
         tokenProgramKey,
@@ -488,8 +588,7 @@ export function validateSolanaGiftTransaction(
       if (!ataKey.equals(expectedAta)) {
         throw new Error('ATA address does not match owner and mint.');
       }
-      ataCreates += 1;
-      if (ataCreates > 1) throw new Error('At most one ATA creation is allowed per gift transaction.');
+      ataCreate = { ata: ataKey, owner: ownerKey, mint: mintKey, token };
       continue;
     }
 
@@ -497,15 +596,20 @@ export function validateSolanaGiftTransaction(
       if (ix.data.length === 0) throw new Error('Empty token instruction.');
       const disc = ix.data[0];
       if (disc === SPL_TRANSFER_CHECKED_DISCRIMINATOR) {
-        // [disc: u8, amount: u64 LE, decimals: u8] = 10 bytes; accounts: [src, mint, dst, owner]
+        if (splTransfer !== null) throw new Error('At most one SPL transfer is allowed per gift tx.');
         if (ix.data.length !== 10 || ix.accountKeyIndexes.length !== 4) {
           throw new Error('Invalid SPL TransferChecked instruction.');
         }
+        const sourceKey = keys[ix.accountKeyIndexes[0]!];
         const mintKey = keys[ix.accountKeyIndexes[1]!];
+        const destKey = keys[ix.accountKeyIndexes[2]!];
         const ownerKey = keys[ix.accountKeyIndexes[3]!];
         const token = mintKey ? allowedMints.get(mintKey.toBase58()) : undefined;
-        if (!token || token.program !== programId.toBase58()) {
+        if (!token || !sourceKey || !mintKey || !destKey || token.program !== programId.toBase58()) {
           throw new Error('Unsupported token mint or program in gift transfer.');
+        }
+        if (sourceKey.equals(destKey)) {
+          throw new Error('Token transfer source and destination must differ.');
         }
         if (!ownerKey || ownerKey.equals(sponsorPubkey) || !ownerKey.equals(authorityPubkey)) {
           throw new Error('Token transfer owner must be the authority, never the sponsor.');
@@ -516,18 +620,21 @@ export function validateSolanaGiftTransaction(
         if (amount <= 0n || decimals !== token.decimals) {
           throw new Error('Invalid token transfer amount or decimals.');
         }
-        valueTransfers += 1;
+        splTransfer = { source: sourceKey, destination: destKey, mint: mintKey, token };
         continue;
       }
       if (disc === SPL_CLOSE_ACCOUNT_DISCRIMINATOR) {
-        // [disc: u8] = 1 byte; accounts: [account, destination, owner]
+        if (splClose !== null) throw new Error('At most one CloseAccount is allowed per gift tx.');
         if (ix.data.length !== 1 || ix.accountKeyIndexes.length !== 3) {
           throw new Error('Invalid SPL CloseAccount instruction.');
         }
+        const accountKey = keys[ix.accountKeyIndexes[0]!];
+        const destKey = keys[ix.accountKeyIndexes[1]!];
         const ownerKey = keys[ix.accountKeyIndexes[2]!];
-        if (!ownerKey || ownerKey.equals(sponsorPubkey) || !ownerKey.equals(authorityPubkey)) {
+        if (!accountKey || !destKey || !ownerKey || ownerKey.equals(sponsorPubkey) || !ownerKey.equals(authorityPubkey)) {
           throw new Error('CloseAccount must be authorized by the gift owner, never the sponsor.');
         }
+        splClose = { account: accountKey, destination: destKey, programId };
         continue;
       }
       throw new Error('Unsupported SPL token instruction in gift transaction.');
@@ -536,15 +643,78 @@ export function validateSolanaGiftTransaction(
     throw new Error(`Unsupported program in Solana gift transaction: ${programId.toBase58()}`);
   }
 
-  if (valueTransfers === 0) {
-    throw new Error('Gift transaction must contain at least one value transfer.');
+  // C1: Enforce priority fee ceiling strictly.
+  const maxPriority = options.maxPriorityFeeLamports ?? MAX_SPONSOR_GIFT_PRIORITY_FEE_LAMPORTS;
+  let priorityFeeLamports = 0n;
+  if (computeUnitPriceMicroLamports !== null) {
+    if (computeUnitLimit === null) {
+      throw new Error('SetComputeUnitPrice requires an explicit SetComputeUnitLimit.');
+    }
+    priorityFeeLamports = (BigInt(computeUnitLimit) * computeUnitPriceMicroLamports + 999_999n) / 1_000_000n;
+    if (priorityFeeLamports > maxPriority) {
+      throw new Error('Priority fee exceeds maximum sponsored gift fee.');
+    }
+  }
+
+  // C2: Enforce exact fund vs claim templates.
+  if (!splTransfer && !solTransfer) {
+    throw new Error('Gift transaction must transfer SOL or a supported SPL token.');
+  }
+
+  if (options.kind === 'fund') {
+    if (splClose !== null) {
+      throw new Error('CloseAccount is not permitted in sponsored gift funding transactions.');
+    }
+    if (splTransfer) {
+      if (solTransfer !== null) {
+        throw new Error('Sponsored SPL funding cannot bundle an extra SOL transfer.');
+      }
+      if (ataCreate) {
+        if (!ataCreate.ata.equals(splTransfer.destination) || !ataCreate.mint.equals(splTransfer.mint)) {
+          throw new Error('ATA creation must match the funded gift token destination.');
+        }
+      }
+    } else if (ataCreate !== null) {
+      throw new Error('Native SOL gift funding cannot create a token account.');
+    }
+  } else {
+    // kind === 'claim'
+    if (splTransfer) {
+      if (!splClose) {
+        throw new Error('Sponsored SPL claim must close the empty gift ATA back to the sponsor.');
+      }
+      if (!splClose.account.equals(splTransfer.source)) {
+        throw new Error('CloseAccount must close the exact gift ATA being swept.');
+      }
+      if (!splClose.destination.equals(sponsorPubkey)) {
+        throw new Error('CloseAccount rent must return to the sponsor fee payer.');
+      }
+      if (splClose.programId.toBase58() !== splTransfer.token.program) {
+        throw new Error('CloseAccount token program mismatch.');
+      }
+      if (ataCreate) {
+        if (!ataCreate.ata.equals(splTransfer.destination) || !ataCreate.mint.equals(splTransfer.mint)) {
+          throw new Error('ATA creation must match the claim destination.');
+        }
+        if (solTransfer && !solTransfer.to.equals(ataCreate.owner)) {
+          throw new Error('Leftover SOL sweep must go to the same recipient as the token claim.');
+        }
+      }
+    } else {
+      if (ataCreate !== null || splClose !== null) {
+        throw new Error('Native SOL gift claim cannot create or close token accounts.');
+      }
+    }
   }
 
   return {
     transaction: tx,
+    kind: options.kind,
     feePayer: sponsorPubkey.toBase58(),
     authority: authorityPubkey.toBase58(),
     signature: bs58.encode(tx.signatures[0]!),
+    maxPriorityFeeLamports: priorityFeeLamports,
+    createsAta: ataCreate !== null,
   };
 }
 
@@ -552,11 +722,17 @@ export function validateSolanaGiftTransaction(
 export function coSignSolanaGiftTransaction(
   encodedTransaction: string,
   sponsor: Keypair,
-  options: { allowedTokens?: readonly SolanaToken[] } = {},
-): { transaction: string; signature: string; authority: string } {
+  options: {
+    kind: SolanaGiftTxKind;
+    allowedTokens?: readonly SolanaToken[];
+    maxPriorityFeeLamports?: bigint;
+  },
+): { transaction: string; signature: string; authority: string; createsAta: boolean } {
   const validated = validateSolanaGiftTransaction(encodedTransaction, {
     expectedSponsor: sponsor.publicKey.toBase58(),
+    kind: options.kind,
     allowedTokens: options.allowedTokens,
+    maxPriorityFeeLamports: options.maxPriorityFeeLamports,
     requireAuthoritySignature: true,
     requireSponsorSignature: false,
   });
@@ -564,7 +740,9 @@ export function coSignSolanaGiftTransaction(
   const signedBase64 = Buffer.from(validated.transaction.serialize()).toString('base64');
   const verified = validateSolanaGiftTransaction(signedBase64, {
     expectedSponsor: sponsor.publicKey.toBase58(),
+    kind: options.kind,
     allowedTokens: options.allowedTokens,
+    maxPriorityFeeLamports: options.maxPriorityFeeLamports,
     requireAuthoritySignature: true,
     requireSponsorSignature: true,
   });
@@ -572,6 +750,7 @@ export function coSignSolanaGiftTransaction(
     transaction: signedBase64,
     signature: verified.signature,
     authority: verified.authority,
+    createsAta: verified.createsAta,
   };
 }
 
