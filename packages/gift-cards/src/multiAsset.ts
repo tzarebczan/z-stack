@@ -204,10 +204,10 @@ export function formatAssetAtomic(amountAtomic: bigint, decimals: number): strin
   return `${whole}.${padded}`;
 }
 
-/** Exact integer decimal parser without floating-point rounding. */
+/** Exact integer decimal parser without floating-point rounding. Rejects ambiguous commas. */
 export function parseAssetDecimal(raw: string, decimals: number): bigint | null {
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) return null;
-  const cleaned = raw.trim().replace(/,/g, "");
+  const cleaned = raw.trim();
   if (!/^\d+(?:\.\d*)?$/.test(cleaned)) return null;
   const [whole = "0", frac = ""] = cleaned.split(".");
   if (frac.length > decimals) return null;

@@ -29,6 +29,7 @@ export {
 export type {
   SolanaGiftFeeMode,
   SolanaGiftAsset,
+  SolanaGiftTxKind,
   BuiltSolanaGiftTransaction,
   ValidatedSolanaGiftTransaction,
 } from './gift';
