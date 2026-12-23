@@ -1,6 +1,7 @@
 import { syncPrivateTransparent } from "./private-transparent";
 import { syncPrivateEnhance } from "./private-enhance";
 import { alignedCoverBucket } from "./privacy-policy";
+import { balanceEvent } from "./events";
 import type { SyncStage } from "@z-stack/core";
 import {
   canShield,
@@ -766,6 +767,31 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
               : `fetching ${proto} subtree roots`,
         });
       }, recovery, signal);
+      if (cancelled()) throw new Error("sync cancelled");
+      // Surface transparent balances early during a deep catch-up / fresh resync
+      // instead of making the user wait until the entire shielded scan completes.
+      if (gap > 500) {
+        if (
+          (ctx.transparentScan === "pir" || ctx.transparentScan === "compact-plus-pir") &&
+          ctx.transport.transparentPir
+        ) {
+          await refreshPrivateTransparent(signal);
+          if (!cancelled()) {
+            const earlyBal = balanceEvent(await ctx.snap(true));
+            if (earlyBal) ctx.bus.emit("balance", earlyBal);
+          }
+        } else if (ctx.transparentScan === "off" && ctx.transport.utxos) {
+          try {
+            await refreshUtxos(false, signal);
+            if (!cancelled()) {
+              const earlyBal = balanceEvent(await ctx.snap(true));
+              if (earlyBal) ctx.bus.emit("balance", earlyBal);
+            }
+          } catch (e) {
+            if (cancelled() || (isWalletError(e) && e.code === "wallet_changed")) throw e;
+          }
+        }
+      }
       if (cancelled()) throw new Error("sync cancelled");
       publish({
         stage: "downloading",
