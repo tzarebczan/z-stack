@@ -290,6 +290,7 @@ impl WebWallet {
         &mut self,
         txid: &str,
         recovered: &[(u32, Option<u64>)],
+        ironwood_outflow: Option<u64>,
     ) {
         let incoming: Vec<_> = self
             .notes()
@@ -321,6 +322,13 @@ impl WebWallet {
                 action.recovered_outgoing_value = *outgoing;
             }
         }
+        // When a complete raw transaction proves the non-negative Ironwood pool outflow
+        // (e.g. fee + legacy transparent or v7 PQ outputs) and our spent Ironwood notes
+        // equal recovered incoming + recovered outgoing + outflow, every remaining
+        // unrecovered Ironwood action is mathematically zero-value padding.
+        if let Some(outflow) = ironwood_outflow {
+            self.retire_full_tx_value_balanced_padding(txid, outflow);
+        }
         self.reconcile_private_enhancement(txid);
         if incoming_only_complete {
             // Full raw authenticated every locally known incoming memo. Unrecovered foreign
@@ -328,6 +336,53 @@ impl WebWallet {
             // Leave their action bits untouched: this does not certify them as padding.
             if let Some(tx) = self.tracked_tx_mut(txid) {
                 tx.enhancement_complete = true;
+            }
+        }
+    }
+    fn retire_full_tx_value_balanced_padding(&mut self, txid: &str, outflow: u64) {
+        let actions: Vec<_> = self
+            .private_enhance
+            .iter()
+            .filter(|a| a.txid == txid)
+            .collect();
+        if actions.is_empty() || actions.iter().all(|a| a.done) {
+            return;
+        }
+        let sum = |values: Vec<u64>| values.into_iter().try_fold(0u64, u64::checked_add);
+        let spent: Vec<_> = self
+            .notes()
+            .iter()
+            .filter(|n| n.pool == "ironwood" && n.spent_in.as_deref() == Some(txid))
+            .map(|n| n.value_zat)
+            .collect();
+        if spent.is_empty() {
+            return;
+        }
+        let incoming = sum(self
+            .spend_notes
+            .iter()
+            .filter(|n| n.pool == "ironwood" && n.txid == txid)
+            .map(|n| n.value_zat)
+            .collect());
+        let outgoing = sum(actions
+            .iter()
+            .filter_map(|a| a.recovered_outgoing_value)
+            .collect());
+        let recovered = incoming
+            .zip(outgoing)
+            .and_then(|(a, b)| a.checked_add(b))
+            .and_then(|value| value.checked_add(outflow));
+        if sum(spent)
+            .zip(recovered)
+            .is_some_and(|(spent, recovered)| spent == recovered)
+        {
+            for action in self
+                .private_enhance
+                .iter_mut()
+                .filter(|a| a.txid == txid && !a.done)
+            {
+                action.done = true;
+                action.suspended = false;
             }
         }
     }

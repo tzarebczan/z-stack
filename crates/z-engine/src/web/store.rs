@@ -3928,6 +3928,14 @@ impl WebWallet {
                         }
                     }
                 }
+                if let Some(parts) = tx.pq_parts() {
+                    for input in parts.inputs() {
+                        let prev = TxId::from_bytes(*input.prevout().hash());
+                        if prev != *id && id_set.contains(&prev) && !parent_ids.contains(&prev) {
+                            parent_ids.push(prev);
+                        }
+                    }
+                }
             }
             deps.insert(*id, parent_ids);
         }

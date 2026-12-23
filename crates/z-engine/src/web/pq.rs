@@ -1543,13 +1543,24 @@ mod tests {
         assert_eq!(agg.fee_zat, Some(expected_fee));
         assert_eq!(agg.ironwood_fee_from_full_transaction, None);
 
-        // After mining & full-tx enhancement: chain_fee must still subtract pq_outputs.
+        // After mining & full-tx enhancement: chain_fee must subtract pq_outputs and
+        // value-balanced dummy Ironwood padding must retire so memoStatus becomes Empty.
         w.apply_mined_raw_tx(&raw, 2).unwrap();
         w.enhance_raw_tx(&raw).unwrap();
         let enhanced = w.txs().get(&wire_id).expect("mined pq tx tracked");
         assert_eq!(enhanced.fee_zat, Some(expected_fee));
         assert_eq!(enhanced.ironwood_fee_from_full_transaction, None);
         assert!(enhanced.enhancement_complete);
+        let row = w
+            .history(20)
+            .into_iter()
+            .find(|h| h.txid == tx.txid().to_string())
+            .expect("pq tx in history");
+        assert_eq!(row.memo_status, crate::MemoStatus::Empty);
+        assert!(
+            w.private_enhance_work().unwrap().is_empty(),
+            "value-balanced dummy Ironwood padding retires after full-tx enhancement"
+        );
     }
 
     /// A signed payment that never gets mined gives its notes back once it
