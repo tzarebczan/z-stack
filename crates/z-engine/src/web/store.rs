@@ -5368,6 +5368,9 @@ impl WebWallet {
             || tx.sapling_bundle().is_some()
             || tx.orchard_bundle().is_some()
             || tx.sprout_bundle().is_some()
+            || tx
+                .pq_parts()
+                .is_some_and(|parts| !parts.inputs().is_empty() || !parts.outputs().is_empty())
         {
             return None;
         }
