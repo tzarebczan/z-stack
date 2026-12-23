@@ -1380,7 +1380,10 @@ impl WebWallet {
                     (output.index() as u32, outgoing)
                 })
                 .collect();
-            self.reconcile_full_ironwood_decryption(&txid, &recovered);
+            let ironwood_outflow = tx
+                .ironwood_bundle()
+                .and_then(|bundle| u64::try_from(i64::from(*bundle.value_balance())).ok());
+            self.reconcile_full_ironwood_decryption(&txid, &recovered, ironwood_outflow);
         }
         Ok(count)
     }
