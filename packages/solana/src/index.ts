@@ -11,3 +11,24 @@ export type { SolanaNonInclusionProof } from './settlement';
 
 export { SOLANA_PRIVACY_RING_PROGRAM, getSolanaRingAssetSupport, verifySolanaRingDeposit } from './privacy-ring';
 export type { SolanaRingDepositExpectation, SolanaRingRead } from './privacy-ring';
+
+export {
+  SOLANA_GIFT_CLAIM_RESERVE_LAMPORTS,
+  SOLANA_GIFT_TX_FEE_LAMPORTS,
+  MAX_SPONSOR_GIFT_PRIORITY_FEE_LAMPORTS,
+  solanaGiftTokenForAsset,
+  resolveSolanaGiftFeeMode,
+  solanaGiftMnemonicFromEntropy,
+  deriveSolanaGiftAddress,
+  withSolanaGiftSigner,
+  buildSolanaGiftFundTransaction,
+  buildSolanaGiftClaimTransaction,
+  validateSolanaGiftTransaction,
+  coSignSolanaGiftTransaction,
+} from './gift';
+export type {
+  SolanaGiftFeeMode,
+  SolanaGiftAsset,
+  BuiltSolanaGiftTransaction,
+  ValidatedSolanaGiftTransaction,
+} from './gift';
