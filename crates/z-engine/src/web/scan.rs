@@ -1287,11 +1287,24 @@ impl WebWallet {
                 (inputs, outputs)
             })
             .unwrap_or_default();
-        // With no transparent inputs, shielded value balances and public
-        // outputs completely determine the chain fee. A transparent input
-        // requires its previous output value, resolved by the history layer
-        // only when that previous transaction is known to this wallet.
-        let chain_fee = if transparent_inputs.is_empty() {
+        // With no transparent or PQ inputs, shielded value balances minus
+        // public and PQ outputs completely determine the chain fee. A
+        // transparent or PQ input requires its previous output value, resolved
+        // by the history layer only when that previous transaction is known.
+        let has_pq_inputs = tx
+            .pq_parts()
+            .is_some_and(|parts| !parts.inputs().is_empty());
+        let pq_outputs: i128 = tx
+            .pq_parts()
+            .map(|parts| {
+                parts
+                    .outputs()
+                    .iter()
+                    .map(|output| output.value().into_u64() as i128)
+                    .sum()
+            })
+            .unwrap_or(0);
+        let chain_fee = if transparent_inputs.is_empty() && !has_pq_inputs {
             let sapling = tx
                 .sapling_bundle()
                 .map(|bundle| i64::from(*bundle.value_balance()) as i128)
@@ -1308,7 +1321,7 @@ impl WebWallet {
                 .iter()
                 .map(|output: &super::store::HistoryOutput| output.value_zat as i128)
                 .sum();
-            u64::try_from(sapling + orchard + ironwood - public_outputs).ok()
+            u64::try_from(sapling + orchard + ironwood - public_outputs - pq_outputs).ok()
         } else {
             None
         };

@@ -1513,6 +1513,45 @@ mod tests {
         assert_eq!(balance.ironwood_pending, 0);
     }
 
+    /// A v7 Ironwood -> PQ transparent payment is NOT pure-Ironwood: its
+    /// recorded fee must be the builder/chain fee (excluding the PQ output),
+    /// both immediately upon signing and after full-transaction enhancement.
+    #[test]
+    fn pq_shielded_send_records_exact_fee_and_not_pure_ironwood_fee() {
+        let (mut w, to) = one_note_wallet();
+        let amount = 50_000_000u64;
+        let quote: serde_json::Value = serde_json::from_str(
+            &w.pq_shielded_quote(REGTEST_FAUCET_MNEMONIC, &to, amount, 13)
+                .unwrap(),
+        )
+        .unwrap();
+        let expected_fee = quote["feeZat"].as_u64().unwrap();
+        assert!(expected_fee > 0 && expected_fee < amount);
+
+        let signed: serde_json::Value = serde_json::from_str(
+            &w.pq_shielded_sign(REGTEST_FAUCET_MNEMONIC, &to, amount, 13)
+                .unwrap(),
+        )
+        .unwrap();
+        let raw = signed_bytes(&signed.to_string());
+        let tx = read_history_transaction(&raw, BranchId::Nu8).unwrap();
+        let wire_id = to_hex(tx.txid().as_ref());
+
+        // Immediately after signing: fee_zat must be the real fee, never amount + fee.
+        assert_eq!(WebWallet::pure_ironwood_fee(&tx), None);
+        let agg = w.txs().get(&wire_id).expect("pending pq tx tracked");
+        assert_eq!(agg.fee_zat, Some(expected_fee));
+        assert_eq!(agg.ironwood_fee_from_full_transaction, None);
+
+        // After mining & full-tx enhancement: chain_fee must still subtract pq_outputs.
+        w.apply_mined_raw_tx(&raw, 2).unwrap();
+        w.enhance_raw_tx(&raw).unwrap();
+        let enhanced = w.txs().get(&wire_id).expect("mined pq tx tracked");
+        assert_eq!(enhanced.fee_zat, Some(expected_fee));
+        assert_eq!(enhanced.ironwood_fee_from_full_transaction, None);
+        assert!(enhanced.enhancement_complete);
+    }
+
     /// A signed payment that never gets mined gives its notes back once it
     /// expires, like any other send.
     #[test]
