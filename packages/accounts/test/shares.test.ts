@@ -24,7 +24,11 @@ test("too few shares, or a share from another wallet, is refused instead of open
   const shares = await splitSecret(s, { threshold: 3, count: 5 });
   await assert.rejects(combineShares(shares.slice(0, 2), secretTag(s)), code("wrong-shares"));
   const other = await splitSecret(secret(32), { threshold: 3, count: 5 });
-  await assert.rejects(combineShares([shares[0]!, shares[1]!, other[2]!], secretTag(s)), code("wrong-shares"));
+  // Pick a foreign share whose x-coordinate does not randomly collide with shares[0..1],
+  // otherwise combineShares rejects with "invalid-shares" ("The same share was given twice").
+  const usedX = new Set([shareX(shares[0]!), shareX(shares[1]!)]);
+  const foreign = other.find((share) => !usedX.has(shareX(share)))!;
+  await assert.rejects(combineShares([shares[0]!, shares[1]!, foreign], secretTag(s)), code("wrong-shares"));
   await assert.rejects(combineShares([shares[0]!, shares[0]!], secretTag(s)), code("invalid-shares"));
 });
 
