@@ -39,6 +39,83 @@ struct LinevalPrepInstance<F: PrimeField> {
 }
 
 impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+    /// [z-stack] Same transcript message as [`Self::prover_prepare_third_round`], without computing the three
+    /// size-`2n` products `M_m(alpha, X) * z(X)` before `eta_{a,b,c}` are known. Instead, each sum over `C_i` is
+    /// computed directly as the dot product of evaluations on `C_i`, and `M_m(alpha, .)` is combined in round 3.
+    pub(crate) fn prover_prepare_third_round_deferred<'a, R: Rng>(
+        verifier_message: &verifier::FirstMessage<F>,
+        verifier_second_message: &verifier::SecondMessage<F>,
+        mut state: prover::State<'a, F, SM>,
+        _r: &mut R,
+    ) -> Result<(prover::ThirdMessage<F>, prover::State<'a, F, SM>), AHPError> {
+        let _round_time = timing_span!("AHP::Prover::PrepareThirdRound").entered();
+
+        let verifier::FirstMessage { first_round_batch_combiners } = verifier_message;
+        let verifier::SecondMessage { alpha, eta_b, eta_c } = verifier_second_message;
+
+        if eta_b.is_some() || eta_c.is_some() {
+            return Err(AHPError::AnyhowError(anyhow::anyhow!(
+                "Did not expect eta_b,c in SecondMessage in VarunaVersion::V2 or greater"
+            )));
+        }
+
+        let matrices = Self::matrices(&state);
+        let matrix_labels = ["a", "b", "c"];
+        let mut sums = Vec::with_capacity(state.circuit_specific_states.len());
+        let mut computed = Vec::with_capacity(state.circuit_specific_states.len());
+
+        for (((&circuit, circuit_specific_state), batch_combiner), matrices_i) in state
+            .circuit_specific_states
+            .iter()
+            .zip_eq(first_round_batch_combiners.values())
+            .zip_eq(matrices.values())
+        {
+            let lagrange_time = timing_span!("Lagrange coefficients at alpha").entered();
+            let l_at_alpha = circuit_specific_state.constraint_domain.evaluate_all_lagrange_coefficients(*alpha);
+            drop(lagrange_time);
+
+            let variable_domain = &circuit_specific_state.variable_domain;
+            let [m_a, m_b, m_c]: [Vec<F>; 3] = cfg_into_iter!(matrix_labels)
+                .map(|label| Self::matrix_at_alpha(&l_at_alpha, variable_domain, &matrices_i[label]))
+                .collect::<Result<Vec<_>>>()?
+                .try_into()
+                .unwrap();
+
+            let z_evals = circuit_specific_state
+                .z_evals
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Expected z_evals from first round"))?;
+            if z_evals.len() != batch_combiner.instance_combiners.len() {
+                return Err(AHPError::AnyhowError(anyhow::anyhow!(
+                    "Expected {} z_evals, got {}",
+                    batch_combiner.instance_combiners.len(),
+                    z_evals.len()
+                )));
+            }
+
+            let dot = |m: &[F], z: &[F]| -> F {
+                m.par_chunks(1024)
+                    .zip_eq(z.par_chunks(1024))
+                    .map(|(mc, zc)| mc.iter().zip(zc).map(|(&a, &b)| a * b).sum::<F>())
+                    .sum()
+            };
+            let circuit_sums: Vec<MatrixSums<F>> = z_evals
+                .iter()
+                .map(|z| MatrixSums { sum_a: dot(&m_a, z), sum_b: dot(&m_b, z), sum_c: dot(&m_c, z) })
+                .collect();
+            sums.push(circuit_sums.clone());
+            computed.push((circuit, [m_a, m_b, m_c], circuit_sums));
+        }
+
+        for (circuit, m_evals, circuit_sums) in computed {
+            let cs = state.circuit_specific_states.get_mut(circuit).unwrap();
+            cs.m_at_alpha_evals = Some(m_evals);
+            cs.prepared_matrix_sums = Some(circuit_sums);
+        }
+
+        Ok((ThirdMessage { sums }, state))
+    }
+
     /// Output the preparation third round message and the next state.
     pub fn prover_prepare_third_round<'a, R: Rng>(
         verifier_message: &verifier::FirstMessage<F>,

@@ -25,7 +25,7 @@ use snarkvm_curves::{
 };
 use snarkvm_fields::{Fp384, Zero};
 use snarkvm_utilities::BigInteger384;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 
 const IDLE: i32 = 0;
 const REQUESTED: i32 = 1;
@@ -109,8 +109,15 @@ pub fn enabled() -> bool {
 }
 
 /// Uses the GPU from here on, starting with this share of the windows. With `always` it gets at least one.
+///
+/// Does nothing once the GPU has not answered in time: that request keeps its turn, because it may still be written to.
 pub fn enable(share: f64, always: bool) {
-    *SHARES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = [share; 32];
+    let mut shares = match SHARES.try_lock() {
+        Ok(shares) => shares,
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => return,
+    };
+    *shares = [share; 32];
     ALWAYS.store(always, Ordering::Relaxed);
     ENABLED.store(true, Ordering::Relaxed);
 }
