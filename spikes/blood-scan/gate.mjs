@@ -42,6 +42,17 @@ const parity = (target) => join(build, target, "release", "parity");
 const rows = (table) =>
   [...table.matchAll(/^(\S+) +([\d.]+) +([\d.]+) +([\d.]+)$/gm)].map(([, name, rust, blood, ratio]) => ({ name, rust, blood, ratio: Number(ratio) }));
 
+/** The compiler flags in scripts/build-wasm.mjs. */
+function shippedFlags() {
+  const flags = [...readFileSync(join(root, "../../scripts/build-wasm.mjs"), "utf8").matchAll(/^ +"-C", "(.+)",$/gm)].map(([, flag]) => `-C ${flag}`);
+  // Without this one, field multiplications take twice as long.
+  if (!flags.includes("-C no-vectorize-slp")) throw new Error("the flags in scripts/build-wasm.mjs were not found");
+  return flags;
+}
+
+const profile = (path) => /^\[profile\.release\]\n(?:.+\n?)*/m.exec(readFileSync(path, "utf8"))?.[0].trim();
+if (profile(join(rust, "Cargo.toml")) !== profile(join(root, "../../Cargo.toml"))) throw new Error("rust/Cargo.toml has another release profile than z-engine");
+
 rmSync(join(build, "fixtures"), { recursive: true, force: true });
 mkdirSync(build, { recursive: true });
 
@@ -59,11 +70,8 @@ await cargo([], "rust");
 if (x64) await cargo(assembly ? ["--features", "asm"] : [], "rust-fastest", { RUSTFLAGS: "-C target-cpu=x86-64-v3" });
 if (!native) {
   await run("blood", ["build", ".", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", join(build, "blood.wasm")], { cwd: join(root, "blood") });
-  await cargo(["--lib", "--target", "wasm32-unknown-unknown"], "rust-wasm", {
-    // The flags of scripts/build-wasm.mjs. Without the last one, field multiplications take twice as long.
-    // Without names, of which the Blood module has none, so that the sizes compare.
-    RUSTFLAGS: "-C target-feature=+bulk-memory,+mutable-globals,+simd128 -C no-vectorize-slp -C strip=symbols",
-  });
+  // Without names, of which the Blood module has none, so that the sizes compare.
+  await cargo(["--lib", "--target", "wasm32-unknown-unknown"], "rust-wasm", { RUSTFLAGS: [...shippedFlags(), "-C strip=symbols"].join(" ") });
 }
 
 console.log("Comparing results...");
@@ -80,8 +88,8 @@ const single = { env: { RAYON_NUM_THREADS: "1" } };
 for (const [name, target] of builds) targets.push([name, rows(await run(parity(target), ["bench", library], single))]);
 if (!native) {
   const wasm = join(build, "rust-wasm", "wasm32-unknown-unknown", "release", "scan_parity.wasm");
-  const count = await run(parity("rust"), ["dump", join(build, "fixtures")]);
-  targets.push(["WebAssembly", rows(await run("node", ["wasm.mjs", join(build, "blood.wasm"), wasm, join(build, "fixtures"), count.trim()]))]);
+  await run(parity("rust"), ["dump", join(build, "fixtures")]);
+  targets.push(["WebAssembly", rows(await run("node", ["wasm.mjs", join(build, "blood.wasm"), wasm, join(build, "fixtures")]))]);
 }
 
 const lines = [`### Blood and Rust on ${process.platform} ${process.arch}`, "", "| Target | Case | Rust | Blood | Blood / Rust |", "|---|---|--:|--:|--:|"];

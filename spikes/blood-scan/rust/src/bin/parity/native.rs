@@ -228,28 +228,33 @@ fn bench(blood: &Blood) {
         assert_eq!(results, wanted, "{name}");
 
         let mut other = results.clone();
-        let mut rust = || {
-            assert_eq!(call(rust_scan, black_box(&fixture), &mut results), found);
+        // No byte of it is right, so that a scan which skips one shows.
+        let wrong: Vec<u8> = wanted.iter().map(|byte| !byte).collect();
+        let mut rust = |rounds| {
+            results.copy_from_slice(&wrong);
+            let seconds = time(rounds, &mut || {
+                assert_eq!(call(rust_scan, black_box(&fixture), &mut results), found);
+            });
+            assert_eq!(results, wanted, "{name}: Rust while timed");
+            seconds
         };
-        let mut port = || {
-            assert_eq!(blood.scan(black_box(&fixture), &mut other), found);
+        let mut port = |rounds| {
+            other.copy_from_slice(&wrong);
+            let seconds = time(rounds, &mut || {
+                assert_eq!(blood.scan(black_box(&fixture), &mut other), found);
+            });
+            assert_eq!(other, wanted, "{name}: Blood while timed");
+            seconds
         };
-        let rounds = ((0.05 / time(1, &mut rust)) as usize).max(1);
+        let rounds = ((0.05 / rust(1)) as usize).max(1);
         // In turn, and the ratio is taken for each turn, so that a slow spell on the machine hits both.
         let turns: Vec<_> = (0..25)
             .map(|_| {
-                let first = time(rounds, &mut rust);
-                let blood = time(2 * rounds, &mut port);
-                ((first + time(rounds, &mut rust)) / 2.0, blood)
+                let first = rust(rounds);
+                let blood = port(2 * rounds);
+                ((first + rust(rounds)) / 2.0, blood)
             })
             .collect();
-        // Both still do all the work after so many rounds.
-        results.fill(UNTOUCHED);
-        other.fill(UNTOUCHED);
-        assert_eq!(call(rust_scan, &fixture, &mut results), found);
-        assert_eq!(blood.scan(&fixture, &mut other), found);
-        assert_eq!(results, wanted, "{name}: Rust after timing");
-        assert_eq!(other, wanted, "{name}: Blood after timing");
 
         let count = fixture.outputs.len() / OUTPUT_LEN;
         let microseconds = |seconds| seconds * 1e6 / count as f64;
@@ -277,10 +282,8 @@ fn time(rounds: usize, run: &mut dyn FnMut()) -> f64 {
 }
 
 /// Layout: pool, key bytes, output bytes, number found (u32 each), keys, outputs, expected results.
-/// Prints how many files it wrote.
 fn dump(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
-    let mut count = 0;
     let benchmarks = benchmarks().map(|(name, fixture)| (format!("bench {name}"), fixture));
     for (name, fixture) in fixtures(0).into_iter().chain(malformed()).chain(benchmarks) {
         let (found, results) = expected(&fixture);
@@ -296,7 +299,5 @@ fn dump(dir: &Path) {
         }
         file.extend([keys, outputs, results].concat());
         fs::write(dir.join(name), file).unwrap();
-        count += 1;
     }
-    println!("{count}");
 }

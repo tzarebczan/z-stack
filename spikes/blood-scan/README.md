@@ -39,22 +39,22 @@ Measured on 24 December 2026 on an Intel Xeon at 2.1 GHz, one core, two keys. Mi
 
 | Target | Case | Rust | Blood | Blood / Rust |
 |---|---|--:|--:|--:|
-| native, Rust as shipped | tx-2 | 82.16 | 54.54 | 0.66 |
-| native, Rust as shipped | tx-16 | 67.67 | 51.02 | 0.68 |
-| native, Rust as shipped | batch-100 | 52.19 | 44.16 | 0.86 |
-| native, Rust as shipped | batch-1024 | 52.52 | 41.65 | 0.80 |
-| native, Rust as shipped | ours-2 | 577.68 | 157.21 | 0.28 |
-| native, Rust for x86-64-v3 with assembly | tx-2 | 60.31 | 42.68 | 0.71 |
-| native, Rust for x86-64-v3 with assembly | tx-16 | 56.10 | 40.66 | 0.73 |
-| native, Rust for x86-64-v3 with assembly | batch-100 | 55.18 | 55.46 | 1.00 |
-| native, Rust for x86-64-v3 with assembly | batch-1024 | 45.80 | 41.98 | 0.92 |
-| native, Rust for x86-64-v3 with assembly | ours-2 | 486.24 | 148.49 | 0.31 |
-| WebAssembly | tx-2 | 161.68 | 151.91 | 0.91 |
-| WebAssembly | tx-16 | 151.33 | 144.33 | 0.96 |
-| WebAssembly | batch-100 | 112.53 | 111.48 | 0.99 |
-| WebAssembly | batch-1024 | 129.79 | 108.93 | 0.93 |
-| WebAssembly | ours-2 | 1568.45 | 512.05 | 0.33 |
-| WebAssembly | bytes | 428434 | 356253 | 0.83 |
+| native, Rust as shipped | tx-2 | 64.39 | 42.76 | 0.66 |
+| native, Rust as shipped | tx-16 | 66.38 | 42.50 | 0.68 |
+| native, Rust as shipped | batch-100 | 64.62 | 54.85 | 0.85 |
+| native, Rust as shipped | batch-1024 | 52.33 | 41.81 | 0.80 |
+| native, Rust as shipped | ours-2 | 584.30 | 154.33 | 0.28 |
+| native, Rust for x86-64-v3 with assembly | tx-2 | 76.59 | 54.76 | 0.72 |
+| native, Rust for x86-64-v3 with assembly | tx-16 | 69.72 | 51.10 | 0.74 |
+| native, Rust for x86-64-v3 with assembly | batch-100 | 55.45 | 54.71 | 0.99 |
+| native, Rust for x86-64-v3 with assembly | batch-1024 | 44.93 | 41.63 | 0.93 |
+| native, Rust for x86-64-v3 with assembly | ours-2 | 626.58 | 189.76 | 0.30 |
+| WebAssembly | tx-2 | 132.28 | 119.15 | 0.90 |
+| WebAssembly | tx-16 | 150.75 | 142.79 | 0.95 |
+| WebAssembly | batch-100 | 140.42 | 136.74 | 0.97 |
+| WebAssembly | batch-1024 | 145.01 | 133.51 | 0.92 |
+| WebAssembly | ours-2 | 1558.69 | 513.31 | 0.33 |
+| WebAssembly | bytes | 428434 | 356144 | 0.83 |
 
 Compare within a row only: this processor changes its speed by up to a third while it runs. Both sides take turns, and
 the last column is the median over the turns, which takes out most of that but not all.

@@ -162,7 +162,8 @@ fn Point.add_same_z(p: Point, q: Point) -> Point {
     Point { x, y: r.mul(v.sub(x)).sub(p.y.mul(hhh)), z: p.z.mul(h) }
 }
 
-/// `q + p` and `q - p`, with the same z, for points that are neither equal nor opposite.
+/// `q + p` and `q - p`, with the same z, for points that are neither equal nor opposite, and `p` not
+/// the identity.
 fn Point.add_and_sub(p: Point, q: Affine) -> (Point, Point) {
     let zz = p.z.square()
     let h = q.x.mul(zz).sub(p.x)
