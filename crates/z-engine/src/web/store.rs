@@ -636,6 +636,9 @@ struct Snapshot {
     transparent_pir: crate::transparent_pir::ProjectionState,
     #[serde(default)]
     memo_scan: Option<ScanCoverage>,
+    /// Absent until a PQ receiver is watched, and in every older snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pq_ledger: Option<crate::pq_ledger::PqLedger>,
     #[serde(default)]
     block_hashes: BTreeMap<u32, String>,
     #[serde(default)]
@@ -722,6 +725,8 @@ struct SnapshotRef<'a> {
     #[cfg(feature = "transparent-pir")]
     transparent_pir: &'a crate::transparent_pir::ProjectionState,
     memo_scan: &'a Option<ScanCoverage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pq_ledger: &'a Option<crate::pq_ledger::PqLedger>,
     block_hashes: &'a BTreeMap<u32, String>,
     view_only: bool,
     recent_recipients: &'a [String],
@@ -1068,6 +1073,7 @@ pub struct WebWallet {
     #[cfg(feature = "transparent-pir")]
     pub(crate) transparent_pir: crate::transparent_pir::ProjectionState,
     pub(crate) memo_scan: Option<ScanCoverage>,
+    pub(crate) pq_ledger: Option<crate::pq_ledger::PqLedger>,
     pub(crate) block_hashes: BTreeMap<u32, String>,
     view_only: bool,
     pub(crate) hardware: Option<HardwareAccount>,
@@ -1168,6 +1174,7 @@ impl WebWallet {
             #[cfg(feature = "transparent-pir")]
             transparent_pir: Default::default(),
             memo_scan: None,
+            pq_ledger: None,
             block_hashes: BTreeMap::new(),
             view_only: false,
             hardware: None,
@@ -1767,6 +1774,7 @@ impl WebWallet {
             #[cfg(feature = "transparent-pir")]
             transparent_pir: &self.transparent_pir,
             memo_scan: &self.memo_scan,
+            pq_ledger: &self.pq_ledger,
             block_hashes: &self.block_hashes,
             view_only: self.view_only,
             hardware: &self.hardware,
@@ -1990,6 +1998,7 @@ impl WebWallet {
             #[cfg(feature = "transparent-pir")]
             transparent_pir: snap.transparent_pir,
             memo_scan: snap.memo_scan,
+            pq_ledger: snap.pq_ledger,
             block_hashes: snap.block_hashes,
             view_only: snap.view_only,
             hardware: snap.hardware,
@@ -2047,6 +2056,16 @@ impl WebWallet {
                 return Err(EngineError::Message(
                     "invalid public scan coverage in snapshot".into(),
                 ));
+            }
+        }
+        // Unlike the coverage above, bad PQ coverage only costs another PQ read.
+        let hashes = &w.block_hashes;
+        if let Some(ledger) = &mut w.pq_ledger {
+            if ledger.coverage().is_some_and(|c| {
+                c.height > w.scanned_height
+                    || hashes.get(&c.height).is_some_and(|hash| *hash != c.hash)
+            }) {
+                ledger.reset();
             }
         }
         if legacy_positions {
@@ -3793,6 +3812,10 @@ impl WebWallet {
         fresh.hardware = self.hardware.clone();
         fresh.recent_recipients = self.recent_recipients.clone();
         fresh.transparent_scan_required = self.transparent_scan_required;
+        fresh.pq_ledger = self.pq_ledger.clone();
+        if let Some(ledger) = &mut fresh.pq_ledger {
+            ledger.reset();
+        }
         #[cfg(feature = "transparent-pir")]
         {
             fresh.transparent_pir = self.transparent_pir.clone();
@@ -3834,6 +3857,9 @@ impl WebWallet {
         self.utxos.clear();
         self.transparent_scan = None;
         self.memo_scan = None;
+        if let Some(ledger) = &mut self.pq_ledger {
+            ledger.reset();
+        }
         self.block_hashes.clear();
         self.tree_sizes.clear();
         self.offload = None;

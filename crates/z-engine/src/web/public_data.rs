@@ -1142,6 +1142,9 @@ impl WebWallet {
     pub(crate) fn rewind_public_coverage(&mut self) {
         let height = self.scanned_height();
         let hash = self.hash_at(height).map(str::to_owned);
+        if let Some(ledger) = &mut self.pq_ledger {
+            ledger.rewind(height, hash.as_deref());
+        }
         for coverage in [&mut self.transparent_scan, &mut self.memo_scan] {
             if coverage.as_ref().is_some_and(|s| s.height > height) {
                 *coverage = hash.as_ref().map(|h| ScanCoverage {

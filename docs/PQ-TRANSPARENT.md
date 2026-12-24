@@ -6,7 +6,46 @@
 | --- | --- |
 | z-engine native (`native` feature) | Full: provision, discovery, issue, quote, send, resubmit |
 | z-wallet CLI | `pq-status`, `pq-sync`, `pq-address` (`--pq-only` for the migration receiver), `pq-quote`, `pq-send` |
-| wasm / web SDK (engine client, experimental `/engine` surface) | Receive, scan, quote, send, shielded-funded send to a PQ receiver, resubmit and reserve inspection: `pqReceive`, `pqScan`, `pqQuote`, `pqSend`, `pqShieldedQuote`, `pqShieldedSend`, `pqTransparentFundedQuote`, `pqTransparentFundedSend`, `pqReserves`, `pqResubmit`, `pqDropReserve`. The wasm wallet has no relational store, so `web/pq.rs` re-derives keys from the seed and treats indexer history as the coin source; the SDK persists signed bytes before broadcast. The scan asks the server for one PQ lookup address (`GetTaddressTransactions`), so that server learns the address. `pqTransparentFundedSend` spends only legacy transparent coins, never coinbase, and returns change to the shielded pool. It and `pqShieldedSend` are ordinary pending sends: resend them with `retryPendingSubmission`, not `pqResubmit`. Not on the stable root export surface. |
+| wasm / web SDK (engine client, experimental `/engine` surface) | Receive, scan, quote, send, shielded-funded send to a PQ receiver, resubmit and reserve inspection: `pqReceive`, `pqScan`, `pqQuote`, `pqSend`, `pqShieldedQuote`, `pqShieldedSend`, `pqTransparentFundedQuote`, `pqTransparentFundedSend`, `pqReserves`, `pqResubmit`, `pqDropReserve`. Coins come from compact blocks, matched on the device; see [Finding coins in the web wallet](#finding-coins-in-the-web-wallet). The SDK persists signed bytes before broadcast. `pqTransparentFundedSend` spends only legacy transparent coins, never coinbase, and returns change to the shielded pool. It and `pqShieldedSend` are ordinary pending sends: resend them with `retryPendingSubmission`, not `pqResubmit`. Not on the stable root export surface. |
+
+## Finding coins in the web wallet
+
+The web wallet never sends its PQ address, commitment or transaction IDs to a server.
+
+- It asks for ordinary block ranges with only PQ inputs and outputs filled in
+  (`BlockTransport.pqBlocks`, `PoolType.PQ_TRANSPARENT`). Ranges follow a fixed
+  1,000-block grid and always start at NU8 activation, whatever the wallet's birthday.
+- `crates/z-engine/src/pq_ledger.rs` decodes the blocks, matches the commitment, and
+  records spends and change. It is pure code with no I/O. The pinned
+  `zakura-client-backend` drops the PQ fields, so the file has its own small decoder.
+  Another engine can run the same cases from `test-vectors/pq-compact`.
+- Every block must fit the chain the shielded sync accepted. A wallet rewind also
+  rewinds the PQ coins.
+- `pqScan(commitmentHex)`, `pqQuote` and `pqSend` first read up to the scanned tip. If
+  that fails they reject with `sync_required` and `pq_incomplete`. Show the balance as
+  unknown then, never as zero.
+- `pqBlocks` must reject unless the server states that it serves this data. Blocks
+  without it look the same as blocks without PQ payments. The gRPC-Web transport checks
+  `LightdInfo.pqCompactSupport` before every read.
+
+The snapshot keeps the coins and how far they were read in one optional field,
+`pqLedger`. Snapshots without it load as before and read the PQ blocks once more from
+NU8. An older build ignores the field and drops it when it saves; the next newer build
+then reads again. The snapshot version is unchanged, and shielded data is unaffected.
+
+A payment is signed from the values and commitments in the accepted blocks, without the
+funding transactions. The v7 signature hash commits to both, so a payment built on a
+wrong value is refused by the network. `pq_sign_needs_no_funding_transaction` checks the
+signatures against real funding transactions.
+
+Mining rewards paid to a PQ address are reported as `coinbaseZat` and are not spent:
+consensus allows them only in payments without transparent outputs.
+
+## Not done: the native wallet
+
+Native discovery still sends the PQ address to the configured server
+(`GetTaddressTransactions`), and native signing still needs the full funding
+transactions. Changing that needs work in `zakura-client-sqlite`.
 
 ## The user migration path
 
@@ -64,3 +103,7 @@ On zakurad 1.10.1 + zingod 1.3.0, NU6.3@150/NU7@170/NU8@200, at tip ~226:
   (`spendable_zat: 50000000`).
 - Spend: PQ coin → legacy t-address, broadcast, mined; PQ balance drained to
   0 with change accounting consistent with the spent-key rule.
+
+The web wallet, 2026-12-24, zakurad 1.10.2 + zingod 1.3.0, same schedule: a PQ coin was
+received, found, spent with change and followed through a reorg, with no address lookup
+or transaction read by ID after the receiver was derived.
