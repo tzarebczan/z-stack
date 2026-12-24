@@ -29,7 +29,8 @@ const REQUESTED: i32 = 1;
 const DONE: i32 = 2;
 const COLLISION: i32 = 4;
 
-/// Number of base-point buffers kept resident in GPU VRAM (e.g. unshifted powers + shifted slices).
+/// The most sets of base points kept on the GPU (e.g. unshifted powers + shifted slices), if they fit in
+/// [`Control::cache_bytes`].
 const BASE_SLOTS: usize = 4;
 /// Maximum bucket-reduction chunks per window; readback is at most `2 * MAX_CHUNKS` points per window.
 const MAX_CHUNKS: usize = 512;
@@ -53,6 +54,10 @@ pub struct Control {
     chunk_count: AtomicI32,
     partials: AtomicI32,
     microseconds: AtomicI32,
+    /// One bit per slot whose points are still wanted. The others' buffers can go.
+    live_slots: AtomicI32,
+    /// How many bytes of base points the GPU may keep, which the worker sets. One set is always kept.
+    cache_bytes: AtomicI32,
 }
 static CONTROL: Control = Control {
     state: AtomicI32::new(IDLE),
@@ -71,6 +76,8 @@ static CONTROL: Control = Control {
     chunk_count: AtomicI32::new(0),
     partials: AtomicI32::new(0),
     microseconds: AtomicI32::new(0),
+    live_slots: AtomicI32::new(0),
+    cache_bytes: AtomicI32::new(0),
 };
 static ENABLED: AtomicBool = AtomicBool::new(false);
 /// Whether the GPU gets a window even if it is slow, for tests.
@@ -165,6 +172,32 @@ struct Cache {
     slots: [Option<Slot>; BASE_SLOTS],
     tick: u64,
 }
+impl Cache {
+    fn live(&self) -> usize {
+        self.slots.iter().flatten().count()
+    }
+
+    fn bytes(&self) -> usize {
+        self.slots.iter().flatten().map(|slot| slot.len * size_of::<Packed>()).sum()
+    }
+
+    fn evict_oldest(&mut self) {
+        if let Some(oldest) = self
+            .slots
+            .iter_mut()
+            .filter(|slot| slot.is_some())
+            .min_by_key(|slot| slot.as_ref().map(|slot| slot.last_used))
+        {
+            *oldest = None;
+        }
+    }
+
+    /// Tells the worker which buffers to keep.
+    fn publish(&self) {
+        let live = self.slots.iter().enumerate().fold(0, |live, (i, slot)| live | (slot.is_some() as i32) << i);
+        CONTROL.live_slots.store(live, Ordering::Relaxed);
+    }
+}
 static CACHE: Mutex<Cache> = Mutex::new(Cache { slots: [const { None }; BASE_SLOTS], tick: 0 });
 static NEXT_ID: AtomicI32 = AtomicI32::new(1);
 
@@ -177,6 +210,12 @@ fn resolve_bases(bases: &[G1Affine]) -> (Option<Vec<Packed>>, usize, i32, u32) {
     let from = bases.as_ptr() as usize;
     let len = bases.len();
     let stride = size_of::<G1Affine>();
+    let budget = CONTROL.cache_bytes.load(Ordering::Relaxed) as usize;
+    // The worker lowers it when memory runs out, and then has only the latest set left.
+    while cache.live() > 1 && cache.bytes() > budget {
+        cache.evict_oldest();
+    }
+    cache.publish();
 
     for (slot_idx, entry) in cache.slots.iter_mut().enumerate() {
         if let Some(slot) = entry
@@ -204,27 +243,17 @@ fn resolve_bases(bases: &[G1Affine]) -> (Option<Vec<Packed>>, usize, i32, u32) {
         }
     }
 
-    // Reuse an overlapping slot, an empty slot, or the least-recently-used slot.
-    let end_addr = from + len * stride;
-    let slot_idx = cache
-        .slots
-        .iter()
-        .position(|s| {
-            s.as_ref().is_some_and(|s| {
-                let s_end = s.from + s.len * stride;
-                from < s_end && s.from < end_addr
-            })
-        })
-        .or_else(|| cache.slots.iter().position(Option::is_none))
-        .unwrap_or_else(|| {
-            cache
-                .slots
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, s)| s.as_ref().map_or(0, |s| s.last_used))
-                .map(|(i, _)| i)
-                .unwrap()
-        });
+    // Sets that these points took the place of are gone, and the oldest ones make room.
+    let end = from + len * stride;
+    for entry in cache.slots.iter_mut() {
+        if entry.as_ref().is_some_and(|slot| from < slot.from + slot.len * stride && slot.from < end) {
+            *entry = None;
+        }
+    }
+    while cache.live() > 0 && (cache.live() == BASE_SLOTS || cache.bytes() + len * size_of::<Packed>() > budget) {
+        cache.evict_oldest();
+    }
+    let slot_idx = cache.slots.iter().position(Option::is_none).unwrap();
 
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let packed: Vec<Packed> = bases
@@ -239,6 +268,7 @@ fn resolve_bases(bases: &[G1Affine]) -> (Option<Vec<Packed>>, usize, i32, u32) {
         samples.push((len - 1, bases[len - 1]));
     }
     cache.slots[slot_idx] = Some(Slot { from, len, samples, id, last_used: tick });
+    cache.publish();
     (Some(packed), slot_idx, id, 0)
 }
 
@@ -523,11 +553,7 @@ fn halve(v: [u64; 6]) -> [u64; 6] {
 /// Returns `None` overall if a non-zero `zzz` is zero modulo p.
 fn partials_to_affine<K: Kernel>(sums: &[Sum]) -> Option<Vec<Option<G1Affine>>> {
     let mut out = vec![None; sums.len()];
-    let nonzero: Vec<usize> = sums
-        .iter()
-        .enumerate()
-        .filter_map(|(i, s)| (s[3] != [0; 6]).then_some(i))
-        .collect();
+    let nonzero: Vec<usize> = sums.iter().enumerate().filter_map(|(i, s)| (s[3] != [0; 6]).then_some(i)).collect();
     if nonzero.is_empty() {
         return Some(out);
     }
@@ -564,10 +590,7 @@ fn partials_to_affine<K: Kernel>(sums: &[Sum]) -> Option<Vec<Option<G1Affine>>> 
                 let [y0, y1] = K::pack(&K::mul(&y, &to));
                 chunk_out.push((indices[2 * i], G1Affine::from_coordinates_unchecked((fq(x0), fq(y0), false))));
                 if 2 * i + 1 < indices.len() {
-                    chunk_out.push((
-                        indices[2 * i + 1],
-                        G1Affine::from_coordinates_unchecked((fq(x1), fq(y1), false)),
-                    ));
+                    chunk_out.push((indices[2 * i + 1], G1Affine::from_coordinates_unchecked((fq(x1), fq(y1), false))));
                 }
             }
             Some(chunk_out)

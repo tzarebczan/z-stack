@@ -35,17 +35,22 @@ interface GpuDevice {
   };
   readonly limits: { readonly maxStorageBufferBindingSize: number; readonly maxBufferSize: number };
   readonly lost: Promise<unknown>;
+  destroy(): void;
   createBuffer(options: { size: number; usage: number }): GpuBuffer;
   createShaderModule(options: { code: string }): object;
   createComputePipelineAsync(options: object): Promise<GpuPipeline>;
   createBindGroup(options: object): object;
   createCommandEncoder(): GpuEncoder;
+  pushErrorScope(filter: "out-of-memory" | "validation"): void;
+  popErrorScope(): Promise<object | null>;
 }
 interface GpuAdapter {
   readonly limits: Record<string, number>;
   requestDevice(options?: object): Promise<GpuDevice>;
 }
 export interface GpuScope {
+  readonly userAgent?: string;
+  readonly userAgentData?: { readonly mobile: boolean };
   gpu?: { requestAdapter(options?: object): Promise<GpuAdapter | null> };
 }
 
@@ -72,7 +77,9 @@ const MERGE_COUNT = 12;
 const CHUNK_COUNT = 13;
 const PARTIALS = 14;
 const MICROSECONDS = 15;
-const WORDS = 16;
+const LIVE_SLOTS = 16;
+const CACHE_BYTES = 17;
+const WORDS = 18;
 
 const REQUESTED = 1;
 const DONE = 2;
@@ -84,6 +91,15 @@ const COPY_SRC = 4;
 const COPY_DST = 8;
 const UNIFORM = 64;
 const STORAGE = 128;
+
+/**
+ * Bytes of base points to keep on the GPU, so that they are not sent again for the next sum: four sets of the largest
+ * circuit, or one where memory is short, which on phones is the memory everything else uses.
+ */
+const CACHE = 192 << 20;
+const SMALL_CACHE = 64 << 20;
+/** The most a buffer may bind on an adapter that promises no more than WebGPU's minimum. */
+const SMALL_BINDING = 128 << 20;
 
 const scope = globalThis as unknown as {
   navigator: GpuScope;
@@ -100,8 +116,8 @@ const waitAsync = (
 
 class Gpu {
   private readonly buffers = new Map<string, GpuBuffer>();
-  /** Which points each base slot holds. */
-  private readonly basesIds = new Map<number, number>();
+  /** The points in each base slot. */
+  private readonly bases = new Map<number, { id: number; buffer: GpuBuffer }>();
   private sharedUploads = true;
 
   private constructor(
@@ -123,40 +139,91 @@ class Gpu {
     return new Gpu(device, bucketPipeline, reducePipeline);
   }
 
+  /** How many bytes of base points to keep. */
+  cacheBytes(): number {
+    const { maxBufferSize, maxStorageBufferBindingSize } = this.device.limits;
+    const { userAgent = "", userAgentData } = scope.navigator;
+    const mobile = userAgentData?.mobile || /Android|iPhone|iPad|Mobile/.test(userAgent);
+    return mobile || Math.min(maxBufferSize, maxStorageBufferBindingSize) <= SMALL_BINDING ? SMALL_CACHE : CACHE;
+  }
+
+  /** Frees all memory. Nothing can run afterwards. */
+  close(): void {
+    this.device.destroy();
+  }
+
+  private dropBases(wanted: (slot: number) => boolean): void {
+    for (const [slot, { buffer }] of this.bases) {
+      if (wanted(slot)) continue;
+      buffer.destroy();
+      this.bases.delete(slot);
+    }
+  }
+
+  /** The points of this slot, sent to the GPU unless it has them. If memory is short, only they are kept from then on. */
+  private async basesIn(slot: number, id: number, bytes: Uint8Array, keepOnlyThese: () => void): Promise<GpuBuffer> {
+    const known = this.bases.get(slot);
+    if (known?.id === id) return known.buffer;
+    if (bytes.length === 0) throw new Error("Missing cached bases");
+    this.dropBases((other) => other !== slot);
+    const create = async () => {
+      this.device.pushErrorScope("out-of-memory");
+      const buffer = this.device.createBuffer({ size: this.checked(bytes.length), usage: STORAGE | COPY_DST });
+      if (!(await this.device.popErrorScope())) return buffer;
+      buffer.destroy();
+      return null;
+    };
+    let buffer = await create();
+    if (!buffer) {
+      this.dropBases(() => false);
+      keepOnlyThese();
+      buffer = await create();
+      if (!buffer) throw new Error("Not enough GPU memory");
+    }
+    this.write(buffer, bytes);
+    this.bases.set(slot, { id, buffer });
+    return buffer;
+  }
+
+  private checked(size: number): number {
+    const { maxBufferSize, maxStorageBufferBindingSize } = this.device.limits;
+    if (size > Math.min(maxBufferSize, maxStorageBufferBindingSize)) throw new Error("Too large for this GPU");
+    return size;
+  }
+
   /** A buffer that is at least this large, kept for the next request. */
   private buffer(name: string, size: number, usage: number): GpuBuffer {
     const actual = Math.max(4, size);
     const old = this.buffers.get(name);
     if (old && old.size >= actual) return old;
     old?.destroy();
-    const { maxBufferSize, maxStorageBufferBindingSize } = this.device.limits;
-    if (actual > Math.min(maxBufferSize, maxStorageBufferBindingSize)) throw new Error("Too large for this GPU");
-    const created = this.device.createBuffer({ size: actual, usage });
+    const created = this.device.createBuffer({ size: this.checked(actual), usage });
     this.buffers.set(name, created);
     return created;
   }
 
   private upload(name: string, bytes: Uint8Array): GpuBuffer {
     const buffer = this.buffer(name, bytes.length, STORAGE | COPY_DST);
-    if (bytes.length === 0) return buffer;
+    if (bytes.length > 0) this.write(buffer, bytes);
+    return buffer;
+  }
+
+  private write(buffer: GpuBuffer, bytes: Uint8Array): void {
     if (this.sharedUploads) {
       try {
         this.device.queue.writeBuffer(buffer, 0, bytes);
-        return buffer;
+        return;
       } catch {
         // Not every browser takes shared memory here. Copies of it work everywhere.
         this.sharedUploads = false;
       }
     }
     this.device.queue.writeBuffer(buffer, 0, bytes.slice());
-    return buffer;
   }
 
   async run(memory: ArrayBufferLike, control: Int32Array): Promise<number> {
     const at = (word: number) => control[word]! >>> 0;
     const bytes = (word: number, length: number) => new Uint8Array(memory, at(word), length);
-    const slot = at(BASES_SLOT);
-    const basesId = at(BASES_ID);
     const baseOffset = at(BASE_OFFSET);
     const taskCount = at(TASK_COUNT);
     const bucketSlots = at(BUCKET_SLOTS);
@@ -167,14 +234,15 @@ class Gpu {
     const partialBytes = chunkCount * 2 * SUM_WORDS * 4;
     const { device } = this;
 
-    const slotName = `bases_${slot}`;
-    let bases = this.basesIds.get(slot) === basesId ? this.buffers.get(slotName) : undefined;
-    if (!bases) {
-      const basesBytes = at(BASES_BYTES);
-      if (basesBytes === 0) throw new Error("Missing cached bases");
-      bases = this.upload(slotName, bytes(BASES, basesBytes));
-      this.basesIds.set(slot, basesId);
-    }
+    const live = at(LIVE_SLOTS);
+    this.dropBases((slot) => ((live >>> slot) & 1) === 1);
+    const basesBytes = at(BASES_BYTES);
+    const bases = await this.basesIn(at(BASES_SLOT), at(BASES_ID), bytes(BASES, basesBytes), () => {
+      control[CACHE_BYTES] = basesBytes;
+    });
+    // A buffer that was not to be had makes what follows fail quietly, and the last results would be read again.
+    device.pushErrorScope("validation");
+    device.pushErrorScope("out-of-memory");
     const index = this.upload("index", bytes(INDEX, at(INDEX_BYTES)));
     const tasks = this.upload("tasks", bytes(TASKS, taskCount * 16));
     const buckets = this.buffer("buckets", bucketBytes, STORAGE | COPY_DST);
@@ -247,9 +315,12 @@ class Gpu {
     encoder.copyBufferToBuffer(partials, 0, result, 0, partialBytes);
     encoder.copyBufferToBuffer(status, 0, result, partialBytes, 4);
     device.queue.submit([encoder.finish()]);
+    const errors = Promise.all([device.popErrorScope(), device.popErrorScope()]);
 
     await Promise.race([
-      result.mapAsync(MAP_READ, 0, partialBytes + 4),
+      Promise.all([result.mapAsync(MAP_READ, 0, partialBytes + 4), errors]).then(([, found]) => {
+        if (found.some((error) => error)) throw new Error("The GPU refused");
+      }),
       device.lost.then(() => {
         throw new Error("The GPU was lost");
       }),
@@ -276,7 +347,8 @@ async function serve(gpu: Gpu, { memory, control }: GpuStart): Promise<never> {
     try {
       outcome = await gpu.run(memory.buffer, words);
     } catch {
-      outcome = FAILED;
+      // The prover does not ask again.
+      gpu.close();
     }
     words[MICROSECONDS] = Math.round((performance.now() - start) * 1000);
     Atomics.store(words, STATE, outcome);
@@ -286,6 +358,7 @@ async function serve(gpu: Gpu, { memory, control }: GpuStart): Promise<never> {
 
 scope.onmessage = async ({ data }) => {
   const gpu = waitAsync ? await Gpu.open().catch(() => null) : null;
+  if (gpu) new Int32Array(data.memory.buffer, data.control, WORDS)[CACHE_BYTES] = gpu.cacheBytes();
   scope.postMessage(gpu !== null);
   if (gpu) await serve(gpu, data);
 };
