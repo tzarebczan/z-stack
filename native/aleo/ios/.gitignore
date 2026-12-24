@@ -1,4 +1,4 @@
 build/
 .build/
 .swiftpm/
-Tests/AleoProverTests/Resources/
+Tests/AleoProverTests/Files/

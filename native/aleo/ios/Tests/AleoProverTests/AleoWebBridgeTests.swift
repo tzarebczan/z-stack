@@ -69,7 +69,7 @@ private final class Files: NSObject, WKURLSchemeHandler {
         let name = url.lastPathComponent
         let page = Data(#"<!doctype html><script src="/prover.js"></script>"#.utf8)
         let types = ["prover.js": "text/javascript", "transfer.json": "application/json"]
-        let file = types[name].flatMap { _ in Bundle.module.url(forResource: "Resources/\(name)", withExtension: nil) }
+        let file = types[name].flatMap { _ in Bundle.module.url(forResource: "Files/\(name)", withExtension: nil) }
         let data = file.flatMap { try? Data(contentsOf: $0) } ?? page
         let headers = ["Content-Type": types[name] ?? "text/html", "Content-Length": "\(data.count)"]
         task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)

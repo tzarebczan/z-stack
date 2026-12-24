@@ -102,7 +102,7 @@ function testPage() {
   });
   cpSync(join(crate, "tests", "fixtures", "transfer.json"), join(page, "transfer.json"));
   // Swift packages take resources only from their own directory.
-  cpSync(page, join(root, "native", "aleo", "ios", "Tests", "AleoProverTests", "Resources"), { recursive: true });
+  cpSync(page, join(root, "native", "aleo", "ios", "Tests", "AleoProverTests", "Files"), { recursive: true });
 }
 
 const [platform, ...options] = process.argv.slice(2);

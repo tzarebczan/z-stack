@@ -9,6 +9,7 @@ let package = Package(
     targets: [
         .binaryTarget(name: "AleoProverFFI", path: "build/AleoProverFFI.xcframework"),
         .target(name: "AleoProver", dependencies: ["AleoProverFFI"]),
-        .testTarget(name: "AleoProverTests", dependencies: ["AleoProver"], resources: [.copy("Resources")]),
+        // Not named "Resources": Xcode cannot sign a bundle for iOS that has a folder of that name.
+        .testTarget(name: "AleoProverTests", dependencies: ["AleoProver"], resources: [.copy("Files")]),
     ]
 )

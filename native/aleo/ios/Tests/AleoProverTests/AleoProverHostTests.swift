@@ -13,7 +13,7 @@ final class AleoProverHostTests: XCTestCase {
 
     override func setUpWithError() throws {
         // The build script of the tests copies it here.
-        let url = try XCTUnwrap(Bundle.module.url(forResource: "Resources/transfer", withExtension: "json"))
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "Files/transfer", withExtension: "json"))
         fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
         host = AleoProverHost(setupDirectory: directory, setupURL: Self.mirror) { [answers] in answers.add($0) }
     }
