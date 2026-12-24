@@ -1,5 +1,5 @@
 /** Runs the signer's WebAssembly, which is loaded by URL and only when it is needed. */
-import type { SignerCall, SignerMessage } from "./protocol";
+import type { SignerCall, SignerMessage } from "./protocol.ts";
 
 interface WasmSigner {
   addProgram(source: string, edition: number): void;

@@ -1,5 +1,5 @@
-import { AleoServiceError, deadline, type Fetch, parseServiceKey, type ServiceKey, toBase64 } from "./http";
-import type { AleoSigner } from "./signer";
+import { AleoServiceError, deadline, type Fetch, parseServiceKey, type ServiceKey, toBase64 } from "./http.ts";
+import type { AleoSigner } from "./signer.ts";
 
 /**
  * What became of a signed call that was handed to Provable's proving service, which proves it, pays its fee and

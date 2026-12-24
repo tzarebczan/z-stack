@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { AleoServiceError, AleoSignerStopped, createAleoProver, createAleoScanner, createAleoSigner, NOT_FORWARDED, transitionIds } from "./index";
-import type { SignerCall } from "./protocol";
+import { AleoServiceError, AleoSignerStopped, createAleoProver, createAleoScanner, createAleoSigner, NOT_FORWARDED, transitionIds } from "./index.ts";
+import type { SignerCall } from "./protocol.ts";
 
 const KEY = { key_id: "k", public_key: Buffer.alloc(32, 7).toString("base64") };
 const ID = `au1${"q".repeat(58)}`;

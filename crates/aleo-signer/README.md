@@ -51,8 +51,8 @@ node scripts/fetch-aleo-setup.mjs <directory>   # 91 MB
 cargo run --release --manifest-path crates/aleo-signer/check/Cargo.toml -- <directory>
 ```
 
-The last one proves and verifies a public and a private USDCx transfer, on a made-up ledger. The other USDCx functions
-(shield, unshield, join) have not been proven yet.
+The last one proves and verifies one call of each kind that a wallet makes, on a made-up ledger: public, private, shield,
+unshield and join.
 
 ## Know before using it
 

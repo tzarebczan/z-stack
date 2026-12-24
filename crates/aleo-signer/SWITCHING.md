@@ -39,7 +39,7 @@ Run both side by side in a test, never both in one shipped build:
    stay reserved.
 3. Freeze-list proofs for made-up lists and the live one. Done for three lists and the live, still empty one.
 4. All five USDCx functions, signed by the signer, proven and verified by `aleo-prover`. Signatures are random, so they
-   cannot be compared directly. Done for `transfer_public` and `transfer_private`.
+   cannot be compared directly. Done.
 5. The scanner's ID for a view key. Done: it is the same, so a wallet keeps its registration and can revoke it.
 6. Balance and history of a test wallet, in Chromium, Firefox, Safari and on a phone.
 7. With the owner's approval, one small real payment of each kind. Provable's prover has only proven a public transfer of an

@@ -5,13 +5,13 @@ export type Fetch = typeof fetch;
 /** A service refused a request, or did not answer. The body is never part of the message. */
 export class AleoServiceError extends Error {
   override readonly name = "AleoServiceError";
-  constructor(
-    readonly service: "scanner" | "prover",
-    /** Null without an answer. */
-    readonly status: number | null,
-    options?: ErrorOptions,
-  ) {
+  readonly service: "scanner" | "prover";
+  /** Null without an answer. */
+  readonly status: number | null;
+  constructor(service: "scanner" | "prover", status: number | null, options?: ErrorOptions) {
     super(status === null ? `The ${service} did not answer` : `The ${service} answered HTTP ${status}`, options);
+    this.service = service;
+    this.status = status;
   }
 }
 

@@ -1,5 +1,5 @@
-import { AleoServiceError, deadline, type Fetch, parseServiceKey, toBase64 } from "./http";
-import type { AleoSigner } from "./signer";
+import { AleoServiceError, deadline, type Fetch, parseServiceKey, toBase64 } from "./http.ts";
+import type { AleoSigner } from "./signer.ts";
 
 /**
  * Provable's record scanner. Registering hands it the account's view key: from then on it can read every record of the

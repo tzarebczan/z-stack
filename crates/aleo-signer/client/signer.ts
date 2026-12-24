@@ -1,6 +1,6 @@
-import type { AleoAccount, AleoCall, AleoProgram, SignerCall, SignerMessage, SignerResults } from "./protocol";
+import type { AleoAccount, AleoCall, AleoProgram, SignerCall, SignerMessage, SignerResults } from "./protocol.ts";
 
-export type { AleoAccount, AleoCall, AleoProgram } from "./protocol";
+export type { AleoAccount, AleoCall, AleoProgram } from "./protocol.ts";
 
 /** What an Aleo wallet needs its keys for. It runs in a worker, which is started by the first call. */
 export interface AleoSigner {
