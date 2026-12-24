@@ -110,7 +110,8 @@ export class TestChain {
     if (special) return special;
     if (path === "/tx" && init?.method === "POST") return new Response(this.accept(String(init.body)));
     if (path === "/blocks/tip/height") return new Response(String(this.tip));
-    if (path === "/fee-estimates") return Response.json(this.fees);
+    // The status that mempool.space uses here.
+    if (path === "/fee-estimates") return Response.json(this.fees, { status: 203 });
     const [, kind, id, rest, , after] = path.split("/");
     if (kind === "tx" && rest === "hex" && this.entries.has(id!)) return new Response(this.entries.get(id!)!.tx.hex);
     if (kind === "scripthash") {

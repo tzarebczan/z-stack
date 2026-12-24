@@ -171,7 +171,8 @@ export function createEsploraSource(options: EsploraOptions): BitcoinSource {
 
   async function get(path: string, signal?: AbortSignal): Promise<string> {
     const { status, body } = await request(path, { method: "GET" }, signal);
-    if (status !== 200) throw new BitcoinError("network_unavailable", new Error(`HTTP ${status}`));
+    // mempool.space answers fee estimates with status 203.
+    if (status < 200 || status > 299) throw new BitcoinError("network_unavailable", new Error(`HTTP ${status}`));
     return body;
   }
 
@@ -238,7 +239,7 @@ export function createEsploraSource(options: EsploraOptions): BitcoinSource {
         throw new BitcoinError("submission_unknown", error);
       }
       const { status, body } = answer;
-      if (status === 200 || ALREADY_KNOWN.test(body)) return;
+      if ((status >= 200 && status <= 299) || ALREADY_KNOWN.test(body)) return;
       const cause = new Error(`HTTP ${status}: ${body.slice(0, 300)}`);
       throw new BitcoinError(status === 400 && NODE_REJECTION.test(body) ? "rejected" : "submission_unknown", cause);
     },
