@@ -1,8 +1,8 @@
-use std::{fs, hint::black_box, path::Path, ptr, time::Instant};
+use std::{collections::BTreeMap, fs, hint::black_box, path::Path, ptr, time::Instant};
 
 use scan_parity::{
     KEY_LEN, MALFORMED, OUTPUT_LEN, RESULT_LEN,
-    fixture::{Fixture, Mix, build},
+    fixture::{Fixture, Mix, Payment, Transaction, build, hide},
     rust_scan,
 };
 
@@ -82,8 +82,11 @@ pub fn main() {
         ),
         ["bench", library] => bench(&Blood::open(library)),
         ["dump", dir] => dump(Path::new(dir)),
+        ["blocks", library, file, pack] => blocks(&Blood::open(library), file, pack),
         _ => {
-            eprintln!("usage: parity check LIB FROM TO | bench LIB | dump DIR");
+            eprintln!(
+                "usage: parity check LIB FROM TO | bench LIB | dump DIR | blocks LIB FILE PACK"
+            );
             std::process::exit(2);
         }
     }
@@ -281,23 +284,202 @@ fn time(rounds: usize, run: &mut dyn FnMut()) -> f64 {
     start.elapsed().as_secs_f64() / rounds as f64
 }
 
+/// The transactions in a file of blocks.mjs: height, pool, number of outputs (u32 each), outputs.
+fn transactions(file: &str) -> Vec<Transaction> {
+    let bytes = fs::read(file).unwrap();
+    let mut rest = &bytes[..];
+    let mut all = Vec::new();
+    while !rest.is_empty() {
+        let [height, pool, count] =
+            [0, 4, 8].map(|at| u32::from_le_bytes(rest[at..at + 4].try_into().unwrap()));
+        let (outputs, next) = rest[12..].split_at(count as usize * OUTPUT_LEN);
+        all.push(Transaction {
+            height,
+            pool,
+            outputs: outputs.to_vec(),
+        });
+        rest = next;
+    }
+    all
+}
+
+fn fixture(keys: &[u8], pool: u32, outputs: Vec<u8>) -> Fixture {
+    Fixture {
+        pool,
+        keys: keys.to_vec(),
+        results_len: outputs.len() / OUTPUT_LEN * RESULT_LEN,
+        outputs,
+        recipients: vec![],
+    }
+}
+
+/// As `scan_cached_blocks` gathers transactions: until there are 100 outputs of a pool.
+fn gather(keys: &[u8], transactions: &[Transaction]) -> Vec<Fixture> {
+    let mut all = Vec::new();
+    for pool in [2, 3] {
+        let mut outputs = Vec::new();
+        for transaction in transactions.iter().filter(|other| other.pool == pool) {
+            outputs.extend_from_slice(&transaction.outputs);
+            if outputs.len() >= 100 * OUTPUT_LEN {
+                all.push(fixture(keys, pool, std::mem::take(&mut outputs)));
+            }
+        }
+        if !outputs.is_empty() {
+            all.push(fixture(keys, pool, outputs));
+        }
+    }
+    all
+}
+
+fn separately(keys: &[u8], transactions: &[Transaction]) -> Vec<Fixture> {
+    let one = |other: &Transaction| fixture(keys, other.pool, other.outputs.clone());
+    transactions.iter().map(one).collect()
+}
+
+/// Scans with both, and returns the results after comparing them.
+fn both(blood: &Blood, scans: &[Fixture]) -> Vec<Vec<u8>> {
+    let mut all = Vec::new();
+    for (i, scan) in scans.iter().enumerate() {
+        let (found, wanted) = expected(scan);
+        assert_ne!(found, MALFORMED, "scan {i}: refused");
+        let mut results = vec![UNTOUCHED; scan.results_len];
+        assert_eq!(blood.scan(scan, &mut results), found, "scan {i}: found");
+        assert!(results == wanted, "scan {i}: results");
+        all.push(results);
+    }
+    all
+}
+
+/// Real blocks hold nothing for a wallet that was made up here, so it is paid in between.
+fn blocks(blood: &Blood, file: &str, pack: &str) {
+    let real = transactions(file);
+    let mut paid = real.clone();
+    let (keys, payments) = hide(1, &mut paid);
+
+    let timed = [
+        ("separate", separately(&keys, &real)),
+        ("gathered", gather(&keys, &real)),
+    ];
+    let nothing = both(blood, &timed[0].1);
+    assert!(
+        nothing.iter().flatten().all(|&byte| byte == 0),
+        "found a payment of others"
+    );
+
+    let scans = separately(&keys, &paid);
+    let results = both(blood, &scans);
+    let mut history = Vec::new();
+    for (transaction, results) in paid.iter().zip(&results) {
+        for result in results.chunks(RESULT_LEN).filter(|result| result[0] != 0) {
+            history.push(Payment {
+                height: transaction.height,
+                key: usize::from(result[0]) - 1,
+                value: u64::from_le_bytes(result[44..52].try_into().unwrap()),
+            });
+        }
+    }
+    assert_eq!(history, payments, "the history is not what was paid");
+    let mut balances = BTreeMap::new();
+    for payment in &history {
+        *balances.entry(payment.key / 2).or_insert(0) += payment.value;
+    }
+
+    let gathered = gather(&keys, &paid);
+    let mut again: Vec<Vec<u8>> = both(blood, &gathered);
+    for pool in [2, 3] {
+        let of_pool = |(_, results): (&Transaction, &Vec<u8>)| results.clone();
+        let one_by_one: Vec<u8> = paid
+            .iter()
+            .zip(&results)
+            .filter(|(transaction, _)| transaction.pool == pool)
+            .flat_map(of_pool)
+            .collect();
+        let batches = gathered.iter().filter(|scan| scan.pool == pool).count();
+        let together: Vec<u8> = again.drain(..batches).flatten().collect();
+        assert!(
+            one_by_one == together,
+            "pool {pool}: gathering changes the results"
+        );
+    }
+
+    let outputs = |pool| -> usize {
+        let of_pool = real.iter().filter(|other| other.pool == pool);
+        of_pool.map(|other| other.outputs.len() / OUTPUT_LEN).sum()
+    };
+    println!(
+        "identical: {} transactions with {} Orchard and {} Ironwood outputs, and {} payments hidden in them, balances {:?}",
+        real.len(),
+        outputs(2),
+        outputs(3),
+        payments.len(),
+        balances.values().collect::<Vec<_>>(),
+    );
+    println!(
+        "{:<12} {:>12} {:>12}",
+        "case", "Rust us/out", "Blood us/out"
+    );
+    for (name, scans) in &timed {
+        let count: usize = scans
+            .iter()
+            .map(|scan| scan.outputs.len() / OUTPUT_LEN)
+            .sum();
+        let mut results: Vec<Vec<u8>> =
+            scans.iter().map(|scan| vec![0; scan.results_len]).collect();
+        let mut pass = |scan: &dyn Fn(&Fixture, &mut [u8]) -> u32| {
+            time(1, &mut || {
+                for (fixture, results) in scans.iter().zip(&mut results) {
+                    black_box(scan(black_box(fixture), results));
+                }
+            })
+        };
+        let turns: Vec<_> = (0..5)
+            .map(|_| {
+                let rust = pass(&|fixture, results| call(rust_scan, fixture, results));
+                (rust, pass(&|fixture, results| blood.scan(fixture, results)))
+            })
+            .collect();
+        let microseconds = |seconds| seconds * 1e6 / count as f64;
+        println!(
+            "{name:<12} {:>12.2} {:>12.2} {:>22}",
+            microseconds(median(turns.iter().map(|turn| turn.0))),
+            microseconds(median(turns.iter().map(|turn| turn.1))),
+            median(turns.iter().map(|turn| turn.1 / turn.0)),
+        );
+    }
+
+    let mut packed = Vec::new();
+    let checked = [("paid one", scans), ("paid all", gathered)];
+    for (name, scans) in timed.into_iter().chain(checked) {
+        for scan in scans {
+            let record = record(scan);
+            for part in [
+                name.as_bytes(),
+                &(record.len() as u32).to_le_bytes(),
+                &record,
+            ] {
+                packed.extend_from_slice(part);
+            }
+        }
+    }
+    fs::write(pack, packed).unwrap();
+}
+
 /// Layout: pool, key bytes, output bytes, number found (u32 each), keys, outputs, expected results.
+fn record(fixture: Fixture) -> Vec<u8> {
+    let (found, results) = expected(&fixture);
+    let lengths = [fixture.keys.len() as u32, fixture.outputs.len() as u32];
+    let mut bytes: Vec<u8> = [fixture.pool, lengths[0], lengths[1], found]
+        .iter()
+        .flat_map(|n| n.to_le_bytes())
+        .collect();
+    bytes.extend([fixture.keys, fixture.outputs, results].concat());
+    bytes
+}
+
 fn dump(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
     let benchmarks = benchmarks().map(|(name, fixture)| (format!("bench {name}"), fixture));
     for (name, fixture) in fixtures(0).into_iter().chain(malformed()).chain(benchmarks) {
-        let (found, results) = expected(&fixture);
-        let Fixture {
-            pool,
-            keys,
-            outputs,
-            ..
-        } = fixture;
-        let mut file = Vec::new();
-        for n in [pool, keys.len() as u32, outputs.len() as u32, found] {
-            file.extend_from_slice(&n.to_le_bytes());
-        }
-        file.extend([keys, outputs, results].concat());
-        fs::write(dir.join(name), file).unwrap();
+        fs::write(dir.join(name), record(fixture)).unwrap();
     }
 }

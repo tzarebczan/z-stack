@@ -12,7 +12,8 @@ Every result can be compared byte for byte.
 |---|---|
 | `blood/` | The port. `scan.blood` is the entry point; `constants.py` derives the Sinsemilla generators |
 | `rust/` | The shipping crates behind the same C interface, test payments, and the native comparison |
-| `wasm.mjs` | The comparison of the two WebAssembly modules |
+| `wasm.mjs` | The comparison of the two WebAssembly modules, which `module.mjs` loads |
+| `blocks.mjs` | The comparison on real mainnet blocks, at the heights in `blocks.json` |
 | `gate.mjs` | The gate: builds, tests, compares and times all of it |
 
 ## When Blood takes over

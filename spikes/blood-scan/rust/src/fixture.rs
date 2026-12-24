@@ -152,6 +152,56 @@ fn build_pool<V: DomainVersion>(
     }
 }
 
+/// The outputs of one transaction in one pool.
+#[derive(Clone)]
+pub struct Transaction {
+    pub height: u32,
+    pub pool: u32,
+    pub outputs: Vec<u8>,
+}
+
+/// A payment that `hide` made.
+#[derive(Debug, PartialEq)]
+pub struct Payment {
+    pub height: u32,
+    /// The number of the key, from 0.
+    pub key: usize,
+    pub value: u64,
+}
+
+/// Makes up a wallet with two accounts, and adds a payment to it to every tenth transaction, somewhere
+/// between the outputs that are there. Returns the wallet's keys and the payments in their order.
+pub fn hide(seed: u64, transactions: &mut [Transaction]) -> (Vec<u8>, Vec<Payment>) {
+    let mut stream = Stream(seed, 0);
+    let ours = [stream.viewing_key(), stream.viewing_key()];
+    let scopes = [Scope::External, Scope::Internal];
+    let keys = ours
+        .iter()
+        .flat_map(|key| scopes.map(|scope| key.to_ivk(scope).to_bytes()))
+        .flatten()
+        .collect();
+    let mut payments = Vec::new();
+    for transaction in transactions.iter_mut().step_by(10) {
+        let [key, at, value] = [(); 3].map(|()| u64::from_le_bytes(stream.bytes::<8>()) as usize);
+        let (key, value) = (key % 4, value as u64 % (1_000 * 100_000_000));
+        let diversifier = Diversifier::from_bytes(stream.bytes());
+        let recipient = ours[key / 2].address(diversifier, scopes[key % 2]);
+        let output = match transaction.pool {
+            2 => seal::<OrchardVersion>(&mut stream, recipient, value, NoteVersion::V2, false),
+            3 => seal::<IronwoodVersion>(&mut stream, recipient, value, NoteVersion::V3, false),
+            _ => panic!("no such pool"),
+        };
+        let at = at % (transaction.outputs.len() / OUTPUT_LEN + 1) * OUTPUT_LEN;
+        transaction.outputs.splice(at..at, output);
+        payments.push(Payment {
+            height: transaction.height,
+            key,
+            value,
+        });
+    }
+    (keys, payments)
+}
+
 fn seal<V: DomainVersion>(
     stream: &mut Stream,
     recipient: Address,
