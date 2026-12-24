@@ -269,3 +269,65 @@ fn v12_is_refused_from_mainnet_nu8_and_v13_is_not() {
         expected(base as u32)
     );
 }
+
+/// Reads a public address from a live service with `curl` and prints its
+/// events. Trusts the publisher's block hashes, so it checks the protocol only:
+/// PIR_LIVE_URL, PIR_LIVE_SCRIPT (hex), PIR_LIVE_FROM.
+#[test]
+#[ignore = "network; set PIR_LIVE_URL, PIR_LIVE_SCRIPT and PIR_LIVE_FROM"]
+fn live_service_reads_one_public_script() {
+    let var = |name: &str| std::env::var(name).expect(name);
+    let base = var("PIR_LIVE_URL");
+    let fetch = |path: String, body: Option<Vec<u8>>| {
+        let mut args = vec!["-sSf".to_owned(), "-m".into(), "90".into()];
+        let file = tempfile::NamedTempFile::new().unwrap();
+        if let Some(body) = body {
+            std::fs::write(file.path(), body).unwrap();
+            args.extend([
+                "-H".into(),
+                "content-type: application/octet-stream".into(),
+                "--data-binary".into(),
+                format!("@{}", file.path().display()),
+            ]);
+        }
+        args.push(format!("{base}/v2/{path}"));
+        let out = std::process::Command::new("curl")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{path}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    let map: serde_json::Value =
+        serde_json::from_slice(&fetch("filters/shards".into(), None)).unwrap();
+    let last = map["shards"].as_array().unwrap().last().unwrap();
+    let mut live = scope(100);
+    live.anchor = Anchor {
+        height: last["end_height"].as_u64().unwrap(),
+        hash: last["terminal_block_hash"].as_str().unwrap().into(),
+    };
+    live.accepted_headers.truncate(1);
+    live.accepted_headers.push(live.anchor.clone());
+    live.scripts = vec![Script {
+        script: var("PIR_LIVE_SCRIPT"),
+        required_from: var("PIR_LIVE_FROM").parse().unwrap(),
+    }];
+    let mut pass = Pass::new(live, None, Limits::default()).unwrap();
+    let (status, checkpoints) = drive(&mut pass, fetch);
+    let cp = checkpoints.last().unwrap();
+    for record in &cp.records {
+        println!(
+            "{:?}",
+            Event12::from_bytes(&hex::decode(&record.event).unwrap()).unwrap()
+        );
+    }
+    println!(
+        "anchor {} covered {} {status:?}",
+        cp.anchor.height, cp.covered_through
+    );
+    assert_eq!(status, Status::Complete);
+}
