@@ -72,13 +72,13 @@ type Wallet = HardwareWalletHandle & {
   estimateFee?: (to: string, amountZec: string, memo?: string, minConfirmations?: number) => string;
   estimateTransparentFee?: (to: string, amountZec: string) => string;
   estimateTexFee?: (to: string, amountZec: string) => string;
-  proveTransparentSend?: (mnemonic: string, to: string, amountZec: string, maxFeeZat?: string) => string;
+  proveTransparentSend?: (mnemonic: string, to: string, amountZec: string, maxFeeZat?: string, expiryBlocks?: number) => string;
   proveSendTransparentFunded?: (mnemonic: string, to: string, amountZec: string, memo?: string) => string;
   estimateFeeTransparentFunded?: (to: string, amountZec: string, memo?: string) => string;
   maxSendTransparentFunded?: (to?: string) => string;
   proveTexSend?: (mnemonic: string, to: string, amountZec: string, maxFeeZat?: string) => string;
   maxSend?: (to?: string) => string;
-  proveSend?: (mnemonic: string, to: string, amountZec: string, memo?: string, maxFeeZat?: string, minConfirmations?: number) => string;
+  proveSend?: (mnemonic: string, to: string, amountZec: string, memo?: string, maxFeeZat?: string, minConfirmations?: number, expiryBlocks?: number) => string;
   proveShield?: (mnemonic: string, thresholdZat: number) => string;
   snapshotJson: (server: string) => string;
   summaryJson?: (server: string) => string;
@@ -87,6 +87,8 @@ type Wallet = HardwareWalletHandle & {
   history: (limit: number) => string;
   historyQuery?: (limit: number, status: string, txid: string) => string;
   abandonExpired?: (txid: string) => boolean;
+  paymentInputs?: (txid: string) => string;
+  inputsSpent?: (namesJson: string) => string;
   pendingRawTxs?: () => string;
   pendingSubmissions?: () => string;
   scannedHeight: () => number;
@@ -143,6 +145,7 @@ type Req = {
   amountZec?: string;
   maxFeeZat?: string;
   minConfirmations?: number;
+  expiryBlocks?: number;
   memo?: string;
   kind?: "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "shield";
   thresholdZat?: number;
@@ -694,6 +697,13 @@ async function handle(msg: Req): Promise<void> {
       }
       case "history": {
         post({ id: msg.id, json: needWallet().history(msg.limit ?? 50) });
+        return;
+      }
+      case "paymentInputs":
+      case "inputsSpent": {
+        const w = needWallet();
+        if (typeof w.paymentInputs !== "function" || typeof w.inputsSpent !== "function") throw new Error("this wasm build cannot tell what a payment spends");
+        post({ id: msg.id, json: msg.op === "inputsSpent" ? w.inputsSpent(msg.json ?? "[]") : w.paymentInputs(msg.txid ?? "") });
         return;
       }
       case "abandon": {

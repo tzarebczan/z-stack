@@ -8,8 +8,10 @@ import {
   hardwareHex,
   type HardwareSendOptions,
   type HardwareSignStage,
-  type LedgerSigningPlan
+  type LedgerSigningPlan,
+  type PaymentInputs
 } from "./hardware";
+import { expiryArgument, parsePaymentInputs } from "./payment-inputs";
 import {
   interruptScanWorkerSession,
   treeConflictUserMessage,
@@ -48,10 +50,20 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
     return { source, operation, supported, texSupported };
   }
 
+  /** What a signed payment spends. Undefined if this build cannot tell: a send does not depend on it. */
+  async function paymentInputs(source: ScanSession, txid: string): Promise<PaymentInputs | undefined> {
+    try {
+      const json = await source.paymentInputs?.(txid);
+      return json === undefined ? undefined : parsePaymentInputs(json);
+    } catch {
+      return undefined;
+    }
+  }
+
   function proveAndSubmit(
     kind: "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "sendPqShielded" | "sendPqTransparentFunded" | "shield",
     seed: SpendSeed,
-    args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; thresholdZat?: number; amountZat?: string; targetHeight?: number },
+    args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; expiryBlocks?: number; thresholdZat?: number; amountZat?: string; targetHeight?: number },
     beforeBroadcast?: () => boolean,
     beforeSubmit?: HardwareSendOptions["beforeSubmit"],
   ): Promise<string | undefined> {
@@ -61,7 +73,7 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
   async function proveAndSubmitHere(
     kind: "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "sendPqShielded" | "sendPqTransparentFunded" | "shield",
     seed: SpendSeed,
-    args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; thresholdZat?: number; amountZat?: string; targetHeight?: number },
+    args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; expiryBlocks?: number; thresholdZat?: number; amountZat?: string; targetHeight?: number },
     beforeBroadcast?: () => boolean,
     beforeSubmit?: HardwareSendOptions["beforeSubmit"],
   ): Promise<string | undefined> {
@@ -249,9 +261,9 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
               proved = { hex: last.hex, txid: last.txid, steps: parsedSteps, snapshot: handle.toSnapshot() };
             } else {
               const result = kind === "send"
-                ? handle.proveSend(seed, args.to ?? "", args.amountZec ?? "0", args.memo, args.maxFeeZat, args.minConfirmations)
+                ? handle.proveSend(seed, args.to ?? "", args.amountZec ?? "0", args.memo, args.maxFeeZat, args.minConfirmations, ...expiryArgument(args.expiryBlocks))
                 : kind === "sendTransparent"
-                  ? handle.proveTransparentSend?.(seed, args.to ?? "", args.amountZec ?? "0", args.maxFeeZat) ?? (() => { throw new Error("this wasm build cannot prove transparent swap outputs"); })()
+                  ? handle.proveTransparentSend?.(seed, args.to ?? "", args.amountZec ?? "0", args.maxFeeZat, ...expiryArgument(args.expiryBlocks)) ?? (() => { throw new Error("this wasm build cannot prove transparent swap outputs"); })()
                 : kind === "sendTransparentFunded"
                   ? handle.proveSendTransparentFunded?.(seed, args.to ?? "", args.amountZec ?? "0", args.memo) ?? (() => { throw new Error("this wasm build cannot prove transparent-funded sends"); })()
                   : handle.proveShield(seed, args.thresholdZat ?? 100_000);
@@ -279,6 +291,16 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
       assertBroadcastAllowed();
       if (!sentTxid) throw new WalletError("unknown", "The engine did not return a transaction ID; nothing was broadcast.");
       ctx.assertSource(operation, source);
+      const payment = (beforeSubmit || args.expiryBlocks !== undefined) && allTxids.length === 1
+        ? await paymentInputs(source, sentTxid)
+        : undefined;
+      ctx.assertSource(operation, source);
+      // An older engine ignores the limit. Never send what lives longer than the caller said.
+      if (args.expiryBlocks !== undefined &&
+          !(payment && payment.expiryHeight > 0 && payment.expiryHeight <= await source.scannedHeight() + args.expiryBlocks)) {
+        throw new WalletError("unknown", "This wallet engine did not apply the payment's expiry; nothing was broadcast.");
+      }
+      ctx.assertSource(operation, source);
       // Re-verify spending consensus branch immediately before persisting and dispatching
       // so a long software proof crossing a network upgrade never broadcasts stale-branch bytes.
       await assertSpendingConsensus(ctx.transport, ctx.network, scanned, runtime.requireBindings().consensusBranchId, operation.signal);
@@ -298,7 +320,7 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
         // Await the commit itself: aborting this wait can race a successful write.
         // The hook must reject before committing or resolve after committing.
         await beforeSubmit(
-          { txid: reservedTxid, ...(allTxids.length > 1 ? { txids: allTxids } : {}) },
+          { txid: reservedTxid, ...(allTxids.length > 1 ? { txids: allTxids } : {}), ...(payment ? { payment } : {}) },
           operation.signal,
         );
         receiptCommitted = true;
@@ -617,13 +639,16 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
       onStage("broadcasting");
       ctx.assertSource(operation, source);
       assertReviewCurrent();
+      const payment = beforeSubmit ? await paymentInputs(source, finalizedTxid) : undefined;
+      ctx.assertSource(operation, source);
+      assertReviewCurrent();
       if (beforeSubmit) {
         const reservedTxid = finalizedTxid;
         // Signing is finished. Cancellation must not kill this actor while the
         // application is committing the already-signed receipt.
         removeReservationInterrupt?.();
         removeReservationInterrupt = undefined;
-        await beforeSubmit({ txid: reservedTxid }, operation.signal);
+        await beforeSubmit({ txid: reservedTxid, ...(payment ? { payment } : {}) }, operation.signal);
         receiptCommitted = true;
       }
       ctx.assertSource(operation, source);

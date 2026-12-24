@@ -28,6 +28,13 @@ the transport receives the transaction. A rejected hook prevents submission.
 After a successful journal commit, cancellation retains the saved signed bytes
 for explicit reconciliation and recovery.
 
+The receipt also has `payment`: the actual fee, the expiry height, and the names of
+the notes and coins that the payment spends. Save them with the transaction ID; after a
+refusal `wallet.inputsSpent` can then show that the payment never left. A quote that ends
+sooner than the default 120 blocks (about 50 minutes, up to 87 seen) needs
+`expiryBlocks`, so that the payment cannot be mined after it. Check
+`SDK_TRANSPORT_CAPABILITIES.paymentInputs === true` first.
+
 Check `SDK_TRANSPORT_CAPABILITIES.transparentSendBeforeSubmit === true` before
 relying on this hook with an installed archive. A caller-provided Private Cloud
 transport with verified signed-submit authority can carry a reviewed transparent

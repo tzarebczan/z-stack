@@ -139,6 +139,10 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
   historyQuery: (limit: number, status: string, txid: string) => Promise<string>;
   /** Delete one history row. Callers must already know it is expired. */
   abandon: (txid: string) => Promise<boolean>;
+  /** JSON of what a signed, unmined payment spends. */
+  paymentInputs?: (txid: string) => Promise<string>;
+  /** JSON of whether scanned blocks spend these inputs. */
+  inputsSpent?: (namesJson: string) => Promise<string>;
   /** Raw hex of unmined, unexpired sends, for an idempotent rebroadcast. */
   pendingRawTxs: () => Promise<string[]>;
   pendingSubmissions: () => Promise<PendingSubmission[]>;
@@ -164,7 +168,7 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
   prove?: (
     kind: "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "shield",
     mnemonic: string,
-    args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; thresholdZat?: number },
+    args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; expiryBlocks?: number; thresholdZat?: number },
   ) => Promise<{ hex: string; txid?: string; steps?: Array<{ txid: string; hex: string }> }>;
   /** Build the Orchard proving key in the instance that proves (see `prove`). */
   warmProvingKey?: () => Promise<{ ready: boolean; ms: number }>;
@@ -195,7 +199,7 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
   /** Worker only: prove on the worker's wallet with its held phrase. Sends no phrase. */
   proveWithHeldSeed?: (
     kind: "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "shield",
-    args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; thresholdZat?: number },
+    args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; expiryBlocks?: number; thresholdZat?: number },
     options?: { dropAfter?: boolean },
   ) => Promise<{ hex: string; txid?: string; steps?: Array<{ txid: string; hex: string }> }>;
   /** Worker only: build the proving key in the scan worker, whatever its thread mode. */
@@ -241,7 +245,7 @@ type WalletHandle = HardwareWalletHandle & {
   estimateFee?: (to: string, amountZec: string, memo?: string, minConfirmations?: number) => string;
   estimateTransparentFee?: (to: string, amountZec: string) => string;
   estimateTexFee?: (to: string, amountZec: string) => string;
-  proveTransparentSend?: (mnemonic: string, to: string, amountZec: string, maxFeeZat?: string) => string;
+  proveTransparentSend?: (mnemonic: string, to: string, amountZec: string, maxFeeZat?: string, expiryBlocks?: number) => string;
   proveSendTransparentFunded?: (mnemonic: string, to: string, amountZec: string, memo?: string) => string;
   estimateFeeTransparentFunded?: (to: string, amountZec: string, memo?: string) => string;
   maxSendTransparentFunded?: (to?: string) => string;
@@ -254,6 +258,8 @@ type WalletHandle = HardwareWalletHandle & {
   history: (limit: number) => string;
   historyQuery?: (limit: number, status: string, txid: string) => string;
   abandonExpired?: (txid: string) => boolean;
+  paymentInputs?: (txid: string) => string;
+  inputsSpent?: (namesJson: string) => string;
   pendingRawTxs?: () => string;
   pendingSubmissions?: () => string;
   scannedHeight: () => number;
@@ -286,6 +292,8 @@ function parseRawTxs(json: unknown): string[] {
     return [];
   }
 }
+
+const NO_INPUTS = "this wasm build cannot tell what a payment spends";
 
 function parsePendingSubmissions(json: unknown): PendingSubmission[] {
   if (typeof json !== "string") throw new Error("WASM needs a signed submission context upgrade");
@@ -598,6 +606,16 @@ export function localScanSession(
       const cur = w();
       if (typeof cur.abandonExpired !== "function") throw new Error("this wasm build cannot remove an expired payment");
       return cur.abandonExpired(txid);
+    },
+    paymentInputs: async (txid) => {
+      const cur = w();
+      if (typeof cur.paymentInputs !== "function") throw new Error(NO_INPUTS);
+      return cur.paymentInputs(txid);
+    },
+    inputsSpent: async (namesJson) => {
+      const cur = w();
+      if (typeof cur.inputsSpent !== "function") throw new Error(NO_INPUTS);
+      return cur.inputsSpent(namesJson);
     },
     pendingRawTxs: async () => parseRawTxs(w().pendingRawTxs?.()),
     pendingSubmissions: async () => parsePendingSubmissions(w().pendingSubmissions?.()),
@@ -1298,6 +1316,8 @@ export function workerScanSession(): ScanSession | null {
       const data = await sessionRpc("abandon", { txid });
       return data.removed === true;
     },
+    paymentInputs: async (txid) => String((await sessionRpc("paymentInputs", { txid })).json),
+    inputsSpent: async (json) => String((await sessionRpc("inputsSpent", { json })).json),
     scannedHeight: async () => {
       const data = await sessionRpc("meta");
       return Number(data.scanned) || 0;
@@ -1387,7 +1407,7 @@ export function workerScanSession(): ScanSession | null {
           prove: async (
             kind: "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "shield",
             mnemonic: string,
-            args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; thresholdZat?: number },
+            args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; expiryBlocks?: number; thresholdZat?: number },
           ) => {
             // Same limit as the prove worker; a first send may also build the key.
             const data = await sessionRpc("prove", { kind, mnemonic, ...args }, undefined, 600_000);

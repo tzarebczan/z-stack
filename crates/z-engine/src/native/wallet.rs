@@ -14,6 +14,7 @@ mod recovery_guard;
 pub use recovery_blocks::{verify_regtest_recovery_blocks, VerifiedRegtestRecoveryBlocks};
 #[cfg(any(feature = "native-pir", feature = "transparent-pir"))]
 pub use recovery_cancellation::RecoveryCancellation;
+mod inputs;
 mod memo_status;
 mod payments;
 mod pq;
@@ -6668,6 +6669,66 @@ mod tests {
         spend(&note_b, &pending);
         spend(&note_c, &expired_spent);
         spend(&spent_change, &later);
+
+        // What each spends, and whether a filled block spent it.
+        let name = |nf: &[u8; 32]| format!("sapling:{}", crate::web::to_hex(nf));
+        let sign = |id: &[u8; 32]| {
+            conn.execute(
+                "UPDATE transactions SET created='2026-09-24', raw=X'00', fee=15000 WHERE txid=?1",
+                [id.as_slice()],
+            )
+            .unwrap();
+        };
+        assert!(wallet.payment_inputs(&show(&pending)).is_err(), "not ours");
+        sign(&pending);
+        sign(&mined);
+        let known = wallet.payment_inputs(&show(&pending)).unwrap();
+        assert_eq!((known.fee_zat, known.expiry_height), (15_000, 200));
+        assert_eq!(known.inputs, vec![name(&note_b)]);
+        assert!(wallet.payment_inputs(&show(&mined)).is_err(), "mined");
+        let all = [name(&note_a), name(&note_b), name(&[0x77; 32])];
+        let filled = |to: u32| {
+            conn.execute_batch(&format!(
+                "DELETE FROM scan_queue;
+                 INSERT INTO scan_queue (block_range_start, block_range_end, priority)
+                 VALUES ({}, {}, 10)",
+                wallet.birthday_height(),
+                to + 1
+            ))
+            .unwrap();
+        };
+        filled(100);
+        let answer = wallet.inputs_spent(&all).unwrap();
+        assert_eq!(answer.spent, vec![Some(false), Some(false), None]);
+        assert_eq!(answer.height, wallet.scanned_height().unwrap());
+        conn.execute(
+            "UPDATE transactions SET mined_height=90 WHERE txid=?1",
+            [pending.as_slice()],
+        )
+        .unwrap();
+        assert_eq!(
+            wallet.inputs_spent(&all).unwrap().spent,
+            vec![Some(false), Some(true), None]
+        );
+        conn.execute(
+            "UPDATE transactions SET mined_height=NULL WHERE txid=?1",
+            [pending.as_slice()],
+        )
+        .unwrap();
+        // The note itself lies above the filled blocks.
+        conn.execute(
+            "UPDATE transactions SET mined_height=5000000 WHERE txid=?1",
+            [parent.as_slice()],
+        )
+        .unwrap();
+        assert_eq!(wallet.inputs_spent(&all).unwrap().spent, vec![None; 3]);
+        conn.execute(
+            "UPDATE transactions SET mined_height=50 WHERE txid=?1",
+            [parent.as_slice()],
+        )
+        .unwrap();
+        let bad = wallet.inputs_spent(&["sapling:x".into()]).unwrap_err();
+        assert_eq!(bad.to_string(), "invalid payment input");
 
         let expired_id = show(&expired);
         assert_eq!(

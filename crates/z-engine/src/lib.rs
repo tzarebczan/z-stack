@@ -19,6 +19,7 @@ pub mod birthday;
 pub mod enhancement;
 pub mod error;
 pub use error::{display_anyhow, EngineError};
+pub mod inputs;
 pub mod keys;
 #[cfg(feature = "hardware")]
 pub mod ledger;

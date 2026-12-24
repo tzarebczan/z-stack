@@ -4377,3 +4377,171 @@ fn max_send_transparent_funded_reflects_the_utxo_pool() {
         "transparent max spends the whole pool exactly"
     );
 }
+
+/// A shielded and a transparent-funded send, with what each spends.
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn a_signed_send_names_its_inputs_fee_and_expiry() {
+    let (mut w, funded) = funded_wallet();
+    let to = w.unified_address().to_string();
+    let raw = w
+        .prove_send(REGTEST_FAUCET_MNEMONIC, &to, "0.1", None)
+        .unwrap();
+    let (wire, expiry) = expiry_of(&w, &raw);
+    let txid = WebWallet::display_txid(&wire);
+    let tx = Transaction::read(
+        raw.as_slice(),
+        zcash_protocol::consensus::BranchId::for_height(
+            &Network::Regtest,
+            (w.scanned_height + 1).into(),
+        ),
+    )
+    .unwrap();
+    let known = w.payment_inputs(&txid).unwrap();
+    assert_eq!(known.expiry_height, expiry);
+    // Paid to ourselves, so only the fee is gone once it is mined.
+    let mut mined = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+    mined.apply_mined_raw_tx(&raw, 1).unwrap();
+    let left = mined.balance().total_available + mined.balance().total_pending;
+    assert_eq!(known.fee_zat, funded - left);
+    assert!(mined.payment_inputs(&txid).is_err(), "no longer waiting");
+    // One real spend; the other actions are padding, and are not named.
+    let actions: Vec<_> = tx
+        .orchard_bundle()
+        .into_iter()
+        .chain(tx.ironwood_bundle())
+        .flat_map(|bundle| bundle.actions().iter())
+        .map(|action| to_hex(&action.nullifier().to_bytes()))
+        .collect();
+    assert!(actions.len() > 1);
+    assert_eq!(known.inputs.len(), 1);
+    let (_, nullifier) = known.inputs[0].split_once(':').unwrap();
+    assert!(actions.iter().any(|nf| nf == nullifier));
+    // Also after a reload, and nothing for a payment that is not ours or not there.
+    let reloaded = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+    assert_eq!(reloaded.payment_inputs(&txid).unwrap(), known);
+    assert!(w.payment_inputs(&wire).is_err());
+    assert!(w.payment_inputs("x").is_err());
+}
+
+/// The case that this exists for: the network refused the payment, so the wallet forgot it.
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn a_forgotten_payment_is_told_apart_by_its_inputs() {
+    let (mut w, _) = funded_wallet();
+    let to = w.unified_address().to_string();
+    let raw = w
+        .prove_send(REGTEST_FAUCET_MNEMONIC, &to, "0.1", None)
+        .unwrap();
+    let (wire, expiry) = expiry_of(&w, &raw);
+    let txid = WebWallet::display_txid(&wire);
+    let names = w.payment_inputs(&txid).unwrap().inputs;
+    let at = w.scanned_height;
+    // Reserved is not spent.
+    let answer = w.inputs_spent(&names).unwrap();
+    assert_eq!((answer.height, answer.spent), (at, vec![Some(false)]));
+
+    assert!(w.abandon_unmined(&txid).unwrap());
+    let kept = w.to_snapshot().unwrap();
+    extend_empty(&mut w, expiry + 100);
+    let answer = w.inputs_spent(&names).unwrap();
+    assert_eq!(
+        (answer.height, answer.spent),
+        (expiry + 100, vec![Some(false)])
+    );
+
+    // It was mined after all: the answer turns, also after a reload.
+    let mut w = WebWallet::from_snapshot(&kept).unwrap();
+    w.apply_mined_raw_tx(&raw, 1).unwrap();
+    assert_eq!(w.inputs_spent(&names).unwrap().spent, vec![Some(true)]);
+    let mut w = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+    assert_eq!(w.inputs_spent(&names).unwrap().spent, vec![Some(true)]);
+    // Until that block is undone.
+    w.rewind_to_height(at).unwrap();
+    assert_eq!(w.inputs_spent(&names).unwrap().spent, vec![Some(false)]);
+    // A wallet that starts over knows nothing, which is not "unspent".
+    w.reset_scan();
+    assert_eq!(w.inputs_spent(&names).unwrap().spent, vec![None]);
+}
+
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn a_transparent_input_is_unspent_only_where_every_block_was_read() {
+    let mut w = wallet();
+    let b1 = empty_block(1, vec![0; 32]);
+    let b2 = empty_block(2, b1.hash.clone());
+    w.apply_compact_blocks_blob(&super::super::encode_delimited([b1, b2]))
+        .unwrap();
+    w.apply_utxos_json(
+        r#"{"utxos":[{"txid":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","index":0,"script":"76a914d3c0870e8e13a9ec320f1280889127aa15a4c0a188ac","valueZat":625000000,"height":1,"address":"tmV1zYhR2xisn6VWdCNKHpeD4S7L1U1nPH6"}]}"#,
+    )
+    .unwrap();
+    crate::web::scan_address_fixture_structure(&mut w);
+    let to = w.unified_address().to_string();
+    let raw = w
+        .prove_send_transparent_funded(REGTEST_FAUCET_MNEMONIC, &to, "0.5", None)
+        .unwrap();
+    let (wire, _) = expiry_of(&w, &raw);
+    let txid = WebWallet::display_txid(&wire);
+    let names = w.payment_inputs(&txid).unwrap().inputs;
+    assert_eq!(names.len(), 1);
+    let tx = Transaction::read(
+        raw.as_slice(),
+        zcash_protocol::consensus::BranchId::for_height(&Network::Regtest, 3.into()),
+    )
+    .unwrap();
+    let spent = tx.transparent_bundle().unwrap().vin[0].prevout().clone();
+    assert_eq!(
+        names[0],
+        format!("transparent:{}:{}", spent.txid(), spent.n())
+    );
+
+    w.transparent_scan = None;
+    assert_eq!(w.inputs_spent(&names).unwrap().spent, vec![None]);
+    let read_to = |height| {
+        let hash = String::new();
+        Some(crate::web::public_data::ScanCoverage { height, hash })
+    };
+    // The last block was read for notes, but not yet for coins.
+    w.transparent_scan = read_to(w.scanned_height - 1);
+    assert_eq!(w.inputs_spent(&names).unwrap().spent, vec![None]);
+    w.transparent_scan = read_to(w.scanned_height);
+    assert_eq!(w.inputs_spent(&names).unwrap().spent, vec![Some(false)]);
+    w.txs.get_mut(&wire).unwrap().mined_height = Some(2);
+    assert_eq!(w.inputs_spent(&names).unwrap().spent, vec![Some(true)]);
+    let other = vec![format!("transparent:{}:7", spent.txid())];
+    assert_eq!(w.inputs_spent(&other).unwrap().spent, vec![None]);
+}
+
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn a_send_can_expire_sooner_but_never_later() {
+    use zcash_keys::encoding::encode_transparent_address_p;
+    let destination = encode_transparent_address_p(
+        &Network::Regtest,
+        &transparent::address::TransparentAddress::PublicKeyHash([42; 20]),
+    );
+    let limits = |blocks| crate::web::SendLimits {
+        expiry_blocks: Some(blocks),
+        ..Default::default()
+    };
+    let (mut w, _) = funded_wallet();
+    let to = w.unified_address().to_string();
+    let before = w.to_snapshot().unwrap();
+    for blocks in [0, 19, 121] {
+        assert!(w
+            .prove_send_limited(REGTEST_FAUCET_MNEMONIC, &to, "0.1", None, limits(blocks))
+            .is_err());
+    }
+    assert_eq!(w.to_snapshot().unwrap(), before, "nothing was reserved");
+    let sent = w
+        .prove_send_limited(REGTEST_FAUCET_MNEMONIC, &to, "0.1", None, limits(40))
+        .unwrap();
+    assert_eq!(expiry_of(&w, &sent).1, w.scanned_height + 40);
+
+    let (mut w, _) = funded_wallet();
+    let sent = w
+        .prove_transparent_send_limited(REGTEST_FAUCET_MNEMONIC, &destination, "0.1", limits(40))
+        .unwrap();
+    assert_eq!(expiry_of(&w, &sent).1, w.scanned_height + 40);
+}

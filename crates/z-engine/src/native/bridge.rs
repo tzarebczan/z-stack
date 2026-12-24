@@ -40,6 +40,12 @@ struct ShieldBody {
     threshold: Option<u64>,
 }
 
+#[derive(Deserialize, Default)]
+struct InputsBody {
+    #[serde(default)]
+    inputs: Vec<String>,
+}
+
 #[derive(Debug, Deserialize, Default)]
 struct TxidBody {
     txid: Option<String>,
@@ -565,6 +571,16 @@ impl Bridge {
                         Some(row) => Ok(row.to_json()),
                         None => Err(anyhow::anyhow!("transaction not found")),
                     }
+                })
+                .await
+            }
+            // A body, not a query: request lines get logged.
+            ("POST", "/inputs/spent") => {
+                let body: InputsBody = serde_json::from_slice(&req.body).unwrap_or_default();
+                let dir = self.wallet.clone();
+                self.locked(async move {
+                    let w = NativeWallet::open(&dir)?;
+                    Ok(serde_json::to_value(w.inputs_spent(&body.inputs)?)?)
                 })
                 .await
             }

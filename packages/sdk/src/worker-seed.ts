@@ -88,15 +88,16 @@ export type ProveRequest = {
   memo?: string;
   maxFeeZat?: string;
   minConfirmations?: number;
+  expiryBlocks?: number;
   thresholdZat?: number;
 };
 
 /** The wallet calls a scan-worker proof uses. */
 export type ProvingWallet = {
   balanceWithConfirmations?: (minConfirmations: number) => string;
-  proveSend?: (mnemonic: string, to: string, amountZec: string, memo?: string, maxFeeZat?: string, minConfirmations?: number) => string;
+  proveSend?: (mnemonic: string, to: string, amountZec: string, memo?: string, maxFeeZat?: string, minConfirmations?: number, expiryBlocks?: number) => string;
   proveShield?: (mnemonic: string, thresholdZat: number) => string;
-  proveTransparentSend?: (mnemonic: string, to: string, amountZec: string, maxFeeZat?: string) => string;
+  proveTransparentSend?: (mnemonic: string, to: string, amountZec: string, maxFeeZat?: string, expiryBlocks?: number) => string;
   proveSendTransparentFunded?: (mnemonic: string, to: string, amountZec: string, memo?: string) => string;
   proveTexSend?: (mnemonic: string, to: string, amountZec: string, maxFeeZat?: string) => string;
 };
@@ -110,6 +111,8 @@ export type ScanWorkerProof = { hex: string; txid?: string; steps?: Array<{ txid
 export function proveOnWallet(w: ProvingWallet, request: ProveRequest, mnemonic: string): ScanWorkerProof {
   const minConfirmations = minimumConfirmations(request.minConfirmations);
   if (minConfirmations !== undefined && (request.kind !== "send" || typeof w.balanceWithConfirmations !== "function")) throw new Error("this wasm build cannot enforce confirmation policies for this payment");
+  // Nothing if the caller did not ask, so that older engines see the same call.
+  const expiry: [] | [number] = request.expiryBlocks === undefined ? [] : [request.expiryBlocks];
   if (request.kind === "sendTex") {
     const out = w.proveTexSend?.(mnemonic, request.to ?? "", request.amountZec ?? "0", request.maxFeeZat);
     if (typeof out !== "string") throw new Error("this wasm build cannot prove ZIP-320 TEX sends");
@@ -121,10 +124,10 @@ export function proveOnWallet(w: ProvingWallet, request: ProveRequest, mnemonic:
   const out = request.kind === "shield"
     ? w.proveShield?.(mnemonic, request.thresholdZat ?? 100_000)
     : request.kind === "sendTransparent"
-      ? w.proveTransparentSend?.(mnemonic, request.to ?? "", request.amountZec ?? "0", request.maxFeeZat)
+      ? w.proveTransparentSend?.(mnemonic, request.to ?? "", request.amountZec ?? "0", request.maxFeeZat, ...expiry)
     : request.kind === "sendTransparentFunded"
       ? w.proveSendTransparentFunded?.(mnemonic, request.to ?? "", request.amountZec ?? "0", request.memo)
-    : w.proveSend?.(mnemonic, request.to ?? "", request.amountZec ?? "0", request.memo, request.maxFeeZat, minConfirmations);
+    : w.proveSend?.(mnemonic, request.to ?? "", request.amountZec ?? "0", request.memo, request.maxFeeZat, minConfirmations, ...expiry);
   if (typeof out !== "string") throw new Error("this wasm build cannot prove");
   const { hex, txid } = JSON.parse(out) as { hex?: string; txid?: string };
   if (!hex) throw new Error("prove returned no hex");

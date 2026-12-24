@@ -12,6 +12,7 @@ pub use hardware::{
     sign_pczt_with_mnemonic, DeviceSignature, FinalizedTransaction, SignerCopy,
 };
 mod history;
+mod inputs;
 mod live_trees;
 mod private_enhance;
 mod prove;
@@ -25,6 +26,8 @@ pub(crate) use store::performance_tests::shielded_memo_transaction;
 mod write;
 
 pub use framed::{decode_delimited, encode_delimited, encode_one, SNAPSHOT_MAGIC};
+pub use inputs::parse_input_names;
+pub use prove::SendLimits;
 pub use prove::{orchard_proving_key_ready, warm_orchard_proving_key, SHIELD_NOT_READY};
 pub use scan::ScanDelta;
 pub use store::{

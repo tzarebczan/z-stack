@@ -1,0 +1,48 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createEngineClient } from "../src/engine.ts";
+import { expiryBlocks, parseInputsSpent, parsePaymentInputs } from "../src/payment-inputs.ts";
+import { proveOnWallet } from "../src/worker-seed.ts";
+
+const input = `ironwood:${"ab".repeat(32)}`;
+
+test("an expiry is a whole number of 20 to 120 blocks, or the default", () => {
+  assert.equal(expiryBlocks(undefined), undefined);
+  assert.deepEqual([20, 40, 120].map(expiryBlocks), [20, 40, 120]);
+  for (const bad of [0, 19, 121, 40.5, NaN, "40", null]) assert.throws(() => expiryBlocks(bad), /20 to 120/);
+});
+
+test("unclear engine answers are errors that quote nothing", () => {
+  const good = { feeZat: 15_000, expiryHeight: 1_040, inputs: [input] };
+  assert.deepEqual(parsePaymentInputs(JSON.stringify(good)), { ...good, feeZat: "15000" });
+  for (const change of [{ feeZat: -1 }, { expiryHeight: "1" }, { inputs: [] }, { inputs: [1, input] }])
+    assert.throws(() => parsePaymentInputs(JSON.stringify({ ...good, ...change })),
+      (error: Error) => /invalid payment inputs/.test(error.message) && !error.message.includes("abab"));
+  assert.deepEqual(parseInputsSpent({ height: 7, spent: [true, null] }, 2), { height: 7, spent: [true, null] });
+  for (const bad of [null, {}, { height: 7, spent: [false] }, { height: 7, spent: [false, 0] }, { spent: [false, false] }])
+    assert.throws(() => parseInputsSpent(bad, 2), /invalid answer/);
+});
+
+test("the scan worker passes the expiry on, and passes nothing new without one", () => {
+  const calls: unknown[][] = [];
+  const answer = (...args: unknown[]) => { calls.push(args); return JSON.stringify({ hex: "00", txid: "11" }); };
+  const wallet = { proveSend: answer, proveTransparentSend: answer };
+  for (const kind of ["send", "sendTransparent"] as const) {
+    proveOnWallet(wallet, { kind, to: "to", amountZec: "1", expiryBlocks: 40 }, "words");
+    proveOnWallet(wallet, { kind, to: "to", amountZec: "1" }, "words");
+  }
+  assert.deepEqual(calls.map((args) => [args.length, args.at(-1)]), [[7, 40], [6, undefined], [5, 40], [4, undefined]]);
+});
+
+test("the native bridge gets the inputs in the body, never in the address", async (t) => {
+  const asked: [string, RequestInit | undefined][] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    asked.push([String(url), init]);
+    return Response.json({ height: 9, spent: [false] });
+  });
+  const wallet = createEngineClient("http://127.0.0.1:8787");
+  assert.deepEqual(await wallet.inputsSpent([input]), { height: 9, spent: [false] });
+  assert.ok(asked[0]![0].endsWith("/inputs/spent"));
+  assert.deepEqual(JSON.parse(String(asked[0]![1]!.body)), { inputs: [input] });
+  await assert.rejects(wallet.send("u1", "1", undefined, { expiryBlocks: 40 }), /browser engine/);
+});

@@ -703,6 +703,40 @@ test("transparent swap submission waits for its durable application receipt", as
   await forgetWasmWallet();
 });
 
+test("the receipt says what the payment spends, and an expiry that was not applied stops it", async (t) => {
+  const input = `ironwood:${"cd".repeat(32)}`;
+  const proofs: unknown[][] = [];
+  const state = { expiryHeight: 0 };
+  fixture(t, handle => {
+    handle.proveTransparentSend = (...args: unknown[]) => {
+      proofs.push(args);
+      return (handle.proveSend as () => string)();
+    };
+    handle.estimateTransparentFee = () => JSON.stringify({ feeZat: 10000, feeZec: "0.0001" });
+    handle.paymentInputs = () => JSON.stringify({ feeZat: 10000, expiryHeight: state.expiryHeight, inputs: [input] });
+    handle.inputsSpent = (names: string) => JSON.stringify({ height: 10, spent: (JSON.parse(names) as string[]).map(() => false) });
+  });
+  let submissions = 0;
+  const receipts: unknown[] = [];
+  const beforeSubmit = async (receipt: unknown) => { receipts.push(receipt); };
+  const c = client(async () => 10, async () => { submissions++; return "ab".repeat(32); });
+  await c.restore("payment-inputs", "regtest", 1);
+  await assert.rejects(c.sendTransparent("recipient", "0.1", { expiryBlocks: 5 }), /20 to 120/);
+  assert.equal(proofs.length, 0);
+  // An engine that ignored the limit and used its default.
+  state.expiryHeight = 1_000;
+  await assert.rejects(c.sendTransparent("recipient", "0.1", { expiryBlocks: 40, beforeSubmit }), /did not apply/);
+  assert.deepEqual([submissions, receipts.length], [0, 0]);
+  assert.equal(decode((await readSavedSnapshot())!).pending, false, "its inputs are free again");
+  state.expiryHeight = 30;
+  await c.sendTransparent("recipient", "0.1", { expiryBlocks: 40, beforeSubmit });
+  assert.deepEqual(proofs.at(-1), ["payment-inputs", "recipient", "0.1", undefined, 40]);
+  assert.deepEqual(receipts, [{ txid: "ab".repeat(32), payment: { feeZat: "10000", expiryHeight: 30, inputs: [input] } }]);
+  assert.equal(submissions, 1);
+  assert.deepEqual(await c.inputsSpent([input]), { height: 10, spent: [false] });
+  await forgetWasmWallet();
+});
+
 test("a failed transparent swap journal prevents broadcast and releases its reservation", async (t) => {
   fixture(t, handle => {
     handle.proveTransparentSend = () => (handle.proveSend as () => string)();

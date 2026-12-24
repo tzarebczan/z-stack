@@ -1051,7 +1051,18 @@ impl NativeWallet {
     /// receipt commit in ONE SQLite transaction before this returns. No broadcast.
     /// A failed/interrupted transaction leaves the review prepared and sends nothing.
     pub fn sign_payment(&self, auth: &SeedAuth, id: &str) -> Result<PaymentReceipt> {
-        self.sign_payment_with_access(None, auth, id)
+        self.sign_payment_with_access(None, auth, id, None)
+    }
+
+    /// [`Self::sign_payment`], but it may be mined in at most the next `expiry_blocks`
+    /// blocks. Fails for a canonical ZIP 318 crossing, whose expiry is shared.
+    pub fn sign_payment_expiring(
+        &self,
+        auth: &SeedAuth,
+        id: &str,
+        expiry_blocks: u32,
+    ) -> Result<PaymentReceipt> {
+        self.sign_payment_with_access(None, auth, id, Some(expiry_blocks))
     }
 
     /// Sign only an already-reviewed proposal, with no transport activity.
@@ -1061,7 +1072,7 @@ impl NativeWallet {
         auth: &SeedAuth,
         id: &str,
     ) -> Result<PaymentReceipt> {
-        self.sign_payment_with_access(Some(source), auth, id)
+        self.sign_payment_with_access(Some(source), auth, id, None)
     }
 
     fn sign_payment_with_access(
@@ -1069,6 +1080,7 @@ impl NativeWallet {
         source: Option<&super::super::NativeWalletSource>,
         auth: &SeedAuth,
         id: &str,
+        expiry_blocks: Option<u32>,
     ) -> Result<PaymentReceipt> {
         let _source_lease = database_lease::shared(&self.paths.data_db)?;
         self.require_payment_source(source)?;
@@ -1098,6 +1110,10 @@ impl NativeWallet {
             "SELECT proposal, created, height, block_hash FROM ext_native_payments_v1 WHERE id=?1", [id],
             |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, u64>(1)?, r.get::<_, u32>(2)?, r.get::<_, Vec<u8>>(3)?)),
         ).map_err(|_| failed("payment_storage_failed"))?;
+        let expiry = expiry_blocks
+            .map(|blocks| crate::inputs::expiry_height(height, blocks))
+            .transpose()?
+            .map(BlockHeight::from_u32);
         let now = clock()?;
         if now < created || now >= receipt.expires_at {
             return Err(failed("payment_review_expired"));
@@ -1127,7 +1143,7 @@ impl NativeWallet {
             if crate::proposal_fee_zat(&proposal) != receipt.fee_zat { anyhow::bail!("payment_storage_failed"); }
             let txids = create_proposed_transactions::<_, _, Infallible, _, Infallible, _>(
                 wdb, &self.network, &*prover, &*prover,
-                &SpendingKeys::from_unified_spending_key(usk), OvkPolicy::Sender, &proposal, None,
+                &SpendingKeys::from_unified_spending_key(usk), OvkPolicy::Sender, &proposal, expiry,
             ).map_err(|_| anyhow::anyhow!("payment_sign_failed"))?;
             let ids = txids.iter().map(ToString::to_string).collect::<Vec<_>>();
             if ids.is_empty() || ids.len() > 2 || ids.len() != proposal.steps().len() {
