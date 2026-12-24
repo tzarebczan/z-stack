@@ -105,15 +105,19 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
   estimateFeeTransparentFunded?: (to: string, amountZec: string, memo?: string) => Promise<string>;
   maxSendTransparentFunded?: (to?: string) => Promise<string>;
   /**
-   * PQ transparent surface (NU8+). `pqScan` needs no key material. `pqSign`
+   * PQ transparent surface (NU8+). `pqCoins` needs no key material and
+   * throws `pq_incomplete` until `applyPqBlocks` has read every scanned block. `pqSign`
    * returns the reserve object: its `txHex` MUST be persisted before
    * broadcast; it is the only copy of the spend. v1 uses the index-0
    * external key only and never mixes legacy transparent inputs.
    */
   pqReceiver?: (mnemonic: string, targetHeight: number) => Promise<string>;
-  pqScan?: (commitmentHex: string, historyJson: string) => Promise<string>;
-  pqQuote?: (mnemonic: string, to: string, amountZat: string, scanJson: string, targetHeight: number) => Promise<string>;
-  pqSign?: (mnemonic: string, to: string, amountZat: string, scanJson: string, targetHeight: number) => Promise<string>;
+  /** Returns the next block `applyPqBlocks` needs. */
+  pqWatch?: (commitmentHex: string) => Promise<number>;
+  applyPqBlocks?: (blob: Uint8Array) => Promise<number>;
+  pqCoins?: (commitmentHex: string) => Promise<string>;
+  pqQuote?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => Promise<string>;
+  pqSign?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => Promise<string>;
   /**
    * PQ transparent payments funded by scanned SHIELDED notes (not the PQ
    * coin scan). Quote and sign are deterministic rebuilds of one proposal,
@@ -262,9 +266,11 @@ type WalletHandle = HardwareWalletHandle & {
   transparentAddress: () => string | undefined;
   transparentScanScope?: () => string;
   pqReceiver?: (mnemonic: string, targetHeight: number) => string;
-  pqScan?: (commitmentHex: string, historyJson: string) => string;
-  pqQuote?: (mnemonic: string, to: string, amountZat: string, scanJson: string, targetHeight: number) => string;
-  pqSign?: (mnemonic: string, to: string, amountZat: string, scanJson: string, targetHeight: number) => string;
+  pqWatch?: (commitmentHex: string) => number;
+  applyPqBlocks?: (blob: Uint8Array) => number;
+  pqCoins?: (commitmentHex: string) => string;
+  pqQuote?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => string;
+  pqSign?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => string;
   pqShieldedQuote?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => string;
   pqShieldedSign?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => string;
   pqTransparentFundedQuote?: (to: string, amountZat: string, targetHeight: number) => string;
@@ -525,20 +531,30 @@ export function localScanSession(
       if (typeof cur.pqReceiver !== "function") throw new Error("this wasm build has no PQ transparent support");
       return cur.pqReceiver(mnemonic, targetHeight);
     },
-    pqScan: async (commitmentHex, historyJson) => {
+    pqWatch: async (commitmentHex) => {
       const cur = w();
-      if (typeof cur.pqScan !== "function") throw new Error("this wasm build has no PQ transparent support");
-      return cur.pqScan(commitmentHex, historyJson);
+      if (typeof cur.pqWatch !== "function") throw new Error("this wasm build has no PQ transparent support");
+      return cur.pqWatch(commitmentHex);
     },
-    pqQuote: async (mnemonic, to, amountZat, scanJson, targetHeight) => {
+    applyPqBlocks: async (blob) => {
+      const cur = w();
+      if (typeof cur.applyPqBlocks !== "function") throw new Error("this wasm build has no PQ transparent support");
+      return cur.applyPqBlocks(blob);
+    },
+    pqCoins: async (commitmentHex) => {
+      const cur = w();
+      if (typeof cur.pqCoins !== "function") throw new Error("this wasm build has no PQ transparent support");
+      return cur.pqCoins(commitmentHex);
+    },
+    pqQuote: async (mnemonic, to, amountZat, targetHeight) => {
       const cur = w();
       if (typeof cur.pqQuote !== "function") throw new Error("this wasm build has no PQ transparent support");
-      return cur.pqQuote(mnemonic, to, amountZat, scanJson, targetHeight);
+      return cur.pqQuote(mnemonic, to, amountZat, targetHeight);
     },
-    pqSign: async (mnemonic, to, amountZat, scanJson, targetHeight) => {
+    pqSign: async (mnemonic, to, amountZat, targetHeight) => {
       const cur = w();
       if (typeof cur.pqSign !== "function") throw new Error("this wasm build has no PQ transparent support");
-      return cur.pqSign(mnemonic, to, amountZat, scanJson, targetHeight);
+      return cur.pqSign(mnemonic, to, amountZat, targetHeight);
     },
     pqShieldedQuote: async (mnemonic, to, amountZat, targetHeight) => {
       const cur = w();
@@ -1226,12 +1242,14 @@ export function workerScanSession(): ScanSession | null {
       const data = await sessionRpc("pqReceiver", { mnemonic, targetHeight });
       return String(data.json ?? "{}");
     },
-    pqScan: async (commitmentHex, historyJson) => {
-      const data = await sessionRpc("pqScan", { commitmentHex, historyJson });
-      return String(data.json ?? "{}");
+    pqWatch: async (commitmentHex) => Number((await sessionRpc("pqWatch", { commitmentHex })).n),
+    applyPqBlocks: async (blob) => {
+      const buf = blob.slice().buffer as ArrayBuffer;
+      return Number((await sessionRpc("applyPqBlocks", { blob: buf }, [buf], 0)).n);
     },
-    pqQuote: async (mnemonic, to, amountZat, scanJson, targetHeight) => {
-      const data = await sessionRpc("pqQuote", { mnemonic, to, amountZat, scanJson, targetHeight });
+    pqCoins: async (commitmentHex) => String((await sessionRpc("pqCoins", { commitmentHex })).json),
+    pqQuote: async (mnemonic, to, amountZat, targetHeight) => {
+      const data = await sessionRpc("pqQuote", { mnemonic, to, amountZat, targetHeight });
       return String(data.json ?? "{}");
     },
     pqShieldedQuote: async (mnemonic, to, amountZat, targetHeight) => {
@@ -1250,8 +1268,8 @@ export function workerScanSession(): ScanSession | null {
       const data = await sessionRpc("pqTransparentFundedSign", { mnemonic, to, amountZat, targetHeight });
       return String(data.json ?? "");
     },
-    pqSign: async (mnemonic, to, amountZat, scanJson, targetHeight) => {
-      const data = await sessionRpc("pqSign", { mnemonic, to, amountZat, scanJson, targetHeight });
+    pqSign: async (mnemonic, to, amountZat, targetHeight) => {
+      const data = await sessionRpc("pqSign", { mnemonic, to, amountZat, targetHeight });
       return String(data.json ?? "{}");
     },
     snapshotJson: async (server, summaryOnly) => {

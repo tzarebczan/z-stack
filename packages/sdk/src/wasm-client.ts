@@ -1,3 +1,4 @@
+import { readPqBlocks } from "./pq-data";
 import { transparentScanMode } from "./private-transparent";
 import { resolveMemoPolicy, type MemoPolicy } from "./privacy-policy";
 import {
@@ -516,10 +517,15 @@ export function createWasmClient(
   const { report, paintNoteBalance, runSync, refreshUtxos, refreshMempool, fetchMemos, fetchTxDetailsPrivate } = createSyncController(ctx);
   const { retryPendingSubmission, transparentSendSource, proveAndSubmit, proveAndSubmitHere, hardwareSubmit, requireSeed, finishSpend, parseFeeJson, parseMaxJson } = createSpendingController(ctx);
 
-  /** Transactions of one PQ lookup address, from the server's address index. */
-  const pqHistory = (watchAddress: string, signal?: AbortSignal) => {
-    if (!transport.tAddressTransactions) throw new WalletError("unknown", "this block transport cannot serve transparent address history");
-    return transport.tAddressTransactions(watchAddress.trim(), signal);
+  /** Bring PQ coin coverage up to the scanned tip. Rejects unless it is complete. */
+  const readPq = async (commitmentHex: string) => {
+    const source = session!;
+    const operation = sessionOperation!;
+    await readPqBlocks({
+      source, transport, commitmentHex, signal: operation.signal,
+      assertCurrent: () => assertSource(operation, source), checkpoint: persist,
+    });
+    return source;
   };
 
   const client: runtime.WasmClient = {
@@ -930,23 +936,16 @@ export function createWasmClient(
       } catch (e) { throw WalletError.fromUnknown(e); }
     },
     /**
-     * Scan the light server's full transparent history for PQ coins paying the
-     * wallet. Pure pattern matching over `GetTaddressTransactions`; no key
-     * material involved. History is re-scanned whole each time, so reorgs
-     * need no incremental rollback handling.
+     * PQ coins of one receiver, found in ordinary block ranges. The commitment stays in
+     * the wallet. Resolves only when every scanned block was read; otherwise it rejects
+     * (`sync_required`, `pq_incomplete`) and the balance is unknown, not zero. The first
+     * call reads from NU8 activation, later calls only new blocks.
      */
-    pqScan: async (watchAddress, commitmentHex) => {
+    pqScan: async (commitmentHex) => {
       if (!currentSession() && !(await loadIfNeeded())) throw WalletError.fromMessage("no wasm wallet");
-      const source = session!;
-      if (typeof source.pqScan !== "function") throw new WalletError("unknown", "this wasm build has no PQ transparent support");
       try {
-        const rows = await pqHistory(watchAddress, sessionOperation?.signal);
-        const raw = await source.pqScan(commitmentHex.trim(), JSON.stringify(rows));
-        return JSON.parse(raw) as {
-          coins: Array<{ txid: string; outpointN: number; height: number; valueZat: number; spent: boolean; spentBy?: string }>;
-          fundingTxsHex: string[];
-          spendableZat: number;
-        };
+        const source = await readPq(commitmentHex.trim());
+        return JSON.parse(await source.pqCoins!(commitmentHex.trim())) as Awaited<ReturnType<runtime.WasmClient["pqScan"]>>;
       } catch (e) { throw WalletError.fromUnknown(e); }
     },
     /**
@@ -954,8 +953,7 @@ export function createWasmClient(
      * fee and input count, without signing or broadcasting anything.
      * `amountZat` of 0 is send-max: every scanned coin is spent, change is
      * always zero, and the recipient receives inputs minus the exact fee. Same
-     * v1 input rules as `pqSend`; the scan is re-read whole, so the numbers
-     * are as fresh as the history the transport just served. Shielded
+     * v1 input rules as `pqSend`; coins are read up to the scanned tip first. Shielded
      * recipients are paid into the Ironwood pool without a memo.
      */
     pqQuote: async (mnemonic, to, amountZat, targetHeight) => {
@@ -965,10 +963,9 @@ export function createWasmClient(
         throw new WalletError("unknown", "this wasm build has no PQ transparent support");
       }
       try {
-        const receiver = JSON.parse(await source.pqReceiver(mnemonic, targetHeight)) as { watchAddress: string; commitmentHex: string };
-        const rows = await pqHistory(receiver.watchAddress, sessionOperation?.signal);
-        const scanJson = await source.pqScan!(receiver.commitmentHex, JSON.stringify(rows));
-        const raw = await source.pqQuote(mnemonic, to.trim(), String(amountZat), scanJson, targetHeight);
+        const receiver = JSON.parse(await source.pqReceiver(mnemonic, targetHeight)) as { commitmentHex: string };
+        await readPq(receiver.commitmentHex);
+        const raw = await source.pqQuote(mnemonic, to.trim(), String(amountZat), targetHeight);
         return JSON.parse(raw) as {
           recipientZat: number;
           changeZat: number;
@@ -993,15 +990,14 @@ export function createWasmClient(
       const operation = sessionOperation!;
       const source = session!;
       assertSource(operation, source);
-      if (typeof source.pqReceiver !== "function" || typeof source.pqSign !== "function" || typeof source.pqScan !== "function") {
+      if (typeof source.pqReceiver !== "function" || typeof source.pqSign !== "function") {
         throw new WalletError("unknown", "this wasm build has no PQ transparent support");
       }
       if (!transport.submit) throw new WalletError("unknown", "this block transport cannot broadcast (use the loopback /lwd proxy)");
-      const receiver = JSON.parse(await source.pqReceiver(mnemonic, targetHeight)) as { unifiedAddress: string; watchAddress: string; commitmentHex: string };
-      const rows = await pqHistory(receiver.watchAddress, operation.signal);
+      const receiver = JSON.parse(await source.pqReceiver(mnemonic, targetHeight)) as { commitmentHex: string };
+      await readPq(receiver.commitmentHex);
       assertSource(operation, source);
-      const scanJson = await source.pqScan(receiver.commitmentHex, JSON.stringify(rows));
-      const signed = JSON.parse(await source.pqSign(mnemonic, to.trim(), String(amountZat), scanJson, targetHeight)) as { txHex: string; txid: string };
+      const signed = JSON.parse(await source.pqSign(mnemonic, to.trim(), String(amountZat), targetHeight)) as { txHex: string; txid: string };
       // Reserve-first: the signed bytes must be durable before the network
       // ever sees them. A hash-based signature is single-use for its key;
       // losing these bytes after broadcast means the spend cannot be

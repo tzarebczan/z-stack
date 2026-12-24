@@ -1,7 +1,6 @@
 //! Capture `GetTaddressTransactions` history for one watched PQ transparent
-//! receiver as JSON (`[{height, txHex}]`), the same shape the wasm wallet's
-//! `pq_scan` consumes. Regtest tool: the SDK transport performs this fetch in
-//! production; this example exists to pin real fixtures for the web-pq tests.
+//! receiver as JSON (`[{height, txHex}]`). Regtest tool: `web/pq.rs` tests use such a
+//! capture as the real funding transactions behind compact-block coins.
 //!
 //! Usage: `pq_history_capture <server> <watch-address> <start-height>`
 

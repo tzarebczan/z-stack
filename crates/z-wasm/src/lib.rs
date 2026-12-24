@@ -807,8 +807,8 @@ impl WasmWallet {
 
     /// ZIP 333 PQ transparent receive details for this wallet (NU8): the
     /// PQ-only unified address, the single-receiver address the transport
-    /// watches with `GetTaddressTransactions`, and the output commitment the
-    /// scan matches. Key index 0 only. Returns a JSON object.
+    /// could be looked up by, and the output commitment `pqWatch`
+    /// matches. Key index 0 only. Returns a JSON object.
     #[wasm_bindgen(js_name = pqReceiver)]
     pub fn pq_receiver(&self, mnemonic: &str, target_height: u32) -> Result<String, JsValue> {
         self.inner
@@ -816,17 +816,28 @@ impl WasmWallet {
             .map_err(js_err)
     }
 
-    /// Scan raw receiver-history transactions (`[{height, txHex}]` JSON, from
-    /// `GetTaddressTransactions` on the watch address) and return every PQ
-    /// coin of this commitment with its spent state. No key material needed.
-    #[wasm_bindgen(js_name = pqScan)]
-    pub fn pq_scan(&self, commitment_hex: &str, history_json: &str) -> Result<String, JsValue> {
-        self.inner
-            .pq_scan(commitment_hex, history_json)
-            .map_err(js_err)
+    /// Watch one receiver commitment and return the next block `applyPqBlocks` needs.
+    /// A commitment the wallet does not watch yet starts at NU8 activation.
+    #[wasm_bindgen(js_name = pqWatch)]
+    pub fn pq_watch(&mut self, commitment_hex: &str) -> Result<u32, JsValue> {
+        self.inner.pq_watch(commitment_hex).map_err(js_err)
     }
 
-    /// Quote a PQ transparent payment against scan output. Returns amounts
+    /// Read PQ inputs and outputs from length-delimited compact blocks and return the
+    /// next block needed. Pass only blocks whose server states it fills in PQ data.
+    #[wasm_bindgen(js_name = applyPqBlocks)]
+    pub fn apply_pq_blocks(&mut self, blob: &[u8]) -> Result<u32, JsValue> {
+        self.inner.apply_pq_blocks(blob).map_err(js_err)
+    }
+
+    /// Every PQ coin of the watched commitment with its spent state. Throws
+    /// `pq_incomplete` until every scanned block was read; never a partial balance.
+    #[wasm_bindgen(js_name = pqCoins)]
+    pub fn pq_coins(&self, commitment_hex: &str) -> Result<String, JsValue> {
+        self.inner.pq_coins(commitment_hex).map_err(js_err)
+    }
+
+    /// Quote a PQ transparent payment from the coins read so far. Returns amounts
     /// for review plus the unsigned PCZT hex `pqSign` consumes.
     #[wasm_bindgen(js_name = pqQuote)]
     pub fn pq_quote(
@@ -834,11 +845,10 @@ impl WasmWallet {
         mnemonic: &str,
         to: &str,
         amount_zat: u64,
-        scan_json: &str,
         target_height: u32,
     ) -> Result<String, JsValue> {
         self.inner
-            .pq_quote(mnemonic, to, amount_zat, scan_json, target_height)
+            .pq_quote(mnemonic, to, amount_zat, target_height)
             .map_err(js_err)
     }
 
@@ -852,11 +862,10 @@ impl WasmWallet {
         mnemonic: &str,
         to: &str,
         amount_zat: u64,
-        scan_json: &str,
         target_height: u32,
     ) -> Result<String, JsValue> {
         self.inner
-            .pq_sign(mnemonic, to, amount_zat, scan_json, target_height)
+            .pq_sign(mnemonic, to, amount_zat, target_height)
             .map_err(js_err)
     }
 

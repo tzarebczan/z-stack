@@ -100,9 +100,11 @@ type Wallet = HardwareWalletHandle & {
   transparentScanScope?: () => string;
   unifiedAddress: () => string;
   pqReceiver?: (mnemonic: string, targetHeight: number) => string;
-  pqScan?: (commitmentHex: string, historyJson: string) => string;
-  pqQuote?: (mnemonic: string, to: string, amountZat: string, scanJson: string, targetHeight: number) => string;
-  pqSign?: (mnemonic: string, to: string, amountZat: string, scanJson: string, targetHeight: number) => string;
+  pqWatch?: (commitmentHex: string) => number;
+  applyPqBlocks?: (blob: Uint8Array) => number;
+  pqCoins?: (commitmentHex: string) => string;
+  pqQuote?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => string;
+  pqSign?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => string;
   pqShieldedQuote?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => string;
   pqShieldedSign?: (mnemonic: string, to: string, amountZat: string, targetHeight: number) => string;
   pqTransparentFundedQuote?: (to: string, amountZat: string, targetHeight: number) => string;
@@ -166,9 +168,7 @@ type Req = {
   /** PQ transparent operations. */
   targetHeight?: number;
   amountZat?: string;
-  scanJson?: string;
   commitmentHex?: string;
-  historyJson?: string;
 };
 
 let wasm: InitMod | null = null;
@@ -596,15 +596,20 @@ async function handle(msg: Req): Promise<void> {
         const json = msg.op === "pqReceiver"
           ? w.pqReceiver(msg.mnemonic ?? "", msg.targetHeight ?? 0)
           : msg.op === "pqQuote"
-            ? w.pqQuote!(msg.mnemonic ?? "", msg.to ?? "", msg.amountZat ?? "", msg.scanJson ?? "{}", msg.targetHeight ?? 0)
-            : w.pqSign!(msg.mnemonic ?? "", msg.to ?? "", msg.amountZat ?? "", msg.scanJson ?? "{}", msg.targetHeight ?? 0);
+            ? w.pqQuote!(msg.mnemonic ?? "", msg.to ?? "", msg.amountZat ?? "", msg.targetHeight ?? 0)
+            : w.pqSign!(msg.mnemonic ?? "", msg.to ?? "", msg.amountZat ?? "", msg.targetHeight ?? 0);
         post({ id: msg.id, json });
         return;
       }
-      case "pqScan": {
+      case "pqWatch":
+      case "applyPqBlocks":
+      case "pqCoins": {
         const w = needWallet();
-        if (typeof w.pqScan !== "function") throw new Error("this wasm build has no PQ transparent support");
-        post({ id: msg.id, json: w.pqScan(msg.commitmentHex ?? "", msg.historyJson ?? "[]") });
+        if (!w.pqWatch || !w.applyPqBlocks || !w.pqCoins) throw new Error("this wasm build has no PQ transparent support");
+        if (msg.op === "pqCoins") post({ id: msg.id, json: w.pqCoins(msg.commitmentHex ?? "") });
+        else if (msg.op === "pqWatch") post({ id: msg.id, n: w.pqWatch(msg.commitmentHex ?? "") });
+        else if (!msg.blob) throw new Error("applyPqBlocks needs bytes");
+        else post({ id: msg.id, n: w.applyPqBlocks(new Uint8Array(msg.blob)) });
         return;
       }
       case "pqTransparentFundedQuote":
