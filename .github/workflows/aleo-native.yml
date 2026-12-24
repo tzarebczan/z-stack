@@ -45,6 +45,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: crates/aleo-prover
+          cache-on-failure: true
       - run: corepack enable && pnpm install --frozen-lockfile
       - run: node scripts/build-aleo-native.mjs test-page
       - run: node scripts/build-aleo-native.mjs android --emulator
@@ -83,6 +84,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: crates/aleo-prover
+          cache-on-failure: true
       - run: corepack enable && pnpm install --frozen-lockfile
       - run: node scripts/build-aleo-native.mjs test-page
       - run: node scripts/build-aleo-native.mjs ios --mac
