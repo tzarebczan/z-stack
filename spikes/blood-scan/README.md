@@ -67,10 +67,10 @@ sides.
 Which Rust to compare with matters:
 
 - **ARM**: z-engine gets the crates' assembly field there, through `halo2-proofs`, and so does the comparison.
-- **x86-64**: z-engine leaves the assembly field off. The second comparison turns it on, where the processor has ADX, and
-  targets x86-64-v3, which Blood targets by default.
-- **WebAssembly**: the flags are those of `scripts/build-wasm.mjs`. Without `no-vectorize-slp`, a field multiplication in
-  Rust takes twice as long. Neither module has a name section. While both ship, a wallet downloads both.
+- **x86-64**: z-engine leaves the assembly field off. The second comparison turns it on, where the processor has ADX,
+  and targets x86-64-v3, which Blood targets by default.
+- **WebAssembly**: the flags are those of `scripts/build-wasm.mjs`. Without `no-vectorize-slp`, a field multiplication
+  in Rust takes twice as long. Neither module has a name section. While both ship, a wallet downloads both.
 
 For our own payments Blood is far ahead because the crates compute the commitment twice and multiply with a plain
 windowed ladder there. The port computes it once and uses the endomorphism ladder.
