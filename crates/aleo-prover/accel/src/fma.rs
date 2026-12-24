@@ -18,8 +18,8 @@ pub mod fq {
         428746255020431.0,
         881106.0,
     ];
-    /// `-1 / p mod 2^51`, centred.
-    const NINV: f64 = 211106232532991.0;
+    /// `-1 / p mod 2^51`, centred (`3 * 2^46 - 1`).
+    const Q_SHIFT: u32 = 46;
     include!("fma_arith.rs");
 
     /// Unpacks two 384-bit little-endian integers below 2^377 (already in Montgomery form, radix 2^408).
@@ -87,8 +87,8 @@ pub mod fr {
     pub const N: usize = 5;
     /// The modulus with centred limbs.
     const P: [f64; N] = [422212465065985.0, -41781441846974.0, 244916305701340.0, 751174112677678.0, 328437590500042.0];
-    /// `-1 / p mod 2^51`, centred.
-    const NINV: f64 = 422212465065983.0;
+    /// `-1 / p mod 2^51`, centred (`3 * 2^47 - 1`).
+    const Q_SHIFT: u32 = 47;
     include!("fma_arith.rs");
 
     /// Unpacks two integers below 2^255.

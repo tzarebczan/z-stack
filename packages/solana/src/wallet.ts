@@ -15,12 +15,17 @@ export function createSolanaWallet(options: { address: string; rpc: SolanaRpc; t
     address: address.toBase58(),
     async getBalances(guard: SolanaGuard = { assertCurrent() {} }) {
       guard.assertCurrent(); guard.signal?.throwIfAborted();
-      const sol = await options.rpc.getBalance(address, 'confirmed');
+      const programs = [...new Set(tokens.map(token => token.program))];
+      const [sol, mints, held] = await Promise.all([
+        options.rpc.getBalance(address, 'confirmed'),
+        options.rpc.getMultipleAccountsInfo(tokens.map(token => new PublicKey(token.mint)), 'confirmed'),
+        Promise.all(programs.map(program => options.rpc.getTokenAccountsByOwner(address, { programId: new PublicKey(program) }, 'confirmed'))),
+      ]);
       if (!Number.isSafeInteger(sol) || sol < 0) throw new Error('Unsafe SOL balance.');
-      const mints = await options.rpc.getMultipleAccountsInfo(tokens.map(token => new PublicKey(token.mint)), 'confirmed');
       const balances = [];
-      for (const program of new Set(tokens.map(token => token.program))) {
-        const accounts = await options.rpc.getTokenAccountsByOwner(address, { programId: new PublicKey(program) }, 'confirmed');
+      for (const [index, program] of programs.entries()) {
+        const accounts = held[index];
+        if (!accounts) throw new Error('Token accounts are unavailable.');
         for (const token of tokens.filter(value => value.program === program)) {
           const mintInfo = mints[tokens.indexOf(token)];
           if (!mintInfo) throw new Error('Token mint is unavailable.');

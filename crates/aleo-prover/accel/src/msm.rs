@@ -469,36 +469,52 @@ fn window<K: Kernel>(bases: &[Pt], (index, counts): &(Vec<u32>, Vec<u32>)) -> G1
 }
 
 /// The sum of each window, by the threads and, if there is one that helps, a GPU.
-fn windows<K: Kernel>(bases: &[G1Affine], points: &[Pt], scalars: &[[u64; 4]], c: usize) -> Vec<G1Projective> {
+fn windows<K: Kernel>(bases: &[G1Affine], scalars: &[[u64; 4]], c: usize) -> Option<Vec<G1Projective>> {
     let count = 254usize.div_ceil(c);
-    let own = |from: usize| -> Vec<_> {
+    let own = |points: &[Pt], from: usize| -> Vec<_> {
         (from..count).into_par_iter().map(|w| window::<K>(points, &sort_window(scalars, c, w))).collect()
     };
     #[cfg(target_feature = "atomics")]
     if let Some(turn) = crate::gpu::turn(scalars.len(), count) {
+        if bases.par_iter().with_min_len(4096).any(|p| p.is_zero()) {
+            return None;
+        }
         let sorted: Vec<_> = (0..turn.windows).into_par_iter().map(|w| sort_window(scalars, c, w)).collect();
         let request = crate::gpu::request(turn, bases, &sorted);
         let start = js_sys::Date::now();
-        let rest = own(sorted.len());
-        let mut sums: Vec<_> = match request.finish::<K>(js_sys::Date::now() - start) {
-            Some(gpu) => gpu.windows.par_iter().map(|w| window::<K>(&gpu.points, w)).collect(),
-            None => sorted.par_iter().map(|w| window::<K>(points, w)).collect(),
+        let mut points = None;
+        let rest = if sorted.len() < count {
+            let loaded = load_bases::<K>(bases)?;
+            let r = own(&loaded, sorted.len());
+            points = Some(loaded);
+            r
+        } else {
+            Vec::new()
+        };
+        let own_ms = js_sys::Date::now() - start;
+        let mut sums: Vec<_> = match request.finish::<K>(own_ms) {
+            Some(gpu) => gpu,
+            None => {
+                let loaded = match points {
+                    Some(loaded) => loaded,
+                    None => load_bases::<K>(bases)?,
+                };
+                sorted.par_iter().map(|w| window::<K>(&loaded, w)).collect()
+            }
         };
         sums.extend(rest);
-        return sums;
+        return Some(sums);
     }
-    let _ = bases;
-    own(0)
+    let points = load_bases::<K>(bases)?;
+    Some(own(&points, 0))
 }
 
 /// The sum of `scalars[i] * bases[i]`, or `None` if a base is the identity. Scalars are plain integers below 2^253.
 pub fn msm<K: Kernel>(bases: &[G1Affine], scalars: &[BigInteger256]) -> Option<G1Projective> {
     assert!(scalars.len() <= bases.len() && scalars.len() < NEG as usize);
     let bases = &bases[..scalars.len()];
-    // Takes about two percent of the time, so these are not kept.
-    let points = load_bases::<K>(bases)?;
     let c = window_bits(scalars.len());
-    let sums = windows::<K>(bases, &points, &recode(scalars, c), c);
+    let sums = windows::<K>(bases, &recode(scalars, c), c)?;
     let mut total = G1Projective::zero();
     for s in sums.iter().rev() {
         for _ in 0..c {

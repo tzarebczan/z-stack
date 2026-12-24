@@ -110,6 +110,8 @@ impl AleoProver {
 
     #[wasm_bindgen(js_name = addSetupFile)]
     pub fn add_setup_file(&self, name: &str, bytes: &[u8]) -> Result<(), JsError> {
+        #[cfg(target_feature = "atomics")]
+        aleo_accel::gpu::forget_points();
         self.0.add_setup_file(name, bytes).map_err(js)
     }
 
@@ -131,7 +133,9 @@ impl AleoProver {
         // All of it, which checks the GPU and compiles its shader for real, then the share that its speed suggests.
         aleo_accel::gpu::enable(1.0, always);
         for _ in 0..2 {
-            if time().0 != expected || !aleo_accel::gpu::enabled() {
+            let before = aleo_accel::gpu::windows();
+            // If the GPU could not do it, the threads did.
+            if time().0 != expected || aleo_accel::gpu::windows() == before {
                 aleo_accel::gpu::disable();
                 return Ok(false);
             }
@@ -146,7 +150,16 @@ impl AleoProver {
         if !always && together > 0.9 * alone {
             aleo_accel::gpu::disable();
         }
+        // They were a copy.
+        aleo_accel::gpu::forget_points();
         Ok(aleo_accel::gpu::enabled())
+    }
+
+    /// Whether the GPU is still in use. It is not after a failure.
+    #[cfg(target_feature = "atomics")]
+    #[wasm_bindgen(js_name = gpuEnabled)]
+    pub fn gpu_enabled(&self) -> bool {
+        aleo_accel::gpu::enabled()
     }
 
     /// How many windows of sums the GPU has done so far.
