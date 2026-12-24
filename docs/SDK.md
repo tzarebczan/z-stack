@@ -153,6 +153,12 @@ Closing cancels verification under the ordinary wallet lifecycle.
 The optional browser gift-card worker always enables this check so inspection
 can downgrade a reorged claim from mined to unresolved.
 
+A funding or claim attempt that fails before its transaction id is reserved was
+never handed to the network. `fund` and `redeem` return the card to a retryable
+state and throw `not_sent`; an attempt interrupted at that point (for example a
+closed tab) is released the next time the card is inspected. An attempt with a
+reserved id is never released this way.
+
 ### Transparent-send primitives
 
 Ordinary browser `send` remains shielded-only. `sendTransparent` is a separate,

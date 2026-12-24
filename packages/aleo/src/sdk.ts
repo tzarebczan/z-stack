@@ -160,7 +160,10 @@ export interface ProvableSdkModule {
     keyProvider?: unknown,
     recordProvider?: unknown,
   ) => ProvableProgramManagerInstance;
-  AleoNetworkClient: new (host: string) => ProvableNetworkClientInstance;
+  AleoNetworkClient: new (
+    host: string,
+    options?: { transport?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> },
+  ) => ProvableNetworkClientInstance;
   RecordScanner?: ProvableRecordScannerConstructor;
   AleoKeyProvider?: new () => { useCache(enabled: boolean): void };
   SealanceMerkleTree?: new () => ProvableSealanceMerkleTreeInstance;

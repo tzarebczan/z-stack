@@ -397,6 +397,8 @@ export interface ValidatedSolanaGiftTransaction {
   readonly feePayer: string;
   readonly authority: string;
   readonly signature: string;
+  /** The gift authority's signature: identifies this exact message across resubmissions. */
+  readonly authoritySignature: string;
   readonly maxPriorityFeeLamports: bigint;
   readonly createsAta: boolean;
 }
@@ -661,6 +663,26 @@ export function validateSolanaGiftTransaction(
     throw new Error('Gift transaction must transfer SOL or a supported SPL token.');
   }
 
+  // Token transfers must spend the authority's own associated token account. Without this,
+  // a sponsored transaction could move tokens out of any account the signer controls.
+  if (splTransfer) {
+    const canonicalSource = getAssociatedTokenAddressSync(
+      splTransfer.mint,
+      authorityPubkey,
+      false,
+      new PublicKey(splTransfer.token.program),
+      ASSOCIATED_TOKEN_PROGRAM_ID,
+    );
+    if (!splTransfer.source.equals(canonicalSource)) {
+      throw new Error("Token transfer must spend the signer's associated token account.");
+    }
+    // The builders always include the idempotent ATA instruction. Requiring it binds the
+    // transfer destination to a named owner instead of an arbitrary token account.
+    if (!ataCreate) {
+      throw new Error('Sponsored token gift transactions must name the destination owner.');
+    }
+  }
+
   if (options.kind === 'fund') {
     if (splClose !== null) {
       throw new Error('CloseAccount is not permitted in sponsored gift funding transactions.');
@@ -713,6 +735,9 @@ export function validateSolanaGiftTransaction(
     feePayer: sponsorPubkey.toBase58(),
     authority: authorityPubkey.toBase58(),
     signature: bs58.encode(tx.signatures[0]!),
+    // Stable for a given message whether or not the sponsor has signed yet, so a
+    // resubmission of the same transaction can be recognized and charged once.
+    authoritySignature: bs58.encode(tx.signatures[1]!),
     maxPriorityFeeLamports: priorityFeeLamports,
     createsAta: ataCreate !== null,
   };
@@ -727,7 +752,13 @@ export function coSignSolanaGiftTransaction(
     allowedTokens?: readonly SolanaToken[];
     maxPriorityFeeLamports?: bigint;
   },
-): { transaction: string; signature: string; authority: string; createsAta: boolean } {
+): {
+  transaction: string;
+  signature: string;
+  authority: string;
+  authoritySignature: string;
+  createsAta: boolean;
+} {
   const validated = validateSolanaGiftTransaction(encodedTransaction, {
     expectedSponsor: sponsor.publicKey.toBase58(),
     kind: options.kind,
@@ -750,6 +781,7 @@ export function coSignSolanaGiftTransaction(
     transaction: signedBase64,
     signature: verified.signature,
     authority: verified.authority,
+    authoritySignature: verified.authoritySignature,
     createsAta: verified.createsAta,
   };
 }

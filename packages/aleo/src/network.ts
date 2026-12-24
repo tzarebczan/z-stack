@@ -26,6 +26,9 @@ export const PROVABLE_EDGE_RPC_URL = "https://edge.provable.com/api/v2";
 export const PROVABLE_EDGE_PROVER_URL = "https://edge.provable.com/api/prove";
 export const PROVABLE_EDGE_SCANNER_URL = "https://edge.provable.com/api/scanner";
 
+/** Provable's mainnet block explorer transaction page (the `mainnet.` subdomain does not exist). */
+export const ALEO_MAINNET_EXPLORER_TX_URL = "https://explorer.provable.com/transaction/";
+
 /** Block height just before `usdcx_stablecoin.aleo` edition 0 deployment (14,277,382). */
 export const ALEO_MAINNET_USDCX_START_BLOCK = 14_277_380;
 
@@ -38,7 +41,7 @@ export const ALEO_MAINNET: AleoNetworkConfig = Object.freeze({
   freezelistProgram: "usdcx_freezelist.aleo",
   creditsProgram: "credits.aleo",
   usdcxStartBlock: ALEO_MAINNET_USDCX_START_BLOCK,
-  explorerTxUrl: "https://explorer.provable.com/transaction/",
+  explorerTxUrl: ALEO_MAINNET_EXPLORER_TX_URL,
 });
 
 export const ALEO_TESTNET: AleoNetworkConfig = Object.freeze({

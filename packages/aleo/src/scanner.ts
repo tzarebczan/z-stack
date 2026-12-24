@@ -71,6 +71,18 @@ function mapRawRecord(
   };
 }
 
+/**
+ * A stable, non-secret identifier for one private record, used to keep a record that an
+ * unconfirmed transfer already spent from being selected again. Prefers the on-chain
+ * commitment or tag; falls back to the record nonce, which is unique per record.
+ */
+export function usdcxRecordKey(record: AleoOwnedRecord): string {
+  if (record.commitment) return `c:${record.commitment}`;
+  if (record.tag) return `t:${record.tag}`;
+  const nonce = record.recordPlaintext.match(/\b_nonce\s*:\s*(\d+group)/);
+  return nonce ? `n:${nonce[1]}` : `p:${record.recordPlaintext.replace(/\s+/g, "")}`;
+}
+
 export interface AleoScanProgress {
   readonly synced: boolean;
   readonly percentage?: number;
@@ -260,7 +272,9 @@ export class AleoRecordScanner {
     const PAGE_SIZE = 1000;
     const MAX_PAGES = 20;
     const MAX_ATTEMPTS = 3;
+    const MIN_PLAUSIBLE_PAGE_CAP = 20;
     const allRecords: AleoOwnedRecord[] = [];
+    const seen = new Set<string>();
 
     for (let page = 0; page < MAX_PAGES; page++) {
       if (options.signal?.aborted) {
@@ -310,10 +324,19 @@ export class AleoRecordScanner {
       if (pageRows === null) {
         throw new AleoError("scanner_failed", undefined, lastError);
       }
+      let added = 0;
       for (const row of pageRows) {
-        allRecords.push(mapRawRecord(row, this.sdk, this.parsedViewKey));
+        const mapped = mapRawRecord(row, this.sdk, this.parsedViewKey);
+        const key = usdcxRecordKey(mapped);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        allRecords.push(mapped);
+        added += 1;
       }
-      if (pageRows.length < PAGE_SIZE) break;
+      // A short page normally ends the listing. A service that caps pages below the
+      // requested size would look the same, so a page that is short but still large is
+      // followed by one more request; a page that adds nothing new always stops.
+      if (added === 0 || pageRows.length < MIN_PLAUSIBLE_PAGE_CAP) break;
     }
 
     return allRecords;

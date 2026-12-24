@@ -7,6 +7,7 @@ import type { AleoRpcClient } from "./rpc";
 import {
   AleoRecordScanner,
   selectUsdcxRecord,
+  usdcxRecordKey,
   type AleoUsdcxTokenRecord,
 } from "./scanner";
 import type { ProvableSdkModule } from "./sdk";
@@ -161,6 +162,61 @@ export interface UsdcxSubmission {
 /** Runs right before a transaction is submitted. Throw to stop it. */
 export type UsdcxBeforeSubmit = (submission: UsdcxSubmission) => void | Promise<void>;
 
+/**
+ * Response header a proxy in front of the delegated prover sets when it answered a
+ * request itself (rate limit, size limit, disallowed path) without forwarding it.
+ * Only such a response proves that a prove request never reached the prover.
+ */
+export const ALEO_PROXY_NOT_FORWARDED_HEADER = "x-aleo-proxy-not-forwarded";
+
+type ProverTransport = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+
+/**
+ * Wraps `fetch` to record what actually happened to each prove POST.
+ *
+ * `submitProvingRequestSafe` retries 500/503 internally and reports only the last
+ * attempt, so its result alone cannot tell "the prover rejected this" from "an earlier
+ * attempt was broadcast and a retry was then rejected as a duplicate". Counting the
+ * POSTs that could have reached the prover removes that ambiguity.
+ */
+function createProverLedger(fetchFn: ProverTransport, sdkHeaders: Record<string, string>) {
+  /** One entry per prove POST: a status, null (sent, no response seen) or -1 (not forwarded). */
+  const posts: Array<number | null> = [];
+  let used = false;
+  const transport: ProverTransport = async (input, rawInit) => {
+    used = true;
+    // The SDK stops sending its own identification headers once a transport is supplied.
+    // Put them back so the request is the one the SDK sends by default.
+    const headers = new Headers(rawInit?.headers);
+    for (const [name, value] of Object.entries(sdkHeaders)) {
+      if (!headers.has(name)) headers.set(name, value);
+    }
+    const init = { ...rawInit, headers };
+    if ((init.method ?? "GET").toUpperCase() !== "POST") return fetchFn(input, init);
+    const index = posts.push(null) - 1;
+    const response = await fetchFn(input, init);
+    posts[index] = response.headers.get(ALEO_PROXY_NOT_FORWARDED_HEADER) ? -1 : response.status;
+    return response;
+  };
+  return {
+    transport,
+    /** False when the SDK never called the transport, so nothing here can be trusted. */
+    used: () => used,
+    /** Statuses of POSTs that may have reached the prover (null = sent, no response). */
+    reached: () => posts.filter((status) => status !== -1),
+  };
+}
+
+function sdkDefaultHeaders(client: unknown): Record<string, string> {
+  const headers = (client as { headers?: unknown } | null)?.headers;
+  const out: Record<string, string> = {};
+  if (!headers || typeof headers !== "object") return out;
+  for (const [name, value] of Object.entries(headers as Record<string, unknown>)) {
+    if (typeof value === "string") out[name] = value;
+  }
+  return out;
+}
+
 interface ProgramCall {
   sdk: ProvableSdkModule;
   rpc: AleoRpcClient;
@@ -175,6 +231,8 @@ interface ProgramCall {
   signal?: AbortSignal;
   beforeSubmit?: UsdcxBeforeSubmit;
   maySubmit?: () => boolean;
+  /** Transport for delegated-prover requests (defaults to the global `fetch`). */
+  fetch?: ProverTransport;
   onProgress?: (progress: UsdcxTransferProgress) => void;
 }
 
@@ -239,7 +297,35 @@ async function executeDelegatedProgram(options: ProgramCall): Promise<string> {
   }
 
   onProgress?.({ stage: "broadcasting" });
-  const dpsClient = new sdk.AleoNetworkClient(proverUrl);
+  const fetchFn: ProverTransport =
+    options.fetch ?? ((input, init) => globalThis.fetch(input, init));
+  const ledger = createProverLedger(fetchFn, {
+    ...sdkDefaultHeaders(new sdk.AleoNetworkClient(proverUrl)),
+    "X-ALEO-METHOD": "submitProvingRequest",
+  });
+  const dpsClient = new sdk.AleoNetworkClient(proverUrl, { transport: ledger.transport });
+  /**
+   * Classifies a failed submission from what was actually sent:
+   * - no prove POST could have reached the prover -> `not_submitted` (safe to retry);
+   * - exactly one did and the prover answered it with a definite rejection -> `proving_failed`;
+   * - anything else -> `submission_unknown`, because a transaction may be on its way.
+   */
+  const failure = (legacyStatus: number | undefined, cause: unknown, detail?: string) => {
+    if (!ledger.used()) {
+      // The SDK ignored the transport, so fall back to its reported status alone.
+      const definite =
+        typeof legacyStatus === "number" && DEFINITE_PROVER_REJECTION_STATUSES.has(legacyStatus);
+      return new AleoError(definite ? "proving_failed" : "submission_unknown", cause, detail);
+    }
+    const reached = ledger.reached();
+    if (reached.length === 0) return new AleoError("not_submitted", cause, detail);
+    const only = reached.length === 1 ? reached[0] : null;
+    if (typeof only === "number" && DEFINITE_PROVER_REJECTION_STATUSES.has(only)) {
+      return new AleoError("proving_failed", cause, detail);
+    }
+    return new AleoError("submission_unknown", cause, detail);
+  };
+
   let result: Awaited<ReturnType<typeof dpsClient.submitProvingRequestSafe>>;
   try {
     result = await dpsClient.submitProvingRequestSafe({
@@ -248,12 +334,8 @@ async function executeDelegatedProgram(options: ProgramCall): Promise<string> {
       broadcast: true,
     });
   } catch (error) {
-    // Network drop after POST may still have broadcast the proved transaction.
-    throw new AleoError(
-      "submission_unknown",
-      error,
-      error instanceof Error ? error.message : undefined,
-    );
+    // A network drop after a POST may still have broadcast the proved transaction.
+    throw failure(undefined, error, error instanceof Error ? error.message : undefined);
   }
 
   if (!result.ok) {
@@ -266,12 +348,7 @@ async function executeDelegatedProgram(options: ProgramCall): Promise<string> {
       typeof result.error === "string"
         ? result.error
         : result.error?.message ?? "delegated prover rejected request";
-    // @provablehq/sdk catches network drops, timeouts, and 5xx/200 parse errors into
-    // `{ ok: false, status }`. Treat anything other than a definite client rejection
-    // (400/401/403/404/422) as `submission_unknown` to prevent double-pay retries.
-    const isDefiniteRejection =
-      typeof status === "number" && DEFINITE_PROVER_REJECTION_STATUSES.has(status);
-    throw new AleoError(isDefiniteRejection ? "proving_failed" : "submission_unknown", result.error, errMsg);
+    throw failure(typeof status === "number" ? status : undefined, result.error, errMsg);
   }
 
   const txObj = result.data.transaction;
@@ -362,6 +439,13 @@ export async function executeUsdcxTransfer(options: {
   records?: readonly AleoUsdcxTokenRecord[];
   /** Finds the records if they are not given. Defaults to a new scanner. */
   scanner?: AleoRecordScanner;
+  /**
+   * Keys (`usdcxRecordKey`) of records an earlier, still unconfirmed transfer already
+   * spent. They are never selected, even while the scanner still lists them as unspent.
+   */
+  excludeRecordKeys?: readonly string[];
+  /** Reports the key of the private record this transfer spends, before proving starts. */
+  onRecordSelected?: (recordKey: string) => void;
   signal?: AbortSignal;
   beforeSubmit?: UsdcxBeforeSubmit;
   /**
@@ -370,6 +454,8 @@ export async function executeUsdcxTransfer(options: {
    */
   maySubmit?: () => boolean;
   onScannerRegistered?: (uuid: string) => void;
+  /** Transport for delegated-prover requests (defaults to the global `fetch`). */
+  proverFetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   onProgress?: (progress: UsdcxTransferProgress) => void;
 }): Promise<UsdcxTransferResult> {
   const { sdk, rpc, account, mode, amount, signal, beforeSubmit, onScannerRegistered, onProgress } =
@@ -416,7 +502,27 @@ export async function executeUsdcxTransfer(options: {
       });
     }
 
-    const chosen = selectUsdcxRecord(records, amount);
+    const excluded = new Set(options.excludeRecordKeys ?? []);
+    const usable = excluded.size
+      ? records.filter((record) => !excluded.has(usdcxRecordKey(record)))
+      : records;
+    let chosen: AleoUsdcxTokenRecord;
+    try {
+      chosen = selectUsdcxRecord(usable, amount);
+    } catch (error) {
+      // Distinguish "you cannot afford this" from "the record that would cover it is
+      // still in flight", so the UI can ask the user to wait instead of to consolidate.
+      if (usable.length !== records.length) {
+        try {
+          selectUsdcxRecord(records, amount);
+        } catch {
+          throw error;
+        }
+        throw new AleoError("record_pending", error);
+      }
+      throw error;
+    }
+    options.onRecordSelected?.(usdcxRecordKey(chosen));
 
     onProgress?.({ stage: "building_proof" });
     const complianceProof = await resolveFreezelistProof(sdk, rpc, account.address, signal);
@@ -437,6 +543,7 @@ export async function executeUsdcxTransfer(options: {
     signal,
     beforeSubmit,
     maySubmit: options.maySubmit,
+    fetch: options.proverFetch,
     onProgress,
   });
 
@@ -464,6 +571,8 @@ export async function joinUsdcxRecords(options: {
   signal?: AbortSignal;
   beforeSubmit?: UsdcxBeforeSubmit;
   maySubmit?: () => boolean;
+  /** Transport for delegated-prover requests (defaults to the global `fetch`). */
+  proverFetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   onProgress?: (progress: UsdcxTransferProgress) => void;
 }): Promise<{ transactionId: string; combinedAmount: bigint; explorerUrl: string }> {
   const transactionId = await executeProgram({
@@ -479,6 +588,7 @@ export async function joinUsdcxRecords(options: {
     signal: options.signal,
     beforeSubmit: options.beforeSubmit,
     maySubmit: options.maySubmit,
+    fetch: options.proverFetch,
     onProgress: options.onProgress,
   });
 

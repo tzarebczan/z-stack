@@ -15,6 +15,8 @@ const BROADCAST_ATTEMPTS = 3;
 const BROADCAST_MS = 30_000;
 const READ_ATTEMPTS = 3;
 const READ_MS = 30_000;
+const READ_RETRY_BASE_MS = 250;
+const RETRYABLE_READ_STATUSES = new Set([429, 502, 503, 504]);
 /** Longer waits than this, in seconds, are for the caller to decide. */
 const MAX_RETRY_AFTER = 10;
 /** Answers that mean the network looked at a transaction and refused it. */
@@ -128,13 +130,12 @@ async function fetchJsonOrNull<T>(
   fetchFn: FetchLike,
   signal?: AbortSignal,
 ): Promise<T | null> {
+  // Reads can be repeated, so a server that is busy or briefly away is asked again, when it says to if it does.
   let { response, text } = await get(url, fetchFn, signal);
-  // A server that is busy says when to come back.
-  for (let attempt = 1; attempt < READ_ATTEMPTS; attempt++) {
+  for (let attempt = 1; attempt < READ_ATTEMPTS && RETRYABLE_READ_STATUSES.has(response.status); attempt++) {
     const seconds = Number(response.headers.get("Retry-After") ?? Number.NaN);
-    const busy = response.status === 429 || response.status === 503;
-    if (!busy || !(seconds >= 0 && seconds <= MAX_RETRY_AFTER)) break;
-    await pause(1000 * Math.max(seconds, 0.25 * attempt), signal);
+    if (seconds > MAX_RETRY_AFTER) break;
+    await pause(Math.max(seconds >= 0 ? 1000 * seconds : 0, READ_RETRY_BASE_MS * 2 ** (attempt - 1)), signal);
     if (signal?.aborted) throw new AleoError("cancelled");
     ({ response, text } = await get(url, fetchFn, signal));
   }

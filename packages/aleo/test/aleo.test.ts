@@ -24,6 +24,8 @@ import {
   revokeAleoScannerUuid,
   scanUsdcxBalanceWithViewKey,
   selectUsdcxRecord,
+  usdcxRecordKey,
+  ALEO_PROXY_NOT_FORWARDED_HEADER,
   type AleoUsdcxTokenRecord,
   type ProvableSdkModule,
 } from "../src/index";
@@ -765,5 +767,197 @@ describe("@z-stack/aleo RPC, records & transfers", () => {
     finish();
     await assert.rejects(scan, { code: "cancelled" });
     assert.deepEqual([registrations, revocations, registered], [1, 2, []]);
+  });
+
+  it("classifies a failed submission from the prove POSTs that were actually sent", async () => {
+    const rpc = new AleoRpcClient({
+      network: ALEO_MAINNET,
+      fetch: async (input) =>
+        String(input).includes("/mapping/balances/")
+          ? new Response('"10000000u128"', { status: 200 })
+          : new Response("null", { status: 404 }),
+    });
+    // Mirrors @provablehq/sdk: fetch /pubkey, POST, retry on 500/503, report only the last result.
+    const retryingSdk = () =>
+      createMockSdk({
+        AleoNetworkClient: class {
+          headers = { "X-Aleo-SDK-Version": "test" };
+          private transport: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+          constructor(
+            _host: string,
+            options?: { transport?: (i: RequestInfo | URL, n?: RequestInit) => Promise<Response> },
+          ) {
+            this.transport = options?.transport ?? fetch;
+          }
+          async submitProvingRequestSafe(opts: { url?: string }) {
+            let last: { ok: false; status: number; error: { message: string } } | null = null;
+            try {
+              for (let attempt = 0; attempt < 5; attempt++) {
+                const pubkey = await this.transport(`${opts.url}/pubkey`, { method: "GET" });
+                if (!pubkey.ok) {
+                  last = { ok: false, status: pubkey.status, error: { message: "pubkey" } };
+                  if (pubkey.status >= 500) continue;
+                  return last;
+                }
+                const res = await this.transport(`${opts.url}/prove/request`, { method: "POST" });
+                if (res.status === 200) {
+                  return {
+                    ok: true as const,
+                    data: { transaction_id: "at1ok", broadcast_result: { status: "Accepted" } },
+                  };
+                }
+                last = { ok: false, status: res.status, error: { message: `HTTP ${res.status}` } };
+                if (res.status !== 500 && res.status !== 503) return last;
+              }
+            } catch (error) {
+              return { ok: false as const, status: 500, error: { message: String(error) } };
+            }
+            return last!;
+          }
+        },
+      });
+    const run = async (proverFetch: typeof fetch) => {
+      const sdk = retryingSdk();
+      const account = await deriveAleoAccountWithSdk(TEST_MNEMONIC, sdk);
+      try {
+        await executeUsdcxTransfer({
+          sdk,
+          rpc,
+          account,
+          mode: "public",
+          recipient: SECOND_ALEO_ADDRESS,
+          amount: 1_000_000n,
+          proverFetch,
+        });
+        return "ok";
+      } catch (error) {
+        return error instanceof AleoError ? error.code : "other";
+      }
+    };
+    const scripted = (posts: Array<Response | Error>, pubkey: () => Response | Error) => {
+      const seenHeaders: string[] = [];
+      const fn: typeof fetch = async (input, init) => {
+        seenHeaders.push(new Headers(init?.headers).get("X-Aleo-SDK-Version") ?? "");
+        const next = String(input).endsWith("/pubkey") ? pubkey() : posts.shift()!;
+        if (next instanceof Error) throw next;
+        return next;
+      };
+      return { fn, seenHeaders };
+    };
+    const okKey = () => new Response("{}", { status: 200 });
+    const status = (code: number, headers?: Record<string, string>) =>
+      new Response("{}", { status: code, headers });
+
+    // A first POST that failed with 500 may have been broadcast: a later 4xx proves nothing.
+    assert.equal(await run(scripted([status(500), status(400)], okKey).fn), "submission_unknown");
+    assert.equal(await run(scripted([status(503), status(422)], okKey).fn), "submission_unknown");
+    // Exactly one POST, answered by the prover with a definite rejection.
+    assert.equal(await run(scripted([status(400)], okKey).fn), "proving_failed");
+    // Nothing reached the prover: offline, pubkey failure, or the proxy answered itself.
+    assert.equal(await run(scripted([], () => new TypeError("offline")).fn), "not_submitted");
+    assert.equal(await run(scripted([], () => status(429)).fn), "not_submitted");
+    assert.equal(
+      await run(scripted([status(429, { [ALEO_PROXY_NOT_FORWARDED_HEADER]: "1" })], okKey).fn),
+      "not_submitted",
+    );
+    // A 429 that came from the prover itself, or a dropped connection, stays unknown.
+    assert.equal(await run(scripted([status(429)], okKey).fn), "submission_unknown");
+    assert.equal(await run(scripted([new TypeError("reset")], okKey).fn), "submission_unknown");
+    // The SDK's own identification headers survive the custom transport.
+    const happy = scripted([status(200)], okKey);
+    assert.equal(await run(happy.fn), "ok");
+    assert.ok(happy.seenHeaders.every((value) => value === "test"));
+  });
+
+  it("never reselects a private record that an unconfirmed transfer already spent", async () => {
+    const record = (amount: bigint, nonce: number): AleoUsdcxTokenRecord => ({
+      programName: "usdcx_stablecoin.aleo",
+      recordPlaintext: `{ owner: ${VALID_ALEO_ADDRESS}.private, amount: ${amount}u128.private, _nonce: ${nonce}group.public }`,
+      amount,
+    });
+    const big = record(5_000_000n, 1);
+    const small = record(2_000_000n, 2);
+    assert.notEqual(usdcxRecordKey(big), usdcxRecordKey(small));
+    assert.equal(usdcxRecordKey({ ...big, commitment: "123field" }), "c:123field");
+
+    const sdk = createMockSdk();
+    const rpc = new AleoRpcClient({
+      network: ALEO_MAINNET,
+      fetch: async (input) => {
+        const url = String(input);
+        if (url.includes("/mapping/freeze_list_root/1u8"))
+          return new Response(`"${EMPTY_FREEZELIST_ROOT}"`, { status: 200 });
+        if (url.includes("/compliance/freeze-list"))
+          return new Response(JSON.stringify(["0", "0", EMPTY_FREEZELIST_ROOT.slice(0, -5)]), {
+            status: 200,
+          });
+        return new Response("null", { status: 404 });
+      },
+    });
+    const account = await deriveAleoAccountWithSdk(TEST_MNEMONIC, sdk);
+    const send = (amount: bigint, excludeRecordKeys: string[], onRecordSelected?: (k: string) => void) =>
+      executeUsdcxTransfer({
+        sdk,
+        rpc,
+        account,
+        mode: "private",
+        recipient: SECOND_ALEO_ADDRESS,
+        amount,
+        records: [big, small],
+        excludeRecordKeys,
+        onRecordSelected,
+      });
+
+    let selected = "";
+    await send(1_000_000n, [usdcxRecordKey(small)], (key) => {
+      selected = key;
+    });
+    assert.equal(selected, usdcxRecordKey(big));
+    // The only record large enough is in flight: wait, do not consolidate.
+    await assert.rejects(
+      () => send(4_000_000n, [usdcxRecordKey(big)]),
+      (err: unknown) => err instanceof AleoError && err.code === "record_pending",
+    );
+    // Genuinely unaffordable amounts keep their original error.
+    await assert.rejects(
+      () => send(9_000_000n, [usdcxRecordKey(big)]),
+      (err: unknown) => err instanceof AleoError && err.code === "insufficient_funds",
+    );
+  });
+
+  it("reports the public balance even when the private scan fails, and retries throttled reads", async () => {
+    let publicSeen: bigint | null = null;
+    let balanceCalls = 0;
+    const failingScannerSdk = createMockSdk({
+      RecordScanner: class {
+        async registerEncrypted() {
+          return { ok: true as const, data: { uuid: "u" } };
+        }
+        async status() {
+          return { ok: true as const, data: { synced: true } };
+        }
+        async owned() {
+          return { ok: false as const, status: 400, error: { message: "boom" } };
+        }
+      },
+    });
+    await assert.rejects(() =>
+      scanUsdcxBalanceWithViewKey({
+        sdk: failingScannerSdk,
+        address: VALID_ALEO_ADDRESS,
+        viewKey: "AViewKey1test",
+        onPublicBalance: (value) => {
+          publicSeen = value;
+        },
+        fetch: async () => {
+          balanceCalls += 1;
+          return balanceCalls === 1
+            ? new Response("busy", { status: 503 })
+            : new Response('"7000000u128"', { status: 200 });
+        },
+      }),
+    );
+    assert.equal(publicSeen, 7_000_000n);
+    assert.equal(balanceCalls, 2);
   });
 });

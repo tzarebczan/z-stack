@@ -82,7 +82,11 @@ async function handle(request: GiftWorkerRequest): Promise<void> {
       });
       if (stopped) { releaseLease?.(); throw new GiftError("closed"); }
       const server = typeof request.config.server === "string" ? request.config.server : (transportProxy = createGiftTransportProxy(request.config.server, post)).transport;
-      const opened = await createWallet({ ...request.config, server, storage: indexedDbWalletStorage({ name }),
+      const { databasePrefix, storageKey, ...walletConfig } = request.config;
+      const scoped = databasePrefix !== undefined || storageKey !== undefined;
+      const databaseName = `${databasePrefix ?? ""}${name}`;
+      const opened = await createWallet({ ...walletConfig, server, storage: indexedDbWalletStorage({ name: databaseName }),
+        ...(storageKey ? { storageKey } : {}),
         autoShield: false, transparent: false, transparentScan: "off", memoFetch: "on-demand",
         unlockPolicy: "each-spend", autoSync: false, preferMulticore: false, threads: 1, prewarmProvingKey: false,
         verifyChainTip: true,
@@ -96,6 +100,11 @@ async function handle(request: GiftWorkerRequest): Promise<void> {
         const derived = deriveAccount(giftWords, request.card.network, 0);
         if (saved.network !== request.card.network || saved.ufvk !== derived.ufvk || saved.birthdayHeight !== request.card.birthdayHeight) throw new GiftError("conflict");
       } else await wallet.restore(giftWords, { birthday: request.card.birthdayHeight });
+      // Earlier versions kept this database unprefixed and unencrypted. It is only a
+      // cache of chain data plus the gift viewing key, so drop it once the scoped one exists.
+      if (scoped && databaseName !== name && typeof indexedDB !== "undefined") {
+        try { indexedDB.deleteDatabase(name); } catch { /* best effort */ }
+      }
       requireWallet().lock();
       post({ kind: "snapshot", id: request.id, value: await giftSnapshot(await requireWallet().getWallet()) });
       return;
