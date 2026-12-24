@@ -23,6 +23,24 @@ pub fn decrypt_record(record: &str, view_key: &str) -> Result<Option<String>, Js
     crate::decrypt_record(record, view_key).map_err(js)
 }
 
+/// The proof that an address is not on USDCx's freeze list, or `undefined` if it is.
+#[wasm_bindgen(js_name = freezeListProof)]
+pub fn freeze_list_proof(address: &str, tree: Vec<String>, root: &str) -> Result<Option<String>, JsError> {
+    crate::freeze_list_proof(address, &tree, root).map_err(js)
+}
+
+/// A libsodium sealed box, which only the holder of the X25519 key opens.
+#[wasm_bindgen]
+pub fn seal(public_key: &[u8], message: &[u8]) -> Result<Vec<u8>, JsError> {
+    crate::seal(public_key, message, &mut rand::rng()).map_err(js)
+}
+
+/// The sealed registration that lets Provable's scanner read an account's records from a block on.
+#[wasm_bindgen(js_name = sealViewKey)]
+pub fn seal_view_key(public_key: &[u8], view_key: &str, start: u32) -> Result<Vec<u8>, JsError> {
+    crate::seal_view_key(public_key, view_key, start, &mut rand::rng()).map_err(js)
+}
+
 #[wasm_bindgen]
 pub struct AleoSigner(crate::Signer);
 

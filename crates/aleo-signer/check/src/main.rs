@@ -55,6 +55,7 @@ fn main() -> Result<()> {
         // It reaches a prover as text.
         let call = signer.authorize(&key, USDCX, function, &inputs, rng)?.to_string();
         let call = Authorization::<N>::from_str(&call)?;
+        let signed: Vec<_> = call.transitions().keys().copied().collect();
         let quote = prover.quote(&call, height)?;
         let commitments = quote.commitments.iter().map(|c| Field::<N>::from_str(c)).collect::<Result<Vec<_>>>()?;
         let paths =
@@ -65,6 +66,9 @@ fn main() -> Result<()> {
         let started = Instant::now();
         // Verifies both proofs before it returns.
         let transaction = prover.prove(call, Some(fee), &Ledger { height, state_root, paths }, rng)?;
+        // So a wallet can look its payment up by these, whatever became of the answer.
+        let proven: Vec<_> = transaction.execution().context("no execution")?.transitions().map(|t| *t.id()).collect();
+        ensure!(proven == signed, "the proven transitions are not the signed ones");
         let fee = transaction.fee_transition().context("no fee")?;
         ensure!(fee.payer().context("no payer")?.to_string() == address, "another account pays");
         println!("{function}: proven and verified in {:?}, fee {} microcredits", started.elapsed(), quote.microcredits);

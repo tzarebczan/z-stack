@@ -24,3 +24,5 @@ debug = false
 [patch.crates-io]
 snarkvm-algorithms = { path = "../../../vendor/snarkvm/snarkvm-algorithms" }
 snarkvm-fields = { path = "../../../vendor/snarkvm/snarkvm-fields" }
+colored = { path = "../stubs/colored" }
+dirs = { path = "../stubs/dirs" }

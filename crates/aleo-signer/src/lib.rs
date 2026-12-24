@@ -10,15 +10,19 @@ use snarkvm_circuit::AleoV0;
 use snarkvm_console::{
     account::{Address, PrivateKey, ViewKey},
     network::{MainnetV0, prelude::*},
-    program::{Ciphertext, Identifier, ProgramID, Record},
+    program::{Ciphertext, Entry, Identifier, Literal, Plaintext, ProgramID, Record},
     types::Field,
 };
 use snarkvm_synthesizer_process::{Authorization, Process};
 use snarkvm_synthesizer_program::{Program, StackTrait as _};
 use std::str::FromStr;
 
+mod freeze_list;
+mod seal;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
+pub use freeze_list::freeze_list_proof;
+pub use seal::{seal, seal_view_key};
 
 /// The network this build signs for.
 pub type N = MainnetV0;
@@ -80,8 +84,8 @@ impl Signer {
     ///
     /// This evaluates the program without building its circuits, which whoever proves the call does anyway.
     ///
-    /// Panics, as snarkVM does, if the program itself fails, for example when a record holds less than the call spends.
-    /// Nothing is signed then. In WebAssembly that ends the module, so the caller needs a new one.
+    /// snarkVM panics when a program's arithmetic overflows, which in WebAssembly ends the module. [`check_amounts`]
+    /// refuses the USDCx calls that would do that. For other programs, that is up to the caller.
     pub fn authorize(
         &self,
         private_key: &str,
@@ -93,6 +97,38 @@ impl Signer {
         // The original error could quote the key.
         let private_key = PrivateKey::<N>::from_str(private_key).ok().context("The private key is malformed")?;
         let (program, function) = (ProgramID::<N>::from_str(program)?, Identifier::<N>::from_str(function)?);
+        check_amounts(&program.to_string(), &function.to_string(), inputs)?;
         Ok(self.0.authorize_unchecked::<AleoV0, _>(&private_key, program, function, inputs.iter(), rng)?)
+    }
+}
+
+/// Refuses a USDCx call whose amounts do not work out, before snarkVM panics over it.
+fn check_amounts(program: &str, function: &str, inputs: &[String]) -> Result<()> {
+    if program != "usdcx_stablecoin.aleo" {
+        return Ok(());
+    }
+    let input = |index: usize| inputs.get(index).context("The call has too few inputs");
+    // The record a call takes from, and the amount.
+    let (record, amount) = match function {
+        "transfer_private" | "transfer_private_to_public" | "transfer_private_with_creds" => (input(2)?, input(1)?),
+        "split" => (input(0)?, input(1)?),
+        "join" => {
+            let sum = record_amount(input(0)?)?.checked_add(record_amount(input(1)?)?);
+            sum.context("The records hold too much to join")?;
+            return Ok(());
+        }
+        _ => return Ok(()),
+    };
+    let Ok(Literal::U128(amount)) = Literal::<N>::from_str(amount) else { bail!("The amount is malformed") };
+    ensure!(record_amount(record)? >= *amount, "The record holds less than the amount");
+    Ok(())
+}
+
+fn record_amount(record: &str) -> Result<u128> {
+    // The original error could quote the record.
+    let record = Record::<N, Plaintext<N>>::from_str(record).ok().context("The record is malformed")?;
+    match record.data().get(&Identifier::from_str("amount")?) {
+        Some(Entry::Private(Plaintext::Literal(Literal::U128(amount), _))) => Ok(**amount),
+        _ => bail!("The record has no private amount"),
     }
 }
