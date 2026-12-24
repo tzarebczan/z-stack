@@ -17,6 +17,8 @@ export async function signUsdcAuthorization(parameters: {
   account: BaseLocalAccount;
   recipient: Address;
   amount: bigint;
+  /** Unix seconds. The authorization runs out no later than this, and within five minutes. */
+  validBefore?: number;
   assertCurrent(): void;
 }): Promise<TransferAuthorization> {
   const { account, recipient, amount, assertCurrent } = parameters;
@@ -32,7 +34,9 @@ export async function signUsdcAuthorization(parameters: {
   assertCurrent();
   const nonce =
     `0x${Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("")}` as Hex;
-  const validBefore = BigInt(Math.floor(Date.now() / 1000) + 300);
+  const validBefore = BigInt(
+    Math.min(Math.floor(Date.now() / 1000) + 300, Math.floor(parameters.validBefore ?? Infinity)),
+  );
   const signature = await account.signTypedData({
     domain: {
       name: "USD Coin",
