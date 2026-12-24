@@ -2,7 +2,7 @@ name: aleo-native
 # The Aleo prover for Android and iOS apps, proving on an emulator and a simulator.
 on:
   push:
-    branches: [main, "claude/project-thread-o2234g"]
+    branches: [main]
     paths: &paths
       - ".github/workflows/aleo-native.yml"
       - "crates/aleo-prover/**"
