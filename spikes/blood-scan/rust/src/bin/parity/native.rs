@@ -1,12 +1,15 @@
-use std::{fs, hint::black_box, path::Path, time::Instant};
+use std::{fs, hint::black_box, path::Path, ptr, time::Instant};
 
 use scan_parity::{
-    OUTPUT_LEN, RESULT_LEN,
+    KEY_LEN, MALFORMED, OUTPUT_LEN, RESULT_LEN,
     fixture::{Fixture, Mix, build},
-    scan,
+    rust_scan,
 };
 
 type Scan = unsafe extern "C" fn(u32, *const u8, usize, *const u8, usize, *mut u8, usize) -> u32;
+
+/// What the buffer for the results holds before a scan.
+const UNTOUCHED: u8 = 0xaa;
 
 /// The Blood library. It stays loaded for as long as the process runs.
 struct Blood {
@@ -26,22 +29,7 @@ impl Blood {
     }
 
     fn scan(&self, fixture: &Fixture, results: &mut [u8]) -> u32 {
-        let Fixture {
-            pool,
-            keys,
-            outputs,
-        } = fixture;
-        let found = unsafe {
-            (self.scan)(
-                *pool,
-                keys.as_ptr(),
-                keys.len(),
-                outputs.as_ptr(),
-                outputs.len(),
-                results.as_mut_ptr(),
-                results.len(),
-            )
-        };
+        let found = call(*self.scan, fixture, results);
         // A trap returns zero, which would otherwise read as "nothing found".
         if let Some(last_trap) = &self.last_trap {
             assert_eq!(unsafe { last_trap() }, 0, "the Blood library trapped");
@@ -50,10 +38,44 @@ impl Blood {
     }
 }
 
+/// Calls either side as C would, with null for what is empty.
+fn call(scan: Scan, fixture: &Fixture, results: &mut [u8]) -> u32 {
+    let pointer = |bytes: &[u8]| match bytes {
+        [] => ptr::null(),
+        _ => bytes.as_ptr(),
+    };
+    let target = match results {
+        [] => ptr::null_mut(),
+        _ => results.as_mut_ptr(),
+    };
+    unsafe {
+        scan(
+            fixture.pool,
+            pointer(&fixture.keys),
+            fixture.keys.len(),
+            pointer(&fixture.outputs),
+            fixture.outputs.len(),
+            target,
+            results.len(),
+        )
+    }
+}
+
+/// What Rust returns for a fixture, and what it leaves in the buffer.
+fn expected(fixture: &Fixture) -> (u32, Vec<u8>) {
+    let mut results = vec![UNTOUCHED; fixture.results_len];
+    let found = call(rust_scan, fixture, &mut results);
+    (found, results)
+}
+
 pub fn main() {
+    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    assert!(
+        std::arch::is_x86_feature_detected!("adx"),
+        "the assembly field needs a processor with ADX"
+    );
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["check", library] => check(&Blood::open(library), 0..24),
         ["check", library, from, to] => check(
             &Blood::open(library),
             from.parse().unwrap()..to.parse().unwrap(),
@@ -61,146 +83,165 @@ pub fn main() {
         ["bench", library] => bench(&Blood::open(library)),
         ["dump", dir] => dump(Path::new(dir)),
         _ => {
-            eprintln!("usage: parity check LIB [FROM TO] | bench LIB | dump DIR");
+            eprintln!("usage: parity check LIB FROM TO | bench LIB | dump DIR");
             std::process::exit(2);
         }
     }
 }
 
-fn check(blood: &Blood, seeds: std::ops::Range<u64>) {
-    let (mut outputs, mut found) = (0, 0);
-    for seed in seeds.clone() {
+/// Every fixture of a seed, for both pools, with a name for each.
+fn fixtures(seed: u64) -> Vec<(String, Fixture)> {
+    let mut all = Vec::new();
+    for pool in [2, 3] {
         // From batches below every threshold in either implementation to batches above them all.
-        for (accounts, count) in [
-            (1, 0),
-            (1, 1),
-            (1, 2),
-            (2, 7),
-            (1, 31),
-            (1, 32),
-            (1, 33),
-            (3, 90),
-            (1, 300),
+        // Some hostile outputs hold no point, so only the others meet the thresholds exactly. A wrong
+        // multiple only shows where the output is ours.
+        for (accounts, count, mix) in [
+            (1, 0, Mix::Hostile),
+            (1, 1, Mix::OursEvery(1)),
+            (1, 2, Mix::OursEvery(1)),
+            (1, 7, Mix::OursEvery(2)),
+            (2, 7, Mix::Hostile),
+            (1, 16, Mix::OursEvery(1)),
+            (1, 31, Mix::OursEvery(1)),
+            (1, 32, Mix::OursEvery(1)),
+            (1, 33, Mix::OursEvery(1)),
+            (3, 90, Mix::Hostile),
+            (1, 256, Mix::OursEvery(16)),
+            (1, 257, Mix::OursEvery(16)),
+            (1, 300, Mix::Hostile),
         ] {
-            for pool in [2, 3] {
-                let fixture = build(
-                    seed * 1000 + count as u64,
-                    pool,
-                    accounts,
-                    count,
-                    Mix::Hostile,
-                );
-                let mut expected = vec![0; count * RESULT_LEN];
-                let mut actual = vec![0xaa; count * RESULT_LEN];
-                let n = scan(pool, &fixture.keys, &fixture.outputs, &mut expected);
-                let m = blood.scan(&fixture, &mut actual);
-                for (i, (a, b)) in expected
-                    .chunks(RESULT_LEN)
-                    .zip(actual.chunks(RESULT_LEN))
-                    .enumerate()
-                {
-                    assert_eq!(
-                        a,
-                        b,
-                        "seed {seed} pool {pool} count {count} output {i} (kind {})",
-                        i % 30
-                    );
-                }
-                assert_eq!(n, m, "seed {seed} pool {pool} count {count}");
-                outputs += count;
-                found += n;
+            let name = format!("seed {seed} pool {pool} count {count} {mix:?}");
+            let fixture = build(seed * 1000 + count as u64, pool, accounts, count, mix);
+            all.push((name, fixture));
+        }
+        for (name, keys) in [("no key", 0), ("one key", 1), ("255 keys", 255)] {
+            let mut fixture = build(seed, pool, 2, 4, Mix::OursEvery(1));
+            // The last key is one of ours that the others are not.
+            let last = fixture.keys.split_off(3 * KEY_LEN);
+            fixture.keys = fixture.keys[..KEY_LEN].repeat(keys.max(1) - 1);
+            if keys > 0 {
+                fixture.keys.extend(last);
             }
+            all.push((format!("seed {seed} pool {pool} {name}"), fixture));
         }
     }
-    malformed(blood);
+    all
+}
+
+fn check(blood: &Blood, seeds: std::ops::Range<u64>) {
+    let (mut outputs, mut found) = (0, 0);
+    let malformed = malformed();
+    for (name, fixture) in seeds.clone().flat_map(fixtures).chain(malformed) {
+        let (n, wanted) = expected(&fixture);
+        let mut results = vec![UNTOUCHED; fixture.results_len];
+        let m = blood.scan(&fixture, &mut results);
+        for (i, (a, b)) in wanted
+            .chunks(RESULT_LEN)
+            .zip(results.chunks(RESULT_LEN))
+            .enumerate()
+        {
+            assert_eq!(a, b, "{name}: output {i} (kind {})", i % 30);
+        }
+        assert_eq!(n, m, "{name}: number found");
+        if n != MALFORMED {
+            outputs += fixture.outputs.len() / OUTPUT_LEN;
+            found += n;
+        }
+    }
     println!(
         "identical: {outputs} outputs from seeds {seeds:?}, {found} of them payments to our keys"
     );
 }
 
-/// Both must refuse the same arguments.
-fn malformed(blood: &Blood) {
+/// Arguments that both must refuse, without touching the results.
+fn malformed() -> Vec<(String, Fixture)> {
     let good = build(1, 2, 1, 2, Mix::Strangers);
-    let cases: [(&str, fn(&mut Fixture)); 8] = [
+    type Spoil = fn(&mut Fixture);
+    let cases: [(&str, Spoil); 12] = [
         ("unknown pool", |f| f.pool = 4),
         ("short key", |f| f.keys.truncate(127)),
         ("short output", |f| f.outputs.truncate(OUTPUT_LEN * 2 - 1)),
+        ("short results", |f| f.results_len -= 1),
+        ("too few results", |f| f.results_len -= RESULT_LEN),
+        ("too many results", |f| f.results_len += RESULT_LEN),
+        ("no results", |f| f.results_len = 0),
         ("key of zero", |f| f.keys[32..64].fill(0)),
-        ("key not canonical", |f| f.keys[32..64].fill(0xff)),
+        ("key not canonical", |f| f.keys[96..].fill(0xff)),
         ("too many keys", |f| f.keys = f.keys[..64].repeat(256)),
         ("nullifier not canonical", |f| f.outputs[..32].fill(0xff)),
         ("commitment not canonical", |f| {
             f.outputs[OUTPUT_LEN + 32..OUTPUT_LEN + 64].fill(0xff)
         }),
     ];
-    for (name, spoil) in cases {
-        let mut fixture = Fixture {
-            pool: good.pool,
-            keys: good.keys.clone(),
-            outputs: good.outputs.clone(),
-        };
-        spoil(&mut fixture);
-        let mut results = [0; 2 * RESULT_LEN];
-        assert_eq!(
-            scan(fixture.pool, &fixture.keys, &fixture.outputs, &mut results),
-            u32::MAX,
-            "Rust: {name}"
-        );
-        assert_eq!(
-            blood.scan(&fixture, &mut results),
-            u32::MAX,
-            "Blood: {name}"
+    cases
+        .into_iter()
+        .map(|(name, spoil)| {
+            let mut fixture = good.clone();
+            spoil(&mut fixture);
+            let (found, results) = expected(&fixture);
+            assert_eq!(found, MALFORMED, "Rust: {name}");
+            assert!(results.iter().all(|&b| b == UNTOUCHED), "Rust: {name}");
+            (name.to_owned(), fixture)
+        })
+        .collect()
+}
+
+/// The benchmark cases: name, outputs, mix. All with one account, so two keys, and in Ironwood.
+/// z-engine scans each transaction by itself, except where it calls `scan_cached_blocks`, which
+/// gathers transactions until they have 100 outputs.
+const CASES: [(&str, usize, Mix); 5] = [
+    ("tx-2", 2, Mix::Strangers),
+    ("tx-16", 16, Mix::Strangers),
+    ("batch-100", 100, Mix::Strangers),
+    ("batch-1024", 1024, Mix::Strangers),
+    ("ours-2", 2, Mix::OursEvery(1)),
+];
+
+fn benchmarks() -> impl Iterator<Item = (&'static str, Fixture)> {
+    CASES
+        .into_iter()
+        .map(|(name, count, mix)| (name, build(7, 3, 1, count, mix)))
+}
+
+fn bench(blood: &Blood) {
+    println!(
+        "{:<12} {:>12} {:>12}",
+        "case", "Rust us/out", "Blood us/out"
+    );
+    for (name, fixture) in benchmarks() {
+        let (found, wanted) = expected(&fixture);
+        let mut results = vec![UNTOUCHED; fixture.results_len];
+        assert_eq!(blood.scan(&fixture, &mut results), found, "{name}");
+        assert_eq!(results, wanted, "{name}");
+
+        let mut other = results.clone();
+        let mut rust = || call(rust_scan, black_box(&fixture), &mut results);
+        let mut port = || blood.scan(black_box(&fixture), &mut other);
+        let rounds = ((0.05 / time(1, &mut rust)) as usize).max(1);
+        // In turn, and the ratio is taken for each turn, so that a slow spell on the machine hits both.
+        let turns: Vec<_> = (0..25)
+            .map(|_| {
+                let first = time(rounds, &mut rust);
+                let blood = time(2 * rounds, &mut port);
+                ((first + time(rounds, &mut rust)) / 2.0, blood)
+            })
+            .collect();
+        let count = fixture.outputs.len() / OUTPUT_LEN;
+        let microseconds = |seconds| seconds * 1e6 / count as f64;
+        println!(
+            "{name:<12} {:>12.2} {:>12.2} {:>8.4}",
+            microseconds(median(turns.iter().map(|turn| turn.0))),
+            microseconds(median(turns.iter().map(|turn| turn.1))),
+            median(turns.iter().map(|turn| turn.1 / turn.0)),
         );
     }
 }
 
-/// The benchmark cases: name, pool, outputs, mix. All with one account, so two keys.
-const CASES: [(&str, u32, usize, Mix); 4] = [
-    ("block-4", 3, 4, Mix::Strangers),
-    ("block-64", 3, 64, Mix::Strangers),
-    ("block-1024", 3, 1024, Mix::Strangers),
-    ("ours-16", 3, 16, Mix::OursEvery(1)),
-];
-
-fn bench(blood: &Blood) {
-    println!(
-        "{:<12} {:>12} {:>12} {:>8}",
-        "case", "Rust us/out", "Blood us/out", "ratio"
-    );
-    for (name, pool, count, mix) in CASES {
-        let fixture = build(7, pool, 1, count, mix);
-        let mut results = vec![0; count * RESULT_LEN];
-        let mut rust = || {
-            scan(
-                pool,
-                black_box(&fixture.keys),
-                black_box(&fixture.outputs),
-                &mut results,
-            )
-        };
-        let expected = rust();
-        let once = time(1, &mut rust);
-        let rounds = ((0.05 / once) as usize).max(1);
-        let mut other = vec![0; count * RESULT_LEN];
-        let mut port = || blood.scan(black_box(&fixture), &mut other);
-        assert_eq!(port(), expected);
-        // Interleaved, so that a slow spell on the machine hits both.
-        let (mut a, mut b) = (Vec::new(), Vec::new());
-        for _ in 0..15 {
-            a.push(time(rounds, &mut rust));
-            b.push(time(rounds, &mut port));
-            b.push(time(rounds, &mut port));
-            a.push(time(rounds, &mut rust));
-        }
-        let [a, b] = [a, b].map(|mut times| {
-            times.sort_by(f64::total_cmp);
-            times[times.len() / 2] * 1e6 / count as f64
-        });
-        // This build of Rust is only timed elsewhere, so its bytes are compared here.
-        assert_eq!(results, other, "{name}: Blood differs from this build of Rust");
-        // Four decimals, so that the gate does not judge a rounded ratio.
-        println!("{name:<12} {a:>12.2} {b:>12.2} {:>8.4}", b / a);
-    }
+fn median(values: impl Iterator<Item = f64>) -> f64 {
+    let mut values: Vec<_> = values.collect();
+    values.sort_by(f64::total_cmp);
+    values[values.len() / 2]
 }
 
 fn time(rounds: usize, run: &mut dyn FnMut() -> u32) -> f64 {
@@ -211,18 +252,18 @@ fn time(rounds: usize, run: &mut dyn FnMut() -> u32) -> f64 {
     start.elapsed().as_secs_f64() / rounds as f64
 }
 
-/// Layout: pool, key bytes, output bytes (u32 each), keys, outputs, expected results.
+/// Layout: pool, key bytes, output bytes, number found (u32 each), keys, outputs, expected results.
 fn dump(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
-    let hostile = [
-        ("check-orchard", 2, 300, Mix::Hostile),
-        ("check-ironwood", 3, 300, Mix::Hostile),
-    ];
-    for (name, pool, count, mix) in CASES.into_iter().chain(hostile) {
-        let Fixture { keys, outputs, .. } = build(7, pool, 1, count, mix);
-        let mut results = vec![0; count * RESULT_LEN];
-        // What the scan returns is part of what a port has to get right.
-        let found = scan(pool, &keys, &outputs, &mut results);
+    let benchmarks = benchmarks().map(|(name, fixture)| (format!("bench {name}"), fixture));
+    for (name, fixture) in fixtures(0).into_iter().chain(malformed()).chain(benchmarks) {
+        let (found, results) = expected(&fixture);
+        let Fixture {
+            pool,
+            keys,
+            outputs,
+            ..
+        } = fixture;
         let mut file = Vec::new();
         for n in [pool, keys.len() as u32, outputs.len() as u32, found] {
             file.extend_from_slice(&n.to_le_bytes());

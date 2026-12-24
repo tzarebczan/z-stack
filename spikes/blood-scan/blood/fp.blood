@@ -108,18 +108,30 @@ fn Fp.neg(x: Fp) -> Fp {
 /// `x` squared `n` times.
 fn Fp.square_n(x: Fp, n: u64) -> Fp {
     let r = x
-    for _ in 0..n { r = r.square() }
+    for _ in 0..n { r = r.hot_square() }
     r
 }
 
 /// The product. `y` must be reduced; `x` may be any 256-bit value.
 @inline(always)
 fn Fp.mul(x: Fp, y: Fp) -> Fp {
-    if std.os.target() is .Wasm { fp_mul29(x, y) } else { fp_mul64(x, y) }
+    if std.os.target() is .Wasm { fp_mul29_call(x, y) } else { fp_mul64(x, y) }
 }
 
 @inline(always)
 fn Fp.square(x: Fp) -> Fp {
+    if std.os.target() is .Wasm { fp_square29_call(x) } else { fp_square64(x) }
+}
+
+/// `mul` for the few functions that WebAssembly spends most of its time in. There, `mul` is a call.
+@inline(always)
+fn Fp.hot_mul(x: Fp, y: Fp) -> Fp {
+    if std.os.target() is .Wasm { fp_mul29(x, y) } else { fp_mul64(x, y) }
+}
+
+/// `square`, likewise.
+@inline(always)
+fn Fp.hot_square(x: Fp) -> Fp {
     if std.os.target() is .Wasm { fp_square29(x) } else { fp_square64(x) }
 }
 

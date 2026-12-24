@@ -21,7 +21,8 @@ Every result can be compared byte for byte.
 x86-64, ARM and Apple silicon. Blood may replace Rust on a target when all of these hold there:
 
 1. **Same results.** Byte for byte on every test payment: ordinary, tampered, malformed, sealed for the other pool, and
-   sealed with an ephemeral key that the note does not lead to. Any difference fails the workflow.
+   sealed with an ephemeral key that the note does not lead to. The same number found, and the same arguments refused.
+   Any difference fails the workflow.
 2. **No slower**, in every case, than the Rust that ships and than the fastest Rust build for that processor.
    Differences up to 3% count as noise.
 3. **No larger**, for the WebAssembly module.
@@ -38,32 +39,37 @@ Measured on 24 December 2026 on an Intel Xeon at 2.1 GHz, one core, two keys. Mi
 
 | Target | Case | Rust | Blood | Blood / Rust |
 |---|---|--:|--:|--:|
-| native, Rust as shipped | block-4 | 89.26 | 70.90 | 0.79 |
-| native, Rust as shipped | block-64 | 75.40 | 64.42 | 0.85 |
-| native, Rust as shipped | block-1024 | 74.06 | 61.37 | 0.83 |
-| native, Rust as shipped | ours-16 | 768.75 | 248.96 | 0.32 |
-| native, fastest Rust | block-4 | 82.87 | 70.81 | 0.85 |
-| native, fastest Rust | block-64 | 64.66 | 64.24 | 0.99 |
-| native, fastest Rust | block-1024 | 63.73 | 61.01 | 0.96 |
-| native, fastest Rust | ours-16 | 697.31 | 248.31 | 0.36 |
-| WebAssembly | block-4 | 233.23 | 180.55 | 0.77 |
-| WebAssembly | block-64 | 161.48 | 160.89 | 1.00 |
-| WebAssembly | block-1024 | 160.83 | 153.87 | 0.96 |
-| WebAssembly | ours-16 | 1963.14 | 632.02 | 0.32 |
-| WebAssembly | bytes | 450787 | 222144 | 0.49 |
+| native, Rust as shipped | tx-2 | 64.68 | 51.36 | 0.79 |
+| native, Rust as shipped | tx-16 | 76.34 | 61.10 | 0.80 |
+| native, Rust as shipped | batch-100 | 50.71 | 43.32 | 0.87 |
+| native, Rust as shipped | batch-1024 | 65.64 | 54.22 | 0.82 |
+| native, Rust as shipped | ours-2 | 671.43 | 187.52 | 0.28 |
+| native, fastest Rust | tx-2 | 73.33 | 65.46 | 0.85 |
+| native, fastest Rust | tx-16 | 61.99 | 55.96 | 0.87 |
+| native, fastest Rust | batch-100 | 48.56 | 47.60 | 1.01 |
+| native, fastest Rust | batch-1024 | 56.36 | 54.60 | 0.97 |
+| native, fastest Rust | ours-2 | 625.60 | 188.77 | 0.30 |
+| WebAssembly | tx-2 | 133.54 | 125.89 | 0.93 |
+| WebAssembly | tx-16 | 118.83 | 115.46 | 0.97 |
+| WebAssembly | batch-100 | 140.63 | 137.98 | 0.98 |
+| WebAssembly | batch-1024 | 143.63 | 135.94 | 0.95 |
+| WebAssembly | ours-2 | 1239.07 | 365.48 | 0.30 |
+| WebAssembly | bytes | 450802 | 347682 | 0.77 |
 
-`block-N` is a block of N payments between strangers, and in `ours-16` all 16 outputs are ours. "Fastest Rust" uses the
-crates' assembly field and targets x86-64-v3, which Blood targets by default; z-engine ships neither.
+Compare within a row only: the processor changed its speed between cases, by up to a third. Both sides take turns, and
+the last column is the median over the turns, so it does not depend on that.
 
-On blocks of 64 payments or more, the two are level in WebAssembly and against the fastest native Rust. Two
-reasons for the rest of the gap are known, and neither is the language:
+z-engine scans the outputs of one transaction at a time, as in `tx-2` and `tx-16`, on the web and in its selective
+native scan. `scan_cached_blocks`, which it uses near the tip, gathers 100 outputs first. These are payments between
+strangers; in `ours-2` both outputs are ours. What a scanner does with blocks and trees is left out on both sides.
 
-- z-engine leaves the crates' assembly field off. With it on, and built for the same processor, native Rust catches up.
-- For our own payments the crates compute the commitment twice and multiply with a plain windowed ladder. The port
-  computes it once and uses the endomorphism ladder there too.
+"Fastest Rust" uses the crates' assembly field, where the processor has ADX, and targets x86-64-v3, which Blood targets
+by default. z-engine ships neither. The WebAssembly comparison builds Rust with the flags of `scripts/build-wasm.mjs`.
+They matter: without `no-vectorize-slp`, a field multiplication in Rust takes twice as long.
 
-The WebAssembly comparison builds Rust with the flags of `scripts/build-wasm.mjs`. They matter: without
-`no-vectorize-slp`, a field multiplication in Rust takes twice as long and `block-64` takes 238 microseconds.
+Where Blood is far ahead, the reasons are not the language. z-engine leaves the assembly field off. And for our own
+payments the crates compute the commitment twice and multiply with a plain windowed ladder, where the port computes it
+once and uses the endomorphism ladder.
 
 ## Open
 

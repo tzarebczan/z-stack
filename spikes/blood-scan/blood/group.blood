@@ -46,29 +46,49 @@ fn Affine.encode(p: Affine) -> [u64; 4] {
 
 @inline(always)
 fn Point.double(p: Point) -> Point {
-    let a = p.x.square()
-    let b = p.y.square()
-    let c = b.square()
-    let d = p.x.mul(b).double().double()
+    if std.os.target() is .Wasm { double_call(p) } else { p.hot_double() }
+}
+
+@inline(never)
+fn double_call(p: Point) -> Point {
+    p.hot_double()
+}
+
+@inline(always)
+fn Point.hot_double(p: Point) -> Point {
+    let a = p.x.hot_square()
+    let b = p.y.hot_square()
+    let c = b.hot_square()
+    let d = p.x.hot_mul(b).double().double()
     let e = a.double().add(a)
-    let x = e.square().sub(d.double())
-    Point { x, y: e.mul(d.sub(x)).sub(c.double().double().double()), z: p.y.mul(p.z).double() }
+    let x = e.hot_square().sub(d.double())
+    Point { x, y: e.hot_mul(d.sub(x)).sub(c.double().double().double()), z: p.y.hot_mul(p.z).double() }
 }
 
 @inline(always)
 fn Point.add_affine(p: Point, q: Affine) -> Point {
-    let zz = p.z.square()
-    let h = q.x.mul(zz).sub(p.x)
-    let r = q.y.mul(zz).mul(p.z).sub(p.y)
+    if std.os.target() is .Wasm { add_affine_call(p, q) } else { p.hot_add_affine(q) }
+}
+
+@inline(never)
+fn add_affine_call(p: Point, q: Affine) -> Point {
+    p.hot_add_affine(q)
+}
+
+@inline(always)
+fn Point.hot_add_affine(p: Point, q: Affine) -> Point {
+    let zz = p.z.hot_square()
+    let h = q.x.hot_mul(zz).sub(p.x)
+    let r = q.y.hot_mul(zz).hot_mul(p.z).sub(p.y)
     if h.is_zero() || p.z.is_zero() {
         if p.z.is_zero() { return q.to_point() }
         return if r.is_zero() { p.double() } else { IDENTITY }
     }
-    let hh = h.square()
-    let hhh = hh.mul(h)
-    let v = p.x.mul(hh)
-    let x = r.square().sub(hhh).sub(v.double())
-    Point { x, y: r.mul(v.sub(x)).sub(p.y.mul(hhh)), z: p.z.mul(h) }
+    let hh = h.hot_square()
+    let hhh = hh.hot_mul(h)
+    let v = p.x.hot_mul(hh)
+    let x = r.hot_square().sub(hhh).sub(v.double())
+    Point { x, y: r.hot_mul(v.sub(x)).sub(p.y.hot_mul(hhh)), z: p.z.hot_mul(h) }
 }
 
 fn Point.add(p: Point, q: Point) -> Point {

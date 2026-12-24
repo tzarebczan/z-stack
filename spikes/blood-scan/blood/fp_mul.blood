@@ -81,7 +81,7 @@ fn fp_square64(x: Fp) -> Fp {
     let (t0, t1, t2, t3) = fp_round(t0, t1, t2, t3, 0)
     let (t0, t1, t2, t3) = fp_round(t0, t1, t2, t3, 0)
     let (t0, t1, t2, t3) = fp_round(t0, t1, t2, t3, 0)
-    // The reduced low half is at most p and the high half below p / 4.
+    // The reduced low half is at most p and the high half below p / 2.
     let (t0, k) = std.u64.add_carry(t0, r4, 0)
     let (t1, k) = std.u64.add_carry(t1, r5, k)
     let (t2, k) = std.u64.add_carry(t2, r6, k)

@@ -48,6 +48,7 @@ pub fn blood_scan(pool: u32, keys: [u8], outputs: [u8], mut results: [u8]) -> u3
 }
 
 fn scan_batch(version: u8, ivks: [Digits], outputs: [u8], mut results: [u8]) -> u32 {
+    if ivks.len() == 0 { return 0 }
     // Outputs whose ephemeral key is not a point belong to nobody.
     let points: Vec<Affine> = []
     let indexes: Vec<u64> = []
@@ -60,6 +61,7 @@ fn scan_batch(version: u8, ivks: [Digits], outputs: [u8], mut results: [u8]) -> 
     let windows = Windows.new(points)
     let found: u32 = 0
     for key in 0..ivks.len() {
+        if found.to_u64() == points.len() { break }
         let secrets = windows.multiply(ivks[key])
         for j in 0..secrets.len() {
             let i = indexes[j]

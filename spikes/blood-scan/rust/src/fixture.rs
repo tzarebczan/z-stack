@@ -11,16 +11,19 @@ use orchard::{
 };
 use zcash_note_encryption::{Domain, NoteEncryption};
 
-use crate::{KEY_LEN, OUTPUT_LEN};
+use crate::{KEY_LEN, OUTPUT_LEN, RESULT_LEN};
 
+#[derive(Clone)]
 pub struct Fixture {
     pub pool: u32,
     pub keys: Vec<u8>,
     pub outputs: Vec<u8>,
+    /// Length of the buffer for the results.
+    pub results_len: usize,
 }
 
 /// Which outputs a fixture holds.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Mix {
     /// Payments between strangers, which is what nearly every block holds.
     Strangers,
@@ -118,6 +121,7 @@ fn build_pool<V: DomainVersion>(
         pool,
         keys,
         outputs,
+        results_len: count * RESULT_LEN,
     }
 }
 

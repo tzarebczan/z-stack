@@ -1,8 +1,9 @@
 //! Trial decryption of compact outputs with the crates that z-engine ships.
 //!
-//! `scan` is the call that `zcash_client_backend::scan_block` makes for each
-//! block. Its byte layout is shared with the Blood port, so that either side
-//! can be fed the same input and compared byte for byte.
+//! `scan` is the call that `zcash_client_backend` makes for the actions of one
+//! transaction in one pool, or, in `scan_cached_blocks`, for at least 100
+//! actions of several. Its byte layout is shared with the Blood port, so that
+//! either side can be fed the same input and compared byte for byte.
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod fixture;
@@ -97,7 +98,8 @@ fn scan_pool<V: DomainVersion>(keys: &[u8], outputs: &[u8], results: &mut [u8]) 
 }
 
 /// # Safety
-/// Each pointer must be valid for its length, and `results` must not overlap the others.
+/// Each pointer must be valid for its length, and `results` must not overlap the others. A pointer
+/// may be null if its length is zero.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_scan(
     pool: u32,
@@ -108,14 +110,20 @@ pub unsafe extern "C" fn rust_scan(
     results: *mut u8,
     results_len: usize,
 ) -> u32 {
-    unsafe {
-        scan(
-            pool,
-            std::slice::from_raw_parts(keys, keys_len),
-            std::slice::from_raw_parts(outputs, outputs_len),
-            std::slice::from_raw_parts_mut(results, results_len),
-        )
-    }
+    let slice = |data, len| match len {
+        0 => &[],
+        _ => unsafe { std::slice::from_raw_parts(data, len) },
+    };
+    let results = match results_len {
+        0 => &mut [],
+        _ => unsafe { std::slice::from_raw_parts_mut(results, results_len) },
+    };
+    scan(
+        pool,
+        slice(keys, keys_len),
+        slice(outputs, outputs_len),
+        results,
+    )
 }
 
 #[cfg(target_arch = "wasm32")]

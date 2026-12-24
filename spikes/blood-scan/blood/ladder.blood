@@ -84,25 +84,31 @@ fn Windows.multiply(w: Windows, k: Digits) -> Vec<Affine> requires k.len > 0 {
     w.multiply_affine(k)
 }
 
+/// `k` times point `i` of the `n` whose multiples fill `xs` and `ys`, laid out as in Windows.
+@inline(always)
+fn jacobian_ladder(xs: [Fp], ys: [Fp], n: u64, i: u64, k: Digits) -> Point {
+    let p = IDENTITY
+    let at = k.len
+    while at > 0 {
+        at -= 1
+        if at + 1 < k.len { p = p.double() }
+        if k.codes[at] != 0 {
+            let (cx, cy, negate) = code_columns(k.codes[at])
+            let y = ys[cy * n + i]
+            p = p.add_affine(Affine { x: xs[cx * n + i], y: if negate { y.neg() } else { y } })
+        }
+    }
+    p
+}
+
 fn Windows.multiply_jacobian(w: Windows, k: Digits) -> Vec<Affine> {
     let n = w.n
     let points = Vec.filled(n, IDENTITY)
     let inverses = Vec.filled(n, FP_ZERO)
     let scratch = Vec.filled(n, FP_ZERO)
     for i in 0..n {
-        let p = IDENTITY
-        let at = k.len
-        while at > 0 {
-            at -= 1
-            if at + 1 < k.len { p = p.double() }
-            if k.codes[at] != 0 {
-                let (cx, cy, negate) = code_columns(k.codes[at])
-                let y = w.ys[cy * n + i]
-                p = p.add_affine(Affine { x: w.xs[cx * n + i], y: if negate { y.neg() } else { y } })
-            }
-        }
-        points[i] = p
-        inverses[i] = p.z
+        points[i] = jacobian_ladder(w.xs, w.ys, n, i, k)
+        inverses[i] = points[i].z
     }
     invert_all(mut inverses, mut scratch)
     let r = Vec.with_capacity(n)
@@ -162,8 +168,7 @@ fn Windows.multiply_affine(w: Windows, k: Digits) -> Vec<Affine> {
     r
 }
 
-/// `k * p`; `.None` for the identity.
-fn Affine.multiply(p: Affine, k: Fq) -> Option<Affine> {
-    if k == FQ_ZERO { return .None }
-    .Some(Windows.new([p]).multiply(k.digits())[0])
+/// `k` times NOTE_COMMIT_R.
+fn blinding(k: Fq) -> Point {
+    jacobian_ladder(NOTE_COMMIT_R_XS, NOTE_COMMIT_R_YS, 1, 0, k.digits())
 }

@@ -35,6 +35,13 @@ test "blake2b without a personalization is the standard one" {
 test "the constants follow from the hash to the curve" {
     assert hash_to_curve("z.cash:SinsemillaQ", "z.cash:Orchard-NoteCommit-M").to_affine() == Option.Some(NOTE_COMMIT_Q)
     assert hash_to_curve("z.cash:Orchard-NoteCommit-r", "").to_affine() == Option.Some(NOTE_COMMIT_R)
+    let w = Windows.new([NOTE_COMMIT_R])
+    for i in 0..24 { assert w.xs[i] == NOTE_COMMIT_R_XS[i] }
+    for i in 0..8 { assert w.ys[i] == NOTE_COMMIT_R_YS[i] }
+    for i in 0..60 {
+        let k = sample_scalar(i)
+        assert blinding(k).to_affine() == multiple(NOTE_COMMIT_R, k).to_affine()
+    }
     for j in 0..1024 {
         let word: [u8; 4] = [(j & 255).to_u8(), (j >> 8).to_u8(), 0, 0]
         assert SINSEMILLA_S[j].is_on_curve()
