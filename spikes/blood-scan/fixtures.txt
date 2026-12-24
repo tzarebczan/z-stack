@@ -13,6 +13,7 @@ seed 0 pool 2 count 0 Hostile
 seed 0 pool 2 count 1 OursEvery(1)
 seed 0 pool 2 count 16 OursEvery(1)
 seed 0 pool 2 count 2 OursEvery(1)
+seed 0 pool 2 count 24 OursEvery(1)
 seed 0 pool 2 count 256 OursAt([0, 255])
 seed 0 pool 2 count 257 OursAt([0, 255, 256])
 seed 0 pool 2 count 300 Hostile
@@ -30,6 +31,7 @@ seed 0 pool 3 count 0 Hostile
 seed 0 pool 3 count 1 OursEvery(1)
 seed 0 pool 3 count 16 OursEvery(1)
 seed 0 pool 3 count 2 OursEvery(1)
+seed 0 pool 3 count 24 OursEvery(1)
 seed 0 pool 3 count 256 OursAt([0, 255])
 seed 0 pool 3 count 257 OursAt([0, 255, 256])
 seed 0 pool 3 count 300 Hostile

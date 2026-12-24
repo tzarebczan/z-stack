@@ -99,8 +99,8 @@ fn open_note(version: u8, ivk: Digits, plaintext: [u8; 52], nullifier: [u8], cmx
     if esk == FQ_ZERO { return .None }
     let base = Windows.new([diversified_base(note.diversifier)])
     // First what is cheapest: one in 256 of the outputs of others gets here by chance.
-    if !same(to_bytes(base.multiply(esk.digits())[0].encode()), epk) { return .None }
-    let pk_d = base.multiply(ivk)[0].encode()
+    if !same(to_bytes(base.multiply([esk.digits()])[0].encode()), epk) { return .None }
+    let pk_d = base.multiply([ivk.clone()])[0].encode()
     note.pk_d = to_bytes(pk_d)
     let g_d = Affine { x: base.xs[0], y: base.ys[0] }.encode()
     let psi = Fp.from_wide(expand_seed(note.rseed, 0x09, nullifier)).to_raw()

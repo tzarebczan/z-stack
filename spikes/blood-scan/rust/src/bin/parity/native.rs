@@ -103,6 +103,7 @@ fn fixtures(seed: u64) -> Vec<(String, Fixture)> {
             (1, 7, Mix::OursEvery(2)),
             (2, 7, Mix::Hostile),
             (1, 16, Mix::OursEvery(1)),
+            (1, 24, Mix::OursEvery(1)),
             (1, 31, Mix::OursEvery(1)),
             (1, 32, Mix::OursEvery(1)),
             (1, 33, Mix::OursEvery(1)),

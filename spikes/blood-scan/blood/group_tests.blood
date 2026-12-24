@@ -131,11 +131,15 @@ test "both ladders agree with doubling and adding" {
     }
     for i in 1..60 {
         let k = sample_scalar(i)
-        let d = k.digits()
-        let slow = w.multiply_jacobian(d)
+        let next = sample_scalar(i + 1)
+        let both = [k.digits(), next.digits()]
+        let slow = w.multiply_jacobian(both)
         assert multiple(points[i % 40], k).to_affine() == Option.Some(slow[i % 40])
-        let fast = w.multiply(d)
-        for j in 0..40 { assert fast[j] == slow[j] }
+        assert multiple(points[i % 40], next).to_affine() == Option.Some(slow[40 + i % 40])
+        let fast = w.multiply_affine(both)
+        for j in 0..80 { assert fast[j] == slow[j] }
+        let alone = w.multiply_affine([next.digits()])
+        for j in 0..40 { assert alone[j] == slow[40 + j] }
     }
     assert sample_scalar(100).digits().affine_safe
     // 2P + P has D = P.
