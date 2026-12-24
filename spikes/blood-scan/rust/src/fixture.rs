@@ -152,7 +152,7 @@ fn build_pool<V: DomainVersion>(
     }
 }
 
-/// The outputs of one transaction in one pool.
+/// The outputs of one transaction in one pool. One that uses both pools is there twice.
 #[derive(Clone)]
 pub struct Transaction {
     pub height: u32,
@@ -164,6 +164,9 @@ pub struct Transaction {
 #[derive(Debug, PartialEq)]
 pub struct Payment {
     pub height: u32,
+    /// Where it is in the list of transactions, and in that transaction.
+    pub transaction: usize,
+    pub output: usize,
     /// The number of the key, from 0.
     pub key: usize,
     pub value: u64,
@@ -181,7 +184,7 @@ pub fn hide(seed: u64, transactions: &mut [Transaction]) -> (Vec<u8>, Vec<Paymen
         .flatten()
         .collect();
     let mut payments = Vec::new();
-    for transaction in transactions.iter_mut().step_by(10) {
+    for (i, transaction) in transactions.iter_mut().enumerate().step_by(10) {
         let [key, at, value] = [(); 3].map(|()| u64::from_le_bytes(stream.bytes::<8>()) as usize);
         let (key, value) = (key % 4, value as u64 % (1_000 * 100_000_000));
         let diversifier = Diversifier::from_bytes(stream.bytes());
@@ -191,10 +194,13 @@ pub fn hide(seed: u64, transactions: &mut [Transaction]) -> (Vec<u8>, Vec<Paymen
             3 => seal::<IronwoodVersion>(&mut stream, recipient, value, NoteVersion::V3, false),
             _ => panic!("no such pool"),
         };
-        let at = at % (transaction.outputs.len() / OUTPUT_LEN + 1) * OUTPUT_LEN;
-        transaction.outputs.splice(at..at, output);
+        let at = at % (transaction.outputs.len() / OUTPUT_LEN + 1);
+        let start = at * OUTPUT_LEN;
+        transaction.outputs.splice(start..start, output);
         payments.push(Payment {
             height: transaction.height,
+            transaction: i,
+            output: at,
             key,
             value,
         });

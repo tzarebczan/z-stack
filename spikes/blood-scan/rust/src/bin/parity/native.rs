@@ -360,19 +360,24 @@ fn blocks(blood: &Blood, file: &str, pack: &str) {
         ("separate", separately(&keys, &real)),
         ("gathered", gather(&keys, &real)),
     ];
-    let nothing = both(blood, &timed[0].1);
-    assert!(
-        nothing.iter().flatten().all(|&byte| byte == 0),
-        "found a payment of others"
-    );
+    for (name, scans) in &timed {
+        let nothing = both(blood, scans);
+        assert!(
+            nothing.iter().flatten().all(|&byte| byte == 0),
+            "{name}: found a payment of others"
+        );
+    }
 
     let scans = separately(&keys, &paid);
     let results = both(blood, &scans);
     let mut history = Vec::new();
-    for (transaction, results) in paid.iter().zip(&results) {
-        for result in results.chunks(RESULT_LEN).filter(|result| result[0] != 0) {
+    for (i, (transaction, results)) in paid.iter().zip(&results).enumerate() {
+        let results = results.chunks(RESULT_LEN).enumerate();
+        for (output, result) in results.filter(|(_, result)| result[0] != 0) {
             history.push(Payment {
                 height: transaction.height,
+                transaction: i,
+                output,
                 key: usize::from(result[0]) - 1,
                 value: u64::from_le_bytes(result[44..52].try_into().unwrap()),
             });
@@ -407,8 +412,7 @@ fn blocks(blood: &Blood, file: &str, pack: &str) {
         of_pool.map(|other| other.outputs.len() / OUTPUT_LEN).sum()
     };
     println!(
-        "identical: {} transactions with {} Orchard and {} Ironwood outputs, and {} payments hidden in them, balances {:?}",
-        real.len(),
+        "identical: {} Orchard and {} Ironwood outputs, and {} payments hidden between them, balances {:?}",
         outputs(2),
         outputs(3),
         payments.len(),
@@ -423,19 +427,28 @@ fn blocks(blood: &Blood, file: &str, pack: &str) {
             .iter()
             .map(|scan| scan.outputs.len() / OUTPUT_LEN)
             .sum();
-        let mut results: Vec<Vec<u8>> =
-            scans.iter().map(|scan| vec![0; scan.results_len]).collect();
+        let longest = scans.iter().map(|scan| scan.results_len).max().unwrap();
+        let mut results = vec![0; longest];
+        // Nothing is found, so every result is zero. As in `bench`, each scan starts from a buffer in
+        // which no byte is right, and is checked.
         let mut pass = |scan: &dyn Fn(&Fixture, &mut [u8]) -> u32| {
             time(1, &mut || {
-                for (fixture, results) in scans.iter().zip(&mut results) {
-                    black_box(scan(black_box(fixture), results));
+                for fixture in scans {
+                    let results = &mut results[..fixture.results_len];
+                    results.fill(0xff);
+                    assert_eq!(scan(black_box(fixture), results), 0, "{name}: while timed");
+                    let nothing = results.iter().all(|&byte| byte == 0);
+                    assert!(nothing, "{name}: while timed");
                 }
             })
         };
         let turns: Vec<_> = (0..5)
             .map(|_| {
-                let rust = pass(&|fixture, results| call(rust_scan, fixture, results));
-                (rust, pass(&|fixture, results| blood.scan(fixture, results)))
+                let rust =
+                    |fixture: &Fixture, results: &mut [u8]| call(rust_scan, fixture, results);
+                let first = pass(&rust);
+                let blood = pass(&|fixture, results| blood.scan(fixture, results));
+                ((first + pass(&rust)) / 2.0, blood)
             })
             .collect();
         let microseconds = |seconds| seconds * 1e6 / count as f64;
@@ -447,18 +460,16 @@ fn blocks(blood: &Blood, file: &str, pack: &str) {
         );
     }
 
+    // Each category starts with the number of its records, so that a missing one shows.
     let mut packed = Vec::new();
     let checked = [("paid one", scans), ("paid all", gathered)];
     for (name, scans) in timed.into_iter().chain(checked) {
+        packed.extend_from_slice(name.as_bytes());
+        packed.extend_from_slice(&(scans.len() as u32).to_le_bytes());
         for scan in scans {
             let record = record(scan);
-            for part in [
-                name.as_bytes(),
-                &(record.len() as u32).to_le_bytes(),
-                &record,
-            ] {
-                packed.extend_from_slice(part);
-            }
+            packed.extend_from_slice(&(record.len() as u32).to_le_bytes());
+            packed.extend_from_slice(&record);
         }
     }
     fs::write(pack, packed).unwrap();
