@@ -351,6 +351,9 @@ impl PqLedger {
     }
 }
 
+#[cfg(all(test, feature = "native"))]
+mod mainnet;
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

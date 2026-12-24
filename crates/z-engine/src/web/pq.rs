@@ -2,14 +2,15 @@
 //!
 //! The native wallet stores PQ keys, coins and proposals in sqlite. The wasm
 //! wallet has no relational store, so this module re-derives what is
-//! deterministic and treats the indexer history as the coin source of truth:
+//! deterministic and keeps the rest in the snapshot:
 //!
 //! - Keys are a pure function of seed, account and index, so key material is
 //!   never persisted. The external window is index 0, which is also every
 //!   payment's change target.
-//! - Coins come from `GetTaddressTransactions` history the SDK transport
-//!   fetches and passes to `pq_scan`. Every scan re-reads the full receiver
-//!   window, so a reorg needs no incremental rollback logic.
+//! - Coins come from compact blocks through [`crate::pq_ledger`]. The wallet
+//!   matches its own commitment locally, so no address leaves the device. The
+//!   ledger rewinds with the wallet and answers only once it covers every
+//!   scanned block since NU8.
 //! - A signed payment is durable bytes. The SDK persists them across its
 //!   encrypted snapshot boundary before broadcasting and drops them once the
 //!   spend confirms, carrying the reserve-first uncertainty rule without a
@@ -21,24 +22,24 @@
 
 use bip39::Mnemonic;
 use secrecy::{ExposeSecret, SecretVec};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+use transparent::{bundle::OutPoint, pq::ParameterSet};
 use zakura_pq_keys::{
     external_discovery_end, PqKeyIndex, PqKeyPolicy, PqSignRequest, PqSigner, SeedPqSigner,
 };
-use zcash_client_backend::data_api::read_history_transaction;
 use zcash_client_backend::pq_transparent::payment::{
     propose, Change, PaymentAmount, SelectedCoin, MAX_IRONWOOD_PAYMENT_NOTES,
 };
 use zcash_client_backend::pq_transparent::PqTransparentReceiver;
 use zcash_primitives::transaction::fees::zip317 as prim_zip317;
 use zcash_primitives::transaction::pq::pczt::KeyOrigin;
-use zcash_primitives::transaction::v7::pq_outpoint;
-use zcash_primitives::transaction::Transaction;
-use zcash_protocol::consensus::{BlockHeight, BranchId, NetworkUpgrade, Parameters};
+use zcash_primitives::transaction::v7::PqTxOut;
+use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, Parameters};
 use zcash_protocol::value::Zatoshis;
 use zip32::AccountId;
 
 use crate::error::{EngineError, Result};
+use crate::pq_ledger::{decode_blocks, PqLedger, PqLedgerCoin};
 use crate::Network;
 
 fn failed(message: impl Into<String>) -> EngineError {
@@ -87,61 +88,34 @@ fn account_id(index: u32) -> Result<AccountId> {
     AccountId::try_from(index).map_err(|_| failed("account index out of range"))
 }
 
-/// One discovered PQ coin, decoded from raw funding-transaction bytes the
-/// transport fetched for the watched receiver address.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// Coins of the watched receiver, returned only when every scanned block was read.
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PqCoin {
-    /// Display byte order (reversed), matching every other wallet txid.
-    pub txid: String,
-    /// Consensus index of the output: transparent vout count plus the PQ
-    /// bundle position, as `pq_outpoint` encodes it.
-    pub outpoint_n: u32,
-    pub value_zat: u64,
-    pub height: u32,
-    pub spent: bool,
-    /// Display-order txid of the transaction in this window whose PQ input
-    /// consumed the coin. A reserve created before broadcast confirms itself
-    /// by matching this, so a confirmed spend is never resubmitted and a
-    /// resubmitted spend is never confused with a rebuild.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub spent_by: Option<String>,
+struct PqCoins {
+    coins: Vec<PqCoinRow>,
+    spendable_zat: u64,
+    /// Unspent mining rewards, which `pq_quote` and `pq_sign` do not spend yet.
+    coinbase_zat: u64,
+    /// The last block read.
+    height: u32,
 }
 
-/// Result of scanning the full receiver history window.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PqScanResult {
-    pub coins: Vec<PqCoin>,
-    pub spendable_zat: u64,
-    /// Funding transactions of unspent coins, hex-encoded, one per coin in
-    /// scan order. `pq_sign` verifies every spent coin against these bytes.
-    pub funding_txs_hex: Vec<String>,
+struct PqCoinRow {
+    #[serde(flatten)]
+    coin: PqLedgerCoin,
+    spent: bool,
 }
 
 /// Reviewed amounts for a proposed payment, for the confirmation step.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PqQuoteOut {
     pub recipient_zat: u64,
     pub change_zat: u64,
     pub fee_zat: u64,
     pub input_count: usize,
-}
-
-fn parse_tx(bytes: &[u8], network: &Network, target: BlockHeight) -> Result<Transaction> {
-    read_history_transaction(bytes, BranchId::for_height(network, target)).map_err(|e| {
-        failed(format!(
-            "pq transaction encoding: {e} (branch {:?} at {target}, {} bytes, head {})",
-            BranchId::for_height(network, target),
-            bytes.len(),
-            bytes
-                .iter()
-                .take(16)
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-        ))
-    })
 }
 
 /// Resolve a payment address into the payment proposal's recipient.
@@ -215,99 +189,102 @@ impl crate::web::WebWallet {
         .to_string())
     }
 
-    /// Scan raw history transactions (`[{height, txHex}]` JSON) for the
-    /// watched commitment and return every coin of it, spent or unspent.
-    ///
-    /// A coin is spent when any transaction in the window carries a PQ input
-    /// whose outpoint references it; the scan does not need key material, so
-    /// it runs without the mnemonic.
-    pub fn pq_scan(&self, commitment_hex: &str, history_json: &str) -> Result<String> {
-        let commitment: [u8; 32] = unhex(commitment_hex)
-            .ok()
-            .and_then(|v| <[u8; 32]>::try_from(v.as_slice()).ok())
-            .ok_or_else(|| failed("pq commitment encoding"))?;
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Row {
-            height: u32,
-            tx_hex: String,
-        }
-        let rows: Vec<Row> =
-            serde_json::from_str(history_json).map_err(|_| failed("pq history encoding"))?;
-        let branch_target = self.network().activation_height(NetworkUpgrade::Nu8);
-        // Parse against the NU8 branch so v7 transactions decode; history of
-        // this receiver can only exist where NU8 exists.
-        let parse_branch = branch_target.unwrap_or(BlockHeight::from_u32(1));
-        let mut coins: Vec<PqCoin> = Vec::new();
-        let mut funding: Vec<(String, Vec<u8>, Vec<u32>)> = Vec::new(); // txid display, bytes, outpoint indices
-        let mut spent_outpoints: std::collections::HashMap<(String, u32), String> =
-            std::collections::HashMap::new();
-        for row in &rows {
-            let bytes = unhex(&row.tx_hex)?;
-            let tx = parse_tx(&bytes, &self.network(), parse_branch)?;
-            let txid_display = tx.txid().to_string();
-            let vout_count = tx.transparent_bundle().map(|b| b.vout.len()).unwrap_or(0) as u32;
-            // Funding outputs for our commitment.
-            if let Some(parts) = tx.pq_parts() {
-                for (j, out) in parts.outputs().iter().enumerate() {
-                    if out.commitment() == &commitment {
-                        if let Some(outpoint) = pq_outpoint(tx.txid(), vout_count as usize, j) {
-                            coins.push(PqCoin {
-                                txid: txid_display.clone(),
-                                outpoint_n: outpoint.n(),
-                                value_zat: out.value().into_u64(),
-                                height: row.height,
-                                spent: false,
-                                spent_by: None,
-                            });
-                            funding.push((txid_display.clone(), bytes.clone(), vec![outpoint.n()]));
-                        }
-                    }
-                }
-                // Spends referencing any outpoint in this window.
-                for input in parts.inputs() {
-                    let op = input.prevout();
-                    let txid_bytes: &[u8] = op.hash();
-                    let mut rev = txid_bytes.to_vec();
-                    rev.reverse();
-                    spent_outpoints.insert((to_hex(&rev), op.n()), txid_display.clone());
-                }
-            }
-        }
-        let mut spendable = 0u64;
-        let mut funding_hex_out: Vec<String> = Vec::new();
-        for coin in coins.iter_mut() {
-            if let Some(spender) = spent_outpoints.get(&(coin.txid.clone(), coin.outpoint_n)) {
-                coin.spent = true;
-                coin.spent_by = Some(spender.clone());
-            } else {
-                spendable = spendable.saturating_add(coin.value_zat);
-                if let Some((_, bytes, _)) = funding.iter().find(|(t, _, _)| t == &coin.txid) {
-                    funding_hex_out.push(to_hex(bytes));
-                }
-            }
-        }
-        Ok(serde_json::to_string(&PqScanResult {
-            coins,
-            spendable_zat: spendable,
-            funding_txs_hex: funding_hex_out,
-        })
-        .map_err(|e| failed(format!("pq scan encode: {e}")))?)
+    fn pq_activation(&self) -> Result<u32> {
+        self.network()
+            .activation_height(NetworkUpgrade::Nu8)
+            .map(u32::from)
+            .ok_or_else(|| failed("pq_nu8_inactive: NU8 is not scheduled on this network"))
     }
 
-    /// Rebuild the selected input set from scan output and propose the
-    /// payment. Mirrors the native quote flow; only PQ-coin inputs are
+    /// Watch one receiver commitment and return the next block to read for it. A new
+    /// commitment starts at NU8 activation, whatever the wallet's birthday.
+    pub fn pq_watch(&mut self, commitment_hex: &str) -> Result<u32> {
+        let activation = self.pq_activation()?;
+        let wanted = PqLedger::watching([commitment_hex.trim().to_owned()])
+            .ok_or_else(|| failed("pq commitment encoding"))?;
+        let ledger = match self.pq_ledger.take() {
+            Some(current) if current.same_watch(&wanted) => current,
+            _ => wanted,
+        };
+        Ok(self.pq_ledger.insert(ledger).next_height(activation))
+    }
+
+    /// Read PQ inputs and outputs from compact blocks (length-delimited) and return the
+    /// next block to read. Only pass blocks from a server that states it fills in the PQ
+    /// fields; one without them looks the same as a range without payments.
+    pub fn apply_pq_blocks(&mut self, blob: &[u8]) -> Result<u32> {
+        let activation = self.pq_activation()?;
+        let blocks = decode_blocks(blob)?;
+        let mut ledger = self
+            .pq_ledger
+            .take()
+            .ok_or_else(|| failed("pq_incomplete: no receiver is watched"))?;
+        let result = ledger.apply(&blocks, activation, self.scanned_height(), |height| {
+            self.hash_at(height).map(str::to_owned)
+        });
+        // Coverage below the retained block hashes is not tied to this wallet's chain.
+        // If the next blocks do not fit it, only a fresh read can recover.
+        if result.is_err()
+            && ledger
+                .coverage()
+                .is_some_and(|c| self.hash_at(c.height) != Some(&c.hash))
+        {
+            ledger.reset();
+        }
+        let next = ledger.next_height(activation);
+        self.pq_ledger = Some(ledger);
+        result.map(|()| next)
+    }
+
+    /// The ledger, if it watches `commitment` and has read every scanned block. Anything
+    /// else is an error, so a partial read can never pass for an empty balance.
+    fn pq_complete_ledger(&self, commitment_hex: &str) -> Result<&PqLedger> {
+        let activation = self.pq_activation()?;
+        self.pq_ledger
+            .as_ref()
+            .filter(|l| {
+                l.watches(commitment_hex)
+                    && self.scanned_height() >= activation
+                    && l.complete_through(activation, self.scanned_height())
+            })
+            .ok_or_else(|| failed("pq_incomplete: not every block has been checked"))
+    }
+
+    /// Every coin of the watched commitment, spent or not. Fails with `pq_incomplete`
+    /// until each scanned block since NU8 has been read. Needs no key material.
+    pub fn pq_coins(&self, commitment_hex: &str) -> Result<String> {
+        let ledger = self.pq_complete_ledger(commitment_hex.trim())?;
+        let (mature, immature) = ledger.coinbase_zat(self.scanned_height());
+        serde_json::to_string(&PqCoins {
+            spendable_zat: ledger.spendable().map(|c| c.value_zat).sum(),
+            coinbase_zat: mature + immature,
+            height: self.scanned_height(),
+            coins: ledger
+                .coins()
+                .iter()
+                .map(|c| PqCoinRow {
+                    spent: c.spent_by.is_some(),
+                    coin: c.clone(),
+                })
+                .collect(),
+        })
+        .map_err(|e| failed(format!("pq coins encode: {e}")))
+    }
+
+    /// Select every spendable coin of the ledger and propose the payment. Values and
+    /// commitments come from the compact blocks this wallet accepted. The v7 signature
+    /// hash commits to them, so a server that lied about a coin gets a payment the
+    /// network refuses, never one that pays a different fee. Mirrors the native quote flow; only PQ-coin inputs are
     /// selected (wasm v1 does not mix in legacy UTXOs).
     fn pq_propose(
         &self,
         mnemonic: &str,
         to: &str,
         amount_zat: u64,
-        scan: &PqScanResult,
         target: BlockHeight,
     ) -> Result<(
         zcash_client_backend::pq_transparent::payment::QuotedPayment,
-        Vec<Transaction>,
+        usize,
         zakura_pq_keys::PqPublicKeyRecord,
     )> {
         let recipient = crate::pq_recipient::resolve_pq_recipient(&self.network(), target, to)?;
@@ -320,37 +297,15 @@ impl crate::web::WebWallet {
             *receiver.commitment()
         };
         let mut selected: Vec<SelectedCoin> = Vec::new();
-        let mut funding: Vec<Transaction> = Vec::new();
-        let mut funding_iter = scan.funding_txs_hex.iter();
-        for coin in scan.coins.iter().filter(|c| !c.spent) {
-            let tx_hex = funding_iter
-                .next()
-                .ok_or_else(|| failed("pq funding transaction missing"))?;
-            let bytes = unhex(tx_hex)?;
-            let tx = parse_tx(&bytes, &self.network(), target)?;
-            if tx.txid().to_string() != coin.txid {
-                return Err(failed("pq funding order mismatch: rescan before sending"));
-            }
-            let parts = tx
-                .pq_parts()
-                .ok_or_else(|| failed("pq funding has no outputs"))?;
-            let vout_count = tx.transparent_bundle().map(|b| b.vout.len()).unwrap_or(0);
-            let j = coin
-                .outpoint_n
-                .checked_sub(vout_count as u32)
-                .ok_or_else(|| failed("pq outpoint mismatch"))? as usize;
-            let pq_out = *parts
-                .outputs()
-                .get(j)
-                .ok_or_else(|| failed("pq outpoint outside outputs"))?;
-            if pq_out.commitment() != &commitment {
-                return Err(failed("pq coin commitment mismatch"));
-            }
-            let outpoint = pq_outpoint(tx.txid(), vout_count, j)
-                .ok_or_else(|| failed("pq outpoint overflow"))?;
+        for coin in self.pq_complete_ledger(&to_hex(&commitment))?.spendable() {
+            let mut txid: [u8; 32] = unhex(&coin.txid)?
+                .try_into()
+                .map_err(|_| failed("pq coin transaction id"))?;
+            txid.reverse();
+            let value = Zatoshis::from_u64(coin.value_zat).map_err(|_| failed("pq coin value"))?;
             selected.push(SelectedCoin::PqTransparent {
-                outpoint,
-                coin: pq_out,
+                outpoint: OutPoint::new(txid, coin.outpoint_n),
+                coin: PqTxOut::new(value, ParameterSet::Bonsai, commitment),
                 public_key: key.public_key,
                 origin: KeyOrigin::new(
                     zip32::fingerprint::SeedFingerprint::from_seed(seed.expose_secret())
@@ -367,7 +322,6 @@ impl crate::web::WebWallet {
                     key.origin.policy.profile.code(),
                 ),
             });
-            funding.push(tx);
         }
         if selected.is_empty() {
             return Err(failed("pq_insufficient_funds"));
@@ -398,7 +352,7 @@ impl crate::web::WebWallet {
             &rule,
         )
         .map_err(|e| failed(format!("pq_quote: {e:?}")))?;
-        Ok((quote, funding, key))
+        Ok((quote, selected.len(), key))
     }
 
     /// Quote a PQ transparent payment. Returns amounts for review plus the
@@ -408,19 +362,16 @@ impl crate::web::WebWallet {
         mnemonic: &str,
         to: &str,
         amount_zat: u64,
-        scan_json: &str,
         target_height: u32,
     ) -> Result<String> {
         let target = BlockHeight::from_u32(target_height);
         check_nu8(&self.network(), target)?;
-        let scan: PqScanResult =
-            serde_json::from_str(scan_json).map_err(|_| failed("pq scan encoding"))?;
-        let (quote, _funding, _key) = self.pq_propose(mnemonic, to, amount_zat, &scan, target)?;
+        let (quote, input_count, _key) = self.pq_propose(mnemonic, to, amount_zat, target)?;
         Ok(serde_json::to_string(&serde_json::json!({
             "recipientZat": quote.recipient_value.into_u64(),
             "changeZat": quote.change_value.into_u64(),
             "feeZat": quote.fee.into_u64(),
-            "inputCount": scan.coins.iter().filter(|c| !c.spent).count(),
+            "inputCount": input_count,
             "sendMax": amount_zat == 0,
             "pcztHex": to_hex(&quote.pczt.serialize()),
         }))
@@ -972,23 +923,19 @@ impl crate::web::WebWallet {
         mnemonic: &str,
         to: &str,
         amount_zat: u64,
-        scan_json: &str,
         target_height: u32,
     ) -> Result<String> {
         use pczt::v3;
         let target = BlockHeight::from_u32(target_height);
         check_nu8(&self.network(), target)?;
-        let scan: PqScanResult =
-            serde_json::from_str(scan_json).map_err(|_| failed("pq scan encoding"))?;
-        let (quote, funding, key) = self.pq_propose(mnemonic, to, amount_zat, &scan, target)?;
+        let (quote, _, key) = self.pq_propose(mnemonic, to, amount_zat, target)?;
         let seed = seed_from_mnemonic(mnemonic)?;
         let request_pczt = v3::Pczt::parse(&quote.pczt.serialize(), &self.network(), target)
             .map_err(|e| failed(format!("pq pczt: {e:?}")))?;
         let mut reply = v3::Pczt::parse(&quote.pczt.serialize(), &self.network(), target)
             .map_err(|e| failed(format!("pq pczt: {e:?}")))?;
-        reply
-            .verify_spent_coins(&funding)
-            .map_err(|e| failed(format!("pq coins verification: {e:?}")))?;
+        // `verify_spent_coins` is not called: it needs the full funding transactions,
+        // and asking for one by ID would name this wallet's coins to the server.
         // Shielded outputs of the payment are proven here, in the same session
         // as the signatures: the wallet plays the IO Finalizer and Prover
         // roles before signing, exactly as the upstream shielding reference
@@ -1025,13 +972,10 @@ impl crate::web::WebWallet {
             })
             .map_err(|e| failed(format!("pq signing: {e:?}")))?;
         // Combine request and signed reply, finalize the PQ spends, extract the
-        // authorized transaction. Mirrors sqlite `store_signed_..` exactly.
+        // authorized transaction. Mirrors sqlite `store_signed_..`.
         let tx = request_pczt
             .combine(reply)
-            .and_then(|combined| {
-                combined.verify_spent_coins(&funding)?;
-                combined.finalize()
-            })
+            .and_then(|combined| combined.finalize())
             .and_then(|signed| signed.extract())
             .map_err(|e| failed(format!("pq finalize: {e:?}")))?;
         let mut bytes = Vec::new();
@@ -1055,7 +999,12 @@ mod tests {
     use super::*;
     use crate::keys::account_from_mnemonic;
     use crate::keys::REGTEST_FAUCET_MNEMONIC;
+    use crate::pq_ledger::tests::encode;
+    use crate::pq_ledger::{PqBlock, PqIn, PqOut, PqTx};
     use crate::web::WebWallet;
+    use zcash_client_backend::data_api::read_history_transaction;
+    use zcash_primitives::transaction::Transaction;
+    use zcash_protocol::consensus::BranchId;
 
     /// Real NU8 regtest history of the faucet wallet's index-0 PQ receiver,
     /// captured from zingod `GetTaddressTransactions` at tip 243: the first
@@ -1120,78 +1069,285 @@ mod tests {
         WebWallet::from_account(acct, 1).unwrap()
     }
 
+    fn history() -> Vec<(u32, Transaction)> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Row {
+            height: u32,
+            tx_hex: String,
+        }
+        let rows: Vec<Row> = serde_json::from_str(HISTORY_JSON).unwrap();
+        rows.into_iter()
+            .map(|row| {
+                let raw = unhex(&row.tx_hex).unwrap();
+                (
+                    row.height,
+                    read_history_transaction(&raw, BranchId::Nu8).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    /// The PQ part of a compact transaction, as an indexer fills it in.
+    fn compact(tx: &Transaction) -> PqTx {
+        let parts = tx.pq_parts().unwrap();
+        let legacy = tx.transparent_bundle().map_or(0, |b| b.vout.len()) as u32;
+        PqTx {
+            index: 1,
+            txid: tx.txid().as_ref().to_vec(),
+            pq_vin: parts
+                .inputs()
+                .iter()
+                .map(|i| PqIn {
+                    prevout_txid: i.prevout().hash().to_vec(),
+                    prevout_index: i.prevout().n(),
+                })
+                .collect(),
+            pq_vout: parts
+                .outputs()
+                .iter()
+                .zip(legacy..)
+                .map(|(o, index)| PqOut {
+                    value: o.value().into_u64(),
+                    format: o.format().into(),
+                    scheme: o.scheme().into(),
+                    commitment: o.commitment().to_vec(),
+                    index,
+                })
+                .collect(),
+        }
+    }
+
+    /// PQ blocks matching the empty chain of `extend_chain`, with the live history.
+    fn pq_blocks(range: std::ops::RangeInclusive<u32>) -> Vec<PqBlock> {
+        let history = history();
+        range
+            .map(|height| {
+                let block = empty_block(height.into(), vec![]);
+                PqBlock {
+                    height: block.height,
+                    hash: block.hash,
+                    prev_hash: empty_block(u64::from(height) - 1, vec![]).hash,
+                    vtx: history
+                        .iter()
+                        .filter(|(h, _)| *h == height)
+                        .map(|(_, tx)| compact(tx))
+                        .collect(),
+                }
+            })
+            .collect()
+    }
+
+    fn receiver(w: &WebWallet) -> serde_json::Value {
+        serde_json::from_str(&w.pq_receiver_encoded(REGTEST_FAUCET_MNEMONIC, 242).unwrap()).unwrap()
+    }
+
+    fn commitment(w: &WebWallet) -> String {
+        receiver(w)["commitmentHex"].as_str().unwrap().to_owned()
+    }
+
+    /// A wallet scanned to 241 that has read every PQ block, so 242 is the target.
+    fn scanned_wallet() -> WebWallet {
+        let mut w = wallet();
+        extend_chain(&mut w, 241);
+        let commitment = commitment(&w);
+        assert_eq!(w.pq_watch(&commitment).unwrap(), 200);
+        assert_eq!(
+            w.apply_pq_blocks(&encode(&pq_blocks(200..=241))).unwrap(),
+            242
+        );
+        w
+    }
+
+    fn assert_incomplete(w: &WebWallet) {
+        let to = receiver(w)["unifiedAddress"].as_str().unwrap().to_owned();
+        for result in [
+            w.pq_coins(&commitment(w)),
+            w.pq_quote(REGTEST_FAUCET_MNEMONIC, &to, 1, 242),
+            w.pq_sign(REGTEST_FAUCET_MNEMONIC, &to, 1, 242),
+        ] {
+            assert!(result.unwrap_err().to_string().contains("pq_incomplete"));
+        }
+    }
+
     #[test]
     fn pq_scan_matches_live_chain_coins() {
-        let w = wallet();
-        let receiver: serde_json::Value =
-            serde_json::from_str(&w.pq_receiver_encoded(REGTEST_FAUCET_MNEMONIC, 242).unwrap())
-                .unwrap();
-        let commitment = receiver["commitmentHex"].as_str().unwrap();
-        assert!(
-            receiver["unifiedAddress"]
-                .as_str()
-                .unwrap()
-                .starts_with("t"),
-            "pq-only rev2 ua"
-        );
+        let w = scanned_wallet();
+        let commitment = commitment(&w);
+        assert!(receiver(&w)["unifiedAddress"]
+            .as_str()
+            .unwrap()
+            .starts_with('t'));
         let scan: serde_json::Value =
-            serde_json::from_str(&w.pq_scan(commitment, HISTORY_JSON).unwrap()).unwrap();
+            serde_json::from_str(&w.pq_coins(&commitment).unwrap()).unwrap();
         let coins = scan["coins"].as_array().unwrap();
-        assert_eq!(
-            coins.len(),
-            4,
-            "four commitment-matching outputs across the fixture: {scan}"
-        );
-        let spent: Vec<_> = coins
-            .iter()
-            .filter(|c| c["spent"].as_bool().unwrap())
-            .collect();
-        let unspent: Vec<_> = coins
-            .iter()
-            .filter(|c| !c["spent"].as_bool().unwrap())
-            .collect();
-        assert_eq!(spent.len(), 2);
-        assert_eq!(unspent.len(), 2);
+        assert_eq!(coins.len(), 4, "{scan}");
+        let unspent: Vec<_> = coins.iter().filter(|c| c["spent"] == false).collect();
         // Both live coins are the outputs of the h241 self-funding: the 1 ZEC
         // payment output plus its spent-key change output.
+        assert_eq!(unspent.len(), 2);
         for coin in &unspent {
-            assert_eq!(coin["height"].as_u64().unwrap(), 241);
+            assert_eq!(coin["height"], 241);
             assert_eq!(
-                coin["txid"].as_str().unwrap(),
+                coin["txid"],
                 "7e42b9997f83a5807505098db75c3cbf3bee2a909e6c45c50e6d0615dd61080e"
             );
         }
-        let values: Vec<u64> = unspent
-            .iter()
-            .map(|c| c["valueZat"].as_u64().unwrap())
-            .collect();
-        assert!(
-            values.contains(&100_000_000) && values.contains(&89_976_000),
-            "{values:?}"
+        assert_eq!(scan["spendableZat"], 189_976_000);
+        assert_eq!(scan["height"], 241);
+    }
+
+    #[test]
+    fn pq_coins_are_never_reported_from_a_partial_read() {
+        let mut w = wallet();
+        extend_chain(&mut w, 241);
+        assert_incomplete(&w);
+        let own = commitment(&w);
+        w.pq_watch(&own).unwrap();
+        assert_incomplete(&w);
+        w.apply_pq_blocks(&encode(&pq_blocks(200..=230))).unwrap();
+        assert_incomplete(&w);
+        // One new block makes a finished read incomplete again.
+        w.apply_pq_blocks(&encode(&pq_blocks(231..=241))).unwrap();
+        assert!(w.pq_coins(&own).is_ok());
+        extend_chain(&mut w, 242);
+        assert_incomplete(&w);
+        // Another commitment has its own history, back to NU8.
+        assert_eq!(w.pq_watch(&"11".repeat(32)).unwrap(), 200);
+        assert!(w.pq_coins(&own).is_err());
+    }
+
+    /// Snapshots from before this field, or saved again by an older build that dropped it,
+    /// load normally and read the PQ blocks again. Shielded state is untouched.
+    #[test]
+    fn a_snapshot_without_pq_data_rescans_once() {
+        let w = scanned_wallet();
+        let own = commitment(&w);
+        let kept = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+        assert_eq!(kept.pq_coins(&own).unwrap(), w.pq_coins(&own).unwrap());
+
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&w.to_snapshot().unwrap()).unwrap();
+        assert_eq!(
+            json["version"], 4,
+            "older builds still accept this snapshot"
         );
-        assert_eq!(scan["spendableZat"].as_u64().unwrap(), 189_976_000);
+        assert!(json.as_object_mut().unwrap().remove("pqLedger").is_some());
+        let stripped = serde_json::to_vec(&json).unwrap();
+        let mut old = WebWallet::from_snapshot(&stripped).unwrap();
+        assert_eq!(old.scanned_height(), 241);
+        assert!(!String::from_utf8(old.to_snapshot().unwrap())
+            .unwrap()
+            .contains("pqLedger"));
+        assert_incomplete(&old);
+        assert_eq!(old.pq_watch(&own).unwrap(), 200, "one scan from NU8");
+        old.apply_pq_blocks(&encode(&pq_blocks(200..=241))).unwrap();
+        assert_eq!(old.pq_coins(&own).unwrap(), w.pq_coins(&own).unwrap());
+        assert_eq!(old.pq_watch(&own).unwrap(), 242, "and only one");
+
+        // Damaged coverage is dropped, never trusted, and never blocks the wallet.
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&w.to_snapshot().unwrap()).unwrap();
+        json["pqLedger"]["coverage"]["hash"] = "ab".repeat(32).into();
+        let mut damaged = WebWallet::from_snapshot(&serde_json::to_vec(&json).unwrap()).unwrap();
+        assert_incomplete(&damaged);
+        assert_eq!(damaged.pq_watch(&own).unwrap(), 200);
+    }
+
+    #[test]
+    fn pq_coins_follow_a_wallet_rewind_and_reset() {
+        let mut w = scanned_wallet();
+        let own = commitment(&w);
+        w.rewind_to_height(230).unwrap();
+        let scan: serde_json::Value = serde_json::from_str(&w.pq_coins(&own).unwrap()).unwrap();
+        assert_eq!(scan["coins"].as_array().unwrap().len(), 2);
+        // The h241 payment spent the h224 change, so dropping it frees that coin.
+        assert_eq!(scan["spendableZat"], 189_986_000);
+        w.rewind_to_height(222).unwrap();
+        let scan: serde_json::Value = serde_json::from_str(&w.pq_coins(&own).unwrap()).unwrap();
+        assert_eq!(scan["spendableZat"], 50_000_000, "the h224 spend is undone");
+        w.reset_scan();
+        assert!(w.pq_coins(&own).is_err());
+        assert_eq!(w.pq_watch(&own).unwrap(), 200);
+    }
+
+    /// The payment is signed from compact blocks alone. Its inputs must then verify, with
+    /// the consensus code, against the outputs of the real funding transaction.
+    #[test]
+    fn pq_sign_needs_no_funding_transaction() {
+        let spent_outputs = |tx: &Transaction| -> Vec<PqTxOut> {
+            let history = history();
+            tx.pq_parts()
+                .unwrap()
+                .inputs()
+                .iter()
+                .map(|input| {
+                    let point = input.prevout();
+                    let (_, funding) = history
+                        .iter()
+                        .find(|(_, t)| t.txid().as_ref() == point.hash())
+                        .unwrap();
+                    let legacy = funding.transparent_bundle().map_or(0, |b| b.vout.len());
+                    funding.pq_parts().unwrap().outputs()[point.n() as usize - legacy]
+                })
+                .collect()
+        };
+        let sign = |w: &WebWallet| {
+            let to = receiver(w)["unifiedAddress"].as_str().unwrap().to_owned();
+            let signed = w
+                .pq_sign(REGTEST_FAUCET_MNEMONIC, &to, 150_000_000, 242)
+                .unwrap();
+            read_history_transaction(&signed_bytes(&signed), BranchId::Nu8).unwrap()
+        };
+        let tx = sign(&scanned_wallet());
+        let coins = spent_outputs(&tx);
+        assert_eq!(coins.len(), 2);
+        let prepared = tx.prepare_pq_inputs(&[], &coins).unwrap();
+        for index in 0..coins.len() {
+            prepared.verify(index).unwrap();
+        }
+
+        // The signature commits to the coin value from the compact block: with a wrong
+        // one, the network refuses the payment instead of taking a different fee.
+        let mut w = wallet();
+        extend_chain(&mut w, 241);
+        w.pq_watch(&commitment(&w)).unwrap();
+        let mut blocks = pq_blocks(200..=241);
+        blocks.last_mut().unwrap().vtx[0].pq_vout[0].value += 1_000;
+        w.apply_pq_blocks(&encode(&blocks)).unwrap();
+        let tx = sign(&w);
+        assert!(tx.prepare_pq_inputs(&[], &spent_outputs(&tx)).is_err());
+        // With the claimed value itself, each signature is valid: value is the only fault.
+        let mut claimed = spent_outputs(&tx);
+        for coin in &mut claimed {
+            if coin.value().into_u64() == 100_000_000 {
+                *coin = PqTxOut::new(
+                    Zatoshis::const_from_u64(100_001_000),
+                    ParameterSet::Bonsai,
+                    *coin.commitment(),
+                );
+            }
+        }
+        let prepared = tx.prepare_pq_inputs(&[], &claimed).unwrap();
+        prepared.verify(0).unwrap();
     }
 
     #[test]
     fn pq_quote_and_sign_round_trip_live_fixture() {
-        let w = wallet();
-        let receiver: serde_json::Value =
-            serde_json::from_str(&w.pq_receiver_encoded(REGTEST_FAUCET_MNEMONIC, 242).unwrap())
-                .unwrap();
-        let commitment = receiver["commitmentHex"].as_str().unwrap().to_string();
-        let scan_json = w.pq_scan(&commitment, HISTORY_JSON).unwrap();
+        let w = scanned_wallet();
+        let receiver = receiver(&w);
         // Pay 0.5 ZEC back to our own PQ-only address: receiver-type check and
         // change math both exercise the real proposal path.
         let to = receiver["unifiedAddress"].as_str().unwrap().to_string();
         let quote: serde_json::Value = serde_json::from_str(
-            &w.pq_quote(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, &scan_json, 242)
+            &w.pq_quote(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, 242)
                 .unwrap(),
         )
         .unwrap();
         assert_eq!(quote["recipientZat"].as_u64().unwrap(), 50_000_000);
         assert!(quote["pcztHex"].as_str().unwrap().len() > 200);
         let signed: serde_json::Value = serde_json::from_str(
-            &w.pq_sign(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, &scan_json, 242)
+            &w.pq_sign(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, 242)
                 .unwrap(),
         )
         .unwrap();
@@ -1215,12 +1371,7 @@ mod tests {
 
     #[test]
     fn pq_sign_pays_a_shielded_recipient_with_a_verified_proof() {
-        let w = wallet();
-        let receiver: serde_json::Value =
-            serde_json::from_str(&w.pq_receiver_encoded(REGTEST_FAUCET_MNEMONIC, 242).unwrap())
-                .unwrap();
-        let commitment = receiver["commitmentHex"].as_str().unwrap().to_string();
-        let scan_json = w.pq_scan(&commitment, HISTORY_JSON).unwrap();
+        let w = scanned_wallet();
         // Shield: pay the wallet's own unified address, whose Orchard receiver
         // the resolution must map to an Ironwood output.
         let to = w.unified_address().to_string();
@@ -1234,7 +1385,7 @@ mod tests {
             "test wallet unified address carries an Orchard receiver"
         );
         let quote: serde_json::Value = serde_json::from_str(
-            &w.pq_quote(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, &scan_json, 242)
+            &w.pq_quote(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, 242)
                 .unwrap(),
         )
         .unwrap();
@@ -1244,7 +1395,7 @@ mod tests {
             "quote reports the spent coin count"
         );
         let signed: serde_json::Value = serde_json::from_str(
-            &w.pq_sign(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, &scan_json, 242)
+            &w.pq_sign(REGTEST_FAUCET_MNEMONIC, &to, 50_000_000, 242)
                 .unwrap(),
         )
         .unwrap();
@@ -1260,11 +1411,9 @@ mod tests {
         // verifies against the NU8 circuit's verifying key.
         // Send-max shielding (amount 0) has no transparent change output at
         // all: the recipient receives everything minus the exact fee.
-        let max_quote: serde_json::Value = serde_json::from_str(
-            &w.pq_quote(REGTEST_FAUCET_MNEMONIC, &to, 0, &scan_json, 242)
-                .unwrap(),
-        )
-        .unwrap();
+        let max_quote: serde_json::Value =
+            serde_json::from_str(&w.pq_quote(REGTEST_FAUCET_MNEMONIC, &to, 0, 242).unwrap())
+                .unwrap();
         assert!(max_quote["sendMax"].as_bool().unwrap());
         assert_eq!(max_quote["changeZat"].as_u64().unwrap(), 0);
         assert!(max_quote["recipientZat"].as_u64().unwrap() > 0);
