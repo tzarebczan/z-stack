@@ -167,6 +167,8 @@ jobs:
           pnpm pack:gift-cards
           pnpm pack:solana
           pnpm pack:swaps
+          pnpm pack:aleo
+          pnpm pack:bitcoin
           pnpm bundle:preview
       - name: Outer full-set checksums
         working-directory: artifacts
@@ -177,7 +179,7 @@ jobs:
           sha256sum "z-stack-core-$VERSION.tgz" "z-stack-passkey-$VERSION.tgz" \
             "z-stack-sdk-$VERSION.tgz" "z-stack-base-$VERSION.tgz" \
             "z-stack-gift-cards-$VERSION.tgz" "z-stack-solana-$VERSION.tgz" \
-            "z-stack-swaps-$VERSION.tgz" \
+            "z-stack-swaps-$VERSION.tgz" "z-stack-aleo-$VERSION.tgz" "z-stack-bitcoin-$VERSION.tgz" \
             "z-stack-preview-$VERSION.tgz" > "SHA256SUMS-$short"
           sha256sum --quiet -c "SHA256SUMS-$short"
       - name: Verify the packed assets before publishing

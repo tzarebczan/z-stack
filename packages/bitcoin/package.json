@@ -1,0 +1,60 @@
+{
+  "name": "@z-stack/bitcoin",
+  "version": "0.1.0-alpha.18",
+  "private": true,
+  "description": "Optional Bitcoin wallet for z-stack integrations: BIP-84 accounts, balance scans, fee-reviewed payments and fee bumps",
+  "type": "module",
+  "license": "Apache-2.0",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "@z-stack/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "THIRD_PARTY_LICENSES.txt",
+    "THIRD_PARTY_DEPENDENCIES.json"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/build-package.mjs bitcoin",
+    "typecheck": "tsc --noEmit",
+    "prepack": "node ../../scripts/check-package.mjs bitcoin"
+  },
+  "dependencies": {
+    "@scure/base": "2.5.1",
+    "@scure/bip32": "2.5.0",
+    "@scure/bip39": "2.4.0",
+    "@scure/btc-signer": "2.5.0"
+  },
+  "devDependencies": {
+    "@noble/curves": "2.5.0"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tzarebczan/z-stack.git",
+    "directory": "packages/bitcoin"
+  },
+  "homepage": "https://github.com/tzarebczan/z-stack/tree/main/packages/bitcoin",
+  "bugs": {
+    "url": "https://github.com/tzarebczan/z-stack/issues"
+  }
+}

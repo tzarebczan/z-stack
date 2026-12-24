@@ -13,7 +13,7 @@ function run(command, args, cwd) {
   const result = spawnSync(command, args, { cwd, stdio: "inherit", shell: process.platform === "win32" });
   assert.equal(result.status, 0, `${command} failed to pack distribution`);
 }
-const optionalModes = ['base', 'gift-cards', 'solana', 'swaps', 'aleo'].filter(name => process.argv.includes(`--${name}-only`));
+const optionalModes = ['base', 'gift-cards', 'solana', 'swaps', 'aleo', 'bitcoin'].filter(name => process.argv.includes(`--${name}-only`));
 assert.ok(optionalModes.length <= 1, 'select one optional package');
 const selected = optionalModes[0];
 const names = selected === 'swaps' ? ['solana', 'swaps'] : selected ? [selected] : ['core', 'passkey', 'sdk'];

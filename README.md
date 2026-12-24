@@ -142,6 +142,7 @@ localhost. A Vite development build alone does not configure production headers.
 | [`@z-stack/gift-cards`](packages/gift-cards/README.md) | Optional bearer gifts, encrypted recovery and isolated browser wallets |
 | [`@z-stack/solana`](packages/solana/README.md) | Optional same-phrase SOL/USDC/CYPH wallet and reviewed Jupiter transaction validation |
 | [`@z-stack/swaps`](packages/swaps/README.md) | Durable, resumable NEAR-to-Solana-to-CYPH trade coordination |
+| [`@z-stack/bitcoin`](packages/bitcoin/README.md) | Optional same-phrase Bitcoin wallet: balance scans, reviewed payments and fee bumps |
 | `z-engine` | Zakura-backed wallet engine; native SQLite and browser snapshot stores |
 | `z-wasm` | WASM bindings; single-thread and threaded builds |
 | `z-desktop`, `z-node-launcher` | Native app and node tooling; separate from browser integration |
@@ -196,3 +197,10 @@ account, amount, fee, authority and simulated-balance checks before signing.
 uncertain submissions for reconciliation. A failed second leg leaves the shown
 intermediate SOL/USDC recoverable. Both optional packages install without the
 Zcash engine; their matching preview archives include portable exports and notices.
+
+## Optional Bitcoin wallet
+
+[`@z-stack/bitcoin`](packages/bitcoin/README.md) derives the standard BIP-84 account
+from the existing wallet phrase, reads it from an Esplora API of the application's
+choice, and signs only payments whose coins, fee and change were reviewed. It installs
+without the Zcash engine.

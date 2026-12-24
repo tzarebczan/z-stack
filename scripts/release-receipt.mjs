@@ -96,7 +96,7 @@ export function composeReleaseReceipt({
       "pnpm build:wasm && pnpm build:wasm:mt (fresh, no cache, at the tagged commit tree)",
       "pnpm build:packages",
       "pnpm release:check",
-      "pnpm pack:sdk && pnpm pack:base && pnpm pack:gift-cards && pnpm pack:solana && pnpm pack:swaps && pnpm pack:aleo && pnpm bundle:preview",
+      "pnpm pack:sdk && pnpm pack:base && pnpm pack:gift-cards && pnpm pack:solana && pnpm pack:swaps && pnpm pack:aleo && pnpm pack:bitcoin && pnpm bundle:preview",
       "sha256sum (outer full-set) and inner SHA256SUMS verification",
       "download verification of the published assets, scaffolded browser-wallet install and build",
     ],

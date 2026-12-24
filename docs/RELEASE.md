@@ -289,7 +289,7 @@ tags unchanged. A Cargo workspace version change also changes the WASM
 source fingerprint, so rebuild both engines after the version bump.
 
 From a clean, signed, verified source commit, run the build/check commands above,
-then pack all seven packages and the preview bundle (`bundle:preview` also packs Solana and swaps). The bundle uses the release version in its filename,
+then pack all nine packages and the preview bundle (`bundle:preview` also packs Solana, swaps, Aleo and Bitcoin). The bundle uses the release version in its filename,
 records the source revision in `PREVIEW.json`, and has a matching one-file `.sha256` sidecar. Create the full-set outer checksums in `artifacts/`:
 
 ```sh
@@ -301,7 +301,8 @@ cd artifacts
 sha256sum z-stack-core-0.1.0-alpha.18.tgz z-stack-passkey-0.1.0-alpha.18.tgz \
   z-stack-sdk-0.1.0-alpha.18.tgz z-stack-base-0.1.0-alpha.18.tgz \
   z-stack-gift-cards-0.1.0-alpha.18.tgz z-stack-solana-0.1.0-alpha.18.tgz \
-  z-stack-swaps-0.1.0-alpha.18.tgz \
+  z-stack-swaps-0.1.0-alpha.18.tgz z-stack-aleo-0.1.0-alpha.18.tgz \
+  z-stack-bitcoin-0.1.0-alpha.18.tgz \
   z-stack-preview-0.1.0-alpha.18.tgz > SHA256SUMS-alpha.18
 sha256sum --quiet -c SHA256SUMS-alpha.18
 # macOS: generate with shasum -a 256; verify with shasum -q -a 256 -c SHA256SUMS-alpha.18.
