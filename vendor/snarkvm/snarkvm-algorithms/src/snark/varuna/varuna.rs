@@ -485,12 +485,13 @@ where
             match varuna_version {
                 VarunaVersion::V1 => (None, prover_state, None, verifier_state),
                 VarunaVersion::V2 | VarunaVersion::V3 => {
-                    let (prover_prepare_third_message, prover_state) = AHPForR1CS::<_, SM>::prover_prepare_third_round(
-                        &verifier_first_message,
-                        &verifier_second_msg,
-                        prover_state,
-                        zk_rng,
-                    )?;
+                    let (prover_prepare_third_message, prover_state) =
+                        AHPForR1CS::<_, SM>::prover_prepare_third_round_deferred(
+                            &verifier_first_message,
+                            &verifier_second_msg,
+                            prover_state,
+                            zk_rng,
+                        )?;
 
                     Self::absorb_sums(
                         &prover_prepare_third_message.sums.clone().into_iter().flatten().collect_vec(),

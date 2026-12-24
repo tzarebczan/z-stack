@@ -42,7 +42,7 @@ use snarkvm_utilities::{ExecutionPool, cfg_iter_mut, timing_span};
 use anyhow::{Result, ensure};
 use itertools::Itertools;
 use rand::Rng;
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use rayon::prelude::*;
 
@@ -93,26 +93,41 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         )
         .map_err(AHPError::AnyhowError)?;
 
-        // [z-stack] Later versions computed what these are for in the round before.
-        let assignments = match varuna_version {
-            VarunaVersion::V1 => Self::calculate_assignments(&mut state)?,
-            VarunaVersion::V2 | VarunaVersion::V3 => {
-                state.circuit_specific_states.keys().map(|circuit| (circuit.id, vec![])).collect()
+        let (h_1, x_g_1_sum, msg) = if matches!(varuna_version, VarunaVersion::V2 | VarunaVersion::V3)
+            && state.circuit_specific_states.values().all(|s| s.m_at_alpha_evals.is_some())
+        {
+            Self::calculate_lineval_sumcheck_witness_deferred(
+                &mut state,
+                &third_round_batch_combiners,
+                &eta_a,
+                &eta_b,
+                &eta_c,
+            )?
+        } else {
+            // [z-stack] Later versions computed what these are for in the round before.
+            let assignments = match varuna_version {
+                VarunaVersion::V1 => Self::calculate_assignments(&mut state)?,
+                VarunaVersion::V2 | VarunaVersion::V3 => {
+                    state.circuit_specific_states.keys().map(|circuit| (circuit.id, vec![])).collect()
+                }
+            };
+            for cs in state.circuit_specific_states.values_mut() {
+                cs.z_evals = None;
             }
-        };
-        let matrices = Self::matrices(&state); // [z-stack]
+            let matrices = Self::matrices(&state); // [z-stack]
 
-        let (h_1, x_g_1_sum, msg) = Self::calculate_lineval_sumcheck_witness(
-            &mut state,
-            &third_round_batch_combiners,
-            assignments,
-            matrices,
-            &alpha,
-            &eta_a,
-            &eta_b,
-            &eta_c,
-            varuna_version,
-        )?;
+            Self::calculate_lineval_sumcheck_witness(
+                &mut state,
+                &third_round_batch_combiners,
+                assignments,
+                matrices,
+                &alpha,
+                &eta_a,
+                &eta_b,
+                &eta_c,
+                varuna_version,
+            )?
+        };
 
         #[cfg(debug_assertions)]
         {
@@ -144,6 +159,156 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         assert!(oracles.matches_info(&Self::third_round_polynomial_info(state.max_variable_domain.size())));
 
         Ok((msg, oracles, state))
+    }
+
+    /// [z-stack] Combines the three matrices by `eta_{a,b,c}` and all instances of each circuit by their
+    /// `instance_combiners` before multiplying, then computes the quotient `h_1` and remainder `xg_1` with size-`n`
+    /// transforms instead of three size-`2n` products per instance.
+    fn calculate_lineval_sumcheck_witness_deferred(
+        state: &mut prover::State<F, SM>,
+        third_round_batch_combiners: &BTreeMap<CircuitId, verifier::BatchCombiners<F>>,
+        eta_a: &F,
+        eta_b: &F,
+        eta_c: &F,
+    ) -> Result<(DensePolynomial<F>, DensePolynomial<F>, ThirdMessage<F>)> {
+        let max_variable_domain = state.max_variable_domain;
+        let first_round_oracles = state.first_round_oracles.as_ref().unwrap();
+
+        ensure!(
+            state.circuit_specific_states.len() == third_round_batch_combiners.len(),
+            "[calculate Lineval Sumcheck Witness] Expected {} circuit specific states, but {} were provided.",
+            third_round_batch_combiners.len(),
+            state.circuit_specific_states.len()
+        );
+
+        let mut sums = Vec::with_capacity(state.circuit_specific_states.len());
+        let mut h_1_sum = DensePolynomial::zero();
+        let mut xg_1_sum = DensePolynomial::zero();
+
+        for ((circuit, circuit_specific_state), batch_combiner) in
+            state.circuit_specific_states.iter_mut().zip_eq(third_round_batch_combiners.values())
+        {
+            let variable_domain = circuit_specific_state.variable_domain;
+            let input_domain = circuit_specific_state.input_domain;
+            let [m_a, m_b, m_c] = circuit_specific_state
+                .m_at_alpha_evals
+                .take()
+                .ok_or_else(|| anyhow::anyhow!("Expected m_at_alpha_evals"))?;
+            let z_evals_list = circuit_specific_state
+                .z_evals
+                .take()
+                .ok_or_else(|| anyhow::anyhow!("Expected z_evals"))?;
+            sums.push(circuit_specific_state.prepared_matrix_sums.take().unwrap_or_default());
+
+            let multiplier = if variable_domain.size == max_variable_domain.size {
+                batch_combiner.circuit_combiner
+            } else {
+                batch_combiner.circuit_combiner
+                    * variable_domain.size_as_field_element
+                    * max_variable_domain.size_inv
+            };
+            let (wa, wb, wc) = (multiplier * eta_a, multiplier * eta_b, multiplier * eta_c);
+
+            // Combine M_a, M_b, M_c on variable_domain into one vector of evaluations.
+            let mut m_comb_evals: Vec<F> = m_a
+                .par_iter()
+                .zip_eq(&m_b)
+                .zip_eq(&m_c)
+                .map(|((&a, &b), &c)| wa * a + wb * b + wc * c)
+                .collect();
+            drop((m_a, m_b, m_c));
+
+            // Combine instances on variable_domain (evaluation form) and in coefficient form.
+            let instance_combiners = &batch_combiner.instance_combiners;
+            let mut z_evals_iter = z_evals_list.into_iter().zip_eq(instance_combiners);
+            let (mut z_comb_evals, first_ic) =
+                z_evals_iter.next().ok_or_else(|| anyhow::anyhow!("Expected at least one instance"))?;
+            if !first_ic.is_one() {
+                z_comb_evals.par_chunks_mut(1024).for_each(|c| c.iter_mut().for_each(|v| *v *= *first_ic));
+            }
+            for (z_evals_j, &ic) in z_evals_iter {
+                if ic.is_one() {
+                    z_comb_evals
+                        .par_chunks_mut(1024)
+                        .zip_eq(z_evals_j.par_chunks(1024))
+                        .for_each(|(acc, src)| acc.iter_mut().zip(src).for_each(|(a, b)| *a += b));
+                } else if !ic.is_zero() {
+                    z_comb_evals
+                        .par_chunks_mut(1024)
+                        .zip_eq(z_evals_j.par_chunks(1024))
+                        .for_each(|(acc, src)| acc.iter_mut().zip(src).for_each(|(a, b)| *a += ic * b));
+                }
+            }
+
+            let w_polys = &first_round_oracles.batches[&circuit.id];
+            let x_polys = &circuit_specific_state.x_polys;
+            let mut z_comb_poly = DensePolynomial::zero();
+            for ((w_poly, x_poly), &ic) in w_polys.iter().zip_eq(x_polys).zip_eq(instance_combiners) {
+                let mut z_j = w_poly.0.polynomial().as_dense().unwrap().mul_by_vanishing_poly(input_domain);
+                z_j.coeffs.iter_mut().zip(&x_poly.coeffs).for_each(|(z, x)| *z += x);
+                if ic.is_one() {
+                    z_comb_poly += &z_j;
+                } else if !ic.is_zero() {
+                    z_comb_poly += (ic, &z_j);
+                }
+            }
+
+            // Write M_comb * Z_comb = L + X^n * H = H * (X^n - 1) + (L + H).
+            // Its remainder modulo X^n - 1 is L + H, whose evaluations on C_i are M_comb(h) * Z_comb(h).
+            let mut xg_evals = z_comb_evals;
+            xg_evals
+                .par_chunks_mut(1024)
+                .zip_eq(m_comb_evals.par_chunks(1024))
+                .for_each(|(z, m)| z.iter_mut().zip(m).for_each(|(a, b)| *a *= b));
+            variable_domain.in_order_ifft_in_place_with_pc(&mut xg_evals, &circuit.ifft_precomputation);
+            let xg_1_i = DensePolynomial::from_coefficients_vec(xg_evals);
+
+            // Compute H = (M_comb * Z_comb - (L + H)) / (X^n - 1) via size-n coset transforms.
+            variable_domain.in_order_ifft_in_place_with_pc(&mut m_comb_evals, &circuit.ifft_precomputation);
+            let m_comb_poly = DensePolynomial::from_coefficients_vec(m_comb_evals);
+            let h_1_i = variable_domain.divide_product_by_vanishing_poly(
+                Cow::Owned(m_comb_poly),
+                Cow::Owned(z_comb_poly),
+                &xg_1_i,
+                F::one(),
+                &circuit.fft_precomputation,
+                &circuit.ifft_precomputation,
+            )?;
+
+            let updated_xg_1_i = if variable_domain.size == max_variable_domain.size {
+                xg_1_i
+            } else {
+                let m = variable_domain.size();
+                let n = max_variable_domain.size();
+                ensure!(
+                    m > 0 && m <= n && n.is_multiple_of(m),
+                    "[Returning remainder witness] Source domain {m} does not divide target domain {n}"
+                );
+                ensure!(
+                    xg_1_i.coeffs.len() <= m,
+                    "[Returning remainder witness] Remainder has {} coefficients, expected at most {m}",
+                    xg_1_i.coeffs.len()
+                );
+                let mut coeffs = vec![F::zero(); n];
+                for block in coeffs.chunks_exact_mut(m) {
+                    block[..xg_1_i.coeffs.len()].copy_from_slice(&xg_1_i.coeffs);
+                }
+                DensePolynomial::from_coefficients_vec(coeffs)
+            };
+
+            h_1_sum += &h_1_i;
+            xg_1_sum += &updated_xg_1_i;
+        }
+
+        let mask_poly = first_round_oracles.mask_poly.as_ref();
+        assert_eq!(SM::ZK, mask_poly.is_some());
+        assert_eq!(!SM::ZK, mask_poly.is_none());
+        let mask_poly = &mask_poly.map_or(DensePolynomial::zero(), |p| p.polynomial().into_dense());
+        let (mut h_1_mask, mut xg_1_mask) = mask_poly.divide_by_vanishing_poly(max_variable_domain).unwrap();
+        h_1_sum += &core::mem::take(&mut h_1_mask);
+        xg_1_sum += &core::mem::take(&mut xg_1_mask);
+
+        Ok((h_1_sum, xg_1_sum, ThirdMessage { sums }))
     }
 
     #[allow(clippy::too_many_arguments)]

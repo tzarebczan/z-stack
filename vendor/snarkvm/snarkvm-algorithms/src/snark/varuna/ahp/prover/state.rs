@@ -63,8 +63,20 @@ pub struct CircuitSpecificState<F: PrimeField> {
     /// length of this list must be equal to the batch size.
     pub(super) x_polys: Vec<DensePolynomial<F>>,
 
+    /// Evaluations of the full assignment polynomials `z_{i,j}` on `variable_domain`,
+    /// kept from the first round until the third round so `PrepareThirdRound` can
+    /// compute matrix sums without interpolating or multiplying.
+    pub(in crate::snark) z_evals: Option<Vec<Vec<F>>>,
+
     /// Intermediary polynomials of the row sumcheck.
     pub(in crate::snark) z_m_at_alpha_polys: Option<VecDeque<[DensePolynomial<F>; 3]>>,
+
+    /// [z-stack] Evaluations of `M(alpha, c)` on `variable_domain` for A, B and C,
+    /// kept from `PrepareThirdRound` until `ThirdRound` when `eta_{a,b,c}` are known.
+    pub(in crate::snark) m_at_alpha_evals: Option<[Vec<F>; 3]>,
+
+    /// [z-stack] Matrix sums computed in `PrepareThirdRound`, kept for debug checks in `ThirdRound`.
+    pub(in crate::snark) prepared_matrix_sums: Option<Vec<super::MatrixSums<F>>>,
 
     /// Intermediary polynomials of the matrix sumcheck.
     pub(in crate::snark) a_polys: Option<[LabeledPolynomial<F>; 3]>,
@@ -175,7 +187,10 @@ impl<'a, F: PrimeField, SM: SNARKMode> State<'a, F, SM> {
                     z_a: Some(z_as),
                     z_b: Some(z_bs),
                     z_c: Some(z_cs),
+                    z_evals: None,
                     z_m_at_alpha_polys: None,
+                    m_at_alpha_evals: None,
+                    prepared_matrix_sums: None,
                     a_polys: None,
                     b_polys: None,
                     lhs_polynomials: None,
