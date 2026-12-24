@@ -246,7 +246,7 @@ describe("scanning", () => {
     assert.equal((await scanner.scan({ depth: "recent" })).incoming, 7_000n);
   });
 
-  it("does not ask again about old addresses whose coins are spent", async () => {
+  it("takes turns with old addresses whose coins are spent", async () => {
     const { chain, account, scanner } = wallet();
     for (let index = 0; index < 30; index += 1) chain.fund(account.address(0, index).script, 1_000n);
     const snapshot = await scanner.scan();
@@ -258,8 +258,13 @@ describe("scanning", () => {
     await scanner.scan();
     chain.requests = [];
     assert.equal((await scanner.scan({ depth: "recent" })).total, 0n);
-    // The tip, six receiving addresses around the next one, and three for change.
-    assert.equal(chain.requests.length, 10);
+    // The tip, six receiving addresses around the next one, three for change, and eight old ones.
+    assert.equal(chain.requests.length, 18);
+    // Someone pays one of them again.
+    chain.fund(account.address(0, 20).script, 5_000n, 0);
+    const totals = [];
+    for (let scans = 0; scans < 4; scans += 1) totals.push((await scanner.scan({ depth: "recent" })).total);
+    assert.equal(totals.at(-1), 5_000n);
   });
 
   it("resumes from an earlier scan with few requests, and follows addresses used since", async () => {
@@ -447,7 +452,7 @@ describe("scanning", () => {
     assert.equal((await scanner.scan()).issuable[0], 21);
   });
 
-  it("goes on with a recovery without reading an address twice, also after a failure", async () => {
+  it("goes on with a recovery without reading a used address twice, also after a failure", async () => {
     const { chain, account, scanner } = wallet();
     const watch = (from: number, to: number) => {
       for (let index = from + 1; index <= to; index += 1) account.watch(bitcoinScriptAddress(`0020${index.toString(16).padStart(64, "0")}`)!);
@@ -465,8 +470,22 @@ describe("scanning", () => {
     assert.equal(all.total, 35_000n);
     assert.equal(all.next[2], 41);
     const asked = chain.requests.filter((path) => /^.scripthash.[0-9a-f]{64}$/.test(path));
-    // 20 receiving, 20 change and 61 watched ones. Only those that were under way at the failure were asked for again.
-    assert.ok(asked.length <= 101 + 3 * 8, String(asked.length));
+    // 20 receiving, 20 change and 61 watched ones, and up to 40 unused ones again in each of the two later scans.
+    assert.ok(asked.length <= 101 + 3 * 8 + 80, String(asked.length));
+    const used = new Set(account.watchList.slice(0, 30).map(({ scriptHash }) => `/scripthash/${scriptHash}`));
+    assert.ok(asked.filter((path) => used.has(path)).length <= 30 + 3 * 8);
+  });
+
+  it("finds what was paid beyond the used addresses while a recovery was interrupted", async () => {
+    const { chain, account, scanner } = wallet();
+    for (let index = 1; index <= 60; index += 1) account.watch(bitcoinScriptAddress(`0020${index.toString(16).padStart(64, "0")}`)!);
+    for (let index = 0; index < 5; index += 1) chain.fund(account.watchList[index]!.script, 1_000n);
+    await scanner.scan({ depth: "extend" });
+    chain.fund(account.watchList[20]!.script, 2_000n);
+    chain.fund(account.watchList[38]!.script, 3_000n);
+    const { total, next } = await scanner.scan({ depth: "extend" });
+    assert.equal(total, 10_000n);
+    assert.equal(next[2], 39);
   });
 
   it("keeps the last state when a scan fails, and says why", async () => {

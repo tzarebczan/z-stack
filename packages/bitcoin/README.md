@@ -42,9 +42,9 @@ A scan that fails changes nothing.
 `snapshot.issuable` says how many addresses of each chain you may give out: every scan reads those, and a recovery from
 the phrase finds them even if payments with fewer than six confirmations disappear. `snapshot.receive` keeps to it.
 
-To recover an account with many addresses, use `scan({ depth: "extend" })`. It reads no address twice, so call it again
-after a failure, or after adding watched addresses. After a failure, end with a full scan: an address that was empty in
-the earlier attempt may have been paid since.
+To recover an account with many addresses, use `scan({ depth: "extend" })`. It reads no used address twice, so call it again
+after a failure, or after adding watched addresses. After a failure, end with a full scan: an address that was read in
+the earlier attempt may have been paid again since.
 
 An empty wallet's full scan takes 41 requests. To start faster next time, save `snapshot.next` after a full scan and
 pass it to a new scanner: `scan({ depth: "recent", resume: saved })` reads the used addresses and three more on each
