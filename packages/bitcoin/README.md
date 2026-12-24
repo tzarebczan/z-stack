@@ -42,7 +42,7 @@ A scan that fails changes nothing.
 `snapshot.issuable` says how many addresses of each chain you may give out: every scan reads those, and a recovery from
 the phrase finds them even if payments with fewer than six confirmations disappear. `snapshot.receive` keeps to it.
 
-To recover an account with many addresses, use `scan({ depth: "extend" })`. It reads no used address twice, so call it again
+To recover an account with many addresses, use `scan({ depth: "extend" })`. It goes on after the last used address, so call it again
 after a failure, or after adding watched addresses. After a failure, end with a full scan: an address that was read in
 the earlier attempt may have been paid again since.
 

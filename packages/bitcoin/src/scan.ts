@@ -95,8 +95,8 @@ export interface BitcoinScanOptions {
   /**
    * `full` looks at every address up to the gap limit. `recent`, for frequent refreshes, looks at the
    * addresses that hold coins, were used lately, were skipped or come next, and takes turns with the rest. The first scan is full unless `resume` is given.
-   * `extend` goes on up to the gap limit without reading any used address twice, also after a scan that failed. It is
-   * for the recovery of an account, whose watched addresses may have to be added bit by bit. What it read in an earlier
+   * `extend` goes on up to the gap limit without reading an address twice that comes before a used one, also
+   * after a scan that failed. It is for the recovery of an account, whose watched addresses may have to be added bit by bit. What it read in an earlier
    * attempt may be out of date by then, so a `full` scan has to follow such a recovery before it counts as complete.
    */
   readonly depth?: "full" | "recent" | "extend";
@@ -158,13 +158,18 @@ export class BitcoinScanner {
     const extend = options.depth === "extend";
     // Otherwise nothing is kept from a scan that fails part way through.
     const scripts = extend ? this.scripts : new Map(this.scripts);
+    // What an earlier attempt read up to the last used address. After it, someone may have paid an address since.
+    const passed = new Set(
+      extend ? this.chains().flatMap((chain) => upTo(chain, nextIndex(chain, scripts))).map(({ scriptHash }) => scriptHash) : [],
+    );
+    let revisited = this.revisited;
     const tip = await this.source.tipHeight(signal);
     const checked = new Set<string>();
     const load = async (address: { readonly scriptHash: string }): Promise<boolean> => {
       if (signal.aborted) throw new BitcoinError("cancelled");
       checked.add(address.scriptHash);
       const earlier = scripts.get(address.scriptHash);
-      if (extend && earlier?.used) return true;
+      if (extend && earlier && (earlier.used || passed.has(address.scriptHash))) return earlier.used;
       let stats = await this.source.scriptStats(address.scriptHash, signal);
       const known = scripts.get(address.scriptHash);
       const used = stats.confirmed + stats.unconfirmed > 0;
@@ -196,7 +201,9 @@ export class BitcoinScanner {
 
     try {
       if (this.complete && options.depth === "recent") {
-        await inParallel(this.nextToRevisit(scripts), read);
+        const old = this.nextToRevisit(scripts);
+        await inParallel(old, read);
+        revisited += old.length;
         // What is found may move the end of a chain, and the addresses after it are given out next.
         for (;;) {
           const unread = this.recentAddresses(scripts).filter(({ scriptHash }) => !checked.has(scriptHash));
@@ -214,6 +221,7 @@ export class BitcoinScanner {
 
     const snapshot = summarize(this.account, this.chains(), scripts, options.pending ?? [], tip);
     this.scripts = scripts;
+    this.revisited = revisited;
     this.complete = true;
     return snapshot;
   }
@@ -227,12 +235,8 @@ export class BitcoinScanner {
   /** Some of the used addresses that `recentAddresses` leaves out. */
   private nextToRevisit(scripts: ReadonlyMap<string, ScriptState>): ScannedAddress[] {
     const recent = new Set(this.recentAddresses(scripts));
-    const old = this.chains().flatMap((chain) =>
-      Array.from({ length: nextIndex(chain, scripts) }, (_, index) => chain(index)).filter((address) => !!address && !recent.has(address)),
-    ) as ScannedAddress[];
-    const turn = Array.from({ length: Math.min(REVISITED_ADDRESSES, old.length) }, (_, index) => old[(this.revisited + index) % old.length]!);
-    this.revisited = old.length ? (this.revisited + turn.length) % old.length : 0;
-    return turn;
+    const old = this.chains().flatMap((chain) => upTo(chain, nextIndex(chain, scripts))).filter((address) => !recent.has(address));
+    return Array.from({ length: Math.min(REVISITED_ADDRESSES, old.length) }, (_, index) => old[(this.revisited + index) % old.length]!);
   }
 
   private recentAddresses(scripts: ReadonlyMap<string, ScriptState>): ScannedAddress[] {
@@ -255,6 +259,10 @@ export class BitcoinScanner {
 type ScannedAddress = BitcoinAddress | WatchedBitcoinAddress;
 /** The address at an index. Only the watched ones end. */
 type AddressChain = (index: number) => ScannedAddress | undefined;
+
+function upTo(chain: AddressChain, count: number): ScannedAddress[] {
+  return Array.from({ length: count }, (_, index) => chain(index)).filter((address) => !!address);
+}
 
 /** Reads a chain until `gap` addresses in a row, all of them at `known` or later, are unused. */
 async function readChain(

@@ -260,10 +260,16 @@ describe("scanning", () => {
     assert.equal((await scanner.scan({ depth: "recent" })).total, 0n);
     // The tip, six receiving addresses around the next one, three for change, and eight old ones.
     assert.equal(chain.requests.length, 18);
-    // Someone pays one of them again.
+    // Someone pays one of them again. Scans that fail do not count as its turn.
     chain.fund(account.address(0, 20).script, 5_000n, 0);
     const totals = [];
-    for (let scans = 0; scans < 4; scans += 1) totals.push((await scanner.scan({ depth: "recent" })).total);
+    for (let scans = 0; scans < 4; scans += 1) {
+      let left = 12;
+      chain.intercept = () => (left-- > 0 ? undefined : new Response("busy", { status: 503 }));
+      await assert.rejects(scanner.scan({ depth: "recent" }), fails("network_unavailable"));
+      chain.intercept = undefined;
+      totals.push((await scanner.scan({ depth: "recent" })).total);
+    }
     assert.equal(totals.at(-1), 5_000n);
   });
 
@@ -482,10 +488,15 @@ describe("scanning", () => {
     for (let index = 0; index < 5; index += 1) chain.fund(account.watchList[index]!.script, 1_000n);
     await scanner.scan({ depth: "extend" });
     chain.fund(account.watchList[20]!.script, 2_000n);
+    chain.requests = [];
+    await scanner.scan({ depth: "extend" });
     chain.fund(account.watchList[38]!.script, 3_000n);
+    chain.requests = [];
     const { total, next } = await scanner.scan({ depth: "extend" });
     assert.equal(total, 10_000n);
     assert.equal(next[2], 39);
+    // The tip, 20 receiving, 20 change, 38 watched ones after the last used one, and one history. No gap before it.
+    assert.equal(chain.requests.length, 80);
   });
 
   it("keeps the last state when a scan fails, and says why", async () => {
