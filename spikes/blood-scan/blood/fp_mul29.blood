@@ -1,6 +1,5 @@
 /// Montgomery multiplication for WebAssembly, whose widest multiply is 64x64 to 64 bits.
-/// Nine 29-bit limbs leave room to add a whole column of products before carrying. The two functions
-/// at the end stay out of line: that makes the module a third of the size, for a few percent of speed.
+/// Nine 29-bit limbs leave room to add a whole column of products before carrying.
 namespace zscan
 
 const M29: u64 = 0x1fffffff
@@ -115,7 +114,7 @@ fn reduce29(
     )
 }
 
-@inline(never)
+@inline(always)
 @overflow(wrap)
 fn fp_mul29(x: Fp, y: Fp) -> Fp {
     let x = unpack29(x)
@@ -141,7 +140,7 @@ fn fp_mul29(x: Fp, y: Fp) -> Fp {
     )
 }
 
-@inline(never)
+@inline(always)
 @overflow(wrap)
 fn fp_square29(x: Fp) -> Fp {
     let x = unpack29(x)
@@ -164,4 +163,15 @@ fn fp_square29(x: Fp) -> Fp {
         (x.l7 * x.l8) << 1,
         x.l8 * x.l8,
     )
+}
+
+/// The same out of line, which keeps the module small.
+@inline(never)
+fn fp_mul29_call(x: Fp, y: Fp) -> Fp {
+    fp_mul29(x, y)
+}
+
+@inline(never)
+fn fp_square29_call(x: Fp) -> Fp {
+    fp_square29(x)
 }

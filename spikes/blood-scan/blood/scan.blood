@@ -48,6 +48,7 @@ pub fn blood_scan(pool: u32, keys: [u8], outputs: [u8], mut results: [u8]) -> u3
 }
 
 fn scan_batch(version: u8, ivks: [Digits], outputs: [u8], mut results: [u8]) -> u32 {
+    if ivks.len() == 0 { return 0 }
     // Outputs whose ephemeral key is not a point belong to nobody.
     let points: Vec<Affine> = []
     let indexes: Vec<u64> = []
@@ -59,14 +60,18 @@ fn scan_batch(version: u8, ivks: [Digits], outputs: [u8], mut results: [u8]) -> 
     }
     let windows = Windows.new(points)
     let found: u32 = 0
+    let n = points.len()
+    let secrets: Vec<Affine> = []
     for key in 0..ivks.len() {
-        let secrets = windows.multiply(ivks[key])
-        for j in 0..secrets.len() {
+        if found.to_u64() == n { break }
+        // The two keys of an account at a time, which then share an inversion.
+        if key % 2 == 0 { secrets = windows.multiply(ivks[key..std.num.min(key + 2, ivks.len())]) }
+        for j in 0..n {
             let i = indexes[j]
             // The first key that opens an output keeps it.
             if results[i * RESULT_LEN] != 0 { continue }
             let output = outputs[i * OUTPUT_LEN..(i + 1) * OUTPUT_LEN]
-            let plaintext = decrypt(secrets[j], output)
+            let plaintext = decrypt(secrets[key % 2 * n + j], output)
             if plaintext[0] != version { continue }
             let opened = open_note(version, ivks[key], plaintext, output[0..32], output[32..64], output[64..96])
             if opened is .Some(note) {

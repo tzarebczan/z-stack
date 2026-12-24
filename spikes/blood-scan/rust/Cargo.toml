@@ -14,21 +14,25 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-# Features as z-wasm resolves them. `circuit` only adds the prover, which no scan reaches.
+# Features as z-wasm resolves them, but without `circuit`, which adds the prover.
 orchard = { version = "=7.0.1-rc.3", package = "zakura-orchard", default-features = false, features = ["backend-halo2", "wallet", "zip32-addresses", "std"] }
 zcash_note_encryption = { version = "=7.0.1-rc.3", package = "zakura-note-encryption" }
 
-# Only here for the feature below.
-pasta_curves = { version = "=7.0.1-rc.3", package = "zakura-pasta-curves", optional = true }
+pasta_curves = { version = "=7.0.1-rc.3", package = "zakura-pasta-curves" }
 
 [features]
-# The assembly field that the crates offer and z-engine leaves off, for a comparison with the fastest Rust.
-asm = ["dep:pasta_curves", "pasta_curves/aarch64-asm", "pasta_curves/x86_64-asm"]
+# The assembly field for x86-64, which z-engine leaves off, for a comparison with the fastest Rust.
+asm = ["pasta_curves/x86_64-asm"]
+
+# z-engine gets the assembly field for ARM from halo2-proofs, which a scan does not need.
+[target.'cfg(all(target_arch = "aarch64", target_family = "unix"))'.dependencies]
+pasta_curves = { version = "=7.0.1-rc.3", package = "zakura-pasta-curves", features = ["aarch64-asm"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # The feature only adds a constructor, with which the fixtures seal outputs that no wallet would send.
 zcash_note_encryption = { version = "=7.0.1-rc.3", package = "zakura-note-encryption", features = ["pre-zip-212"] }
 blake2b_simd = "1"
+chacha20 = { version = "0.10", default-features = false, features = ["cipher"] }
 libloading = "0.8"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
