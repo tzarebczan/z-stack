@@ -9,6 +9,8 @@ const SETTLED_CONFIRMATIONS = 6;
 /** Mined coins cannot be spent for this many blocks. */
 const COINBASE_MATURITY = 100;
 const PARALLEL_REQUESTS = 8;
+/** Unused addresses that a `recent` scan looks at on each chain, in case one was paid since. */
+const RECENT_GAP = 3;
 
 export interface BitcoinCoin {
   readonly txid: string;
@@ -50,6 +52,8 @@ export interface BitcoinSnapshot {
   /** The next address nobody has paid yet. */
   readonly receive: BitcoinAddress;
   readonly change: BitcoinAddress;
+  /** How far addresses are used on the receiving and the change chain. Save it for `resume`. */
+  readonly next: readonly [receiving: number, change: number];
   /** IDs of `pending` transactions that the server does not list. Broadcast those again. */
   readonly unlisted: readonly string[];
   /** IDs of `pending` transactions that can no longer confirm: a confirmed one spent the same coins. */
@@ -66,9 +70,14 @@ export interface PendingBitcoinTx {
 export interface BitcoinScanOptions {
   /**
    * `full` looks at every address up to the gap limit. `recent`, for frequent refreshes, looks at the
-   * addresses that hold coins, were used lately or come next. The first scan is always full.
+   * addresses that hold coins, were used lately or come next. The first scan is full unless `resume` is given.
    */
   readonly depth?: "full" | "recent";
+  /**
+   * `next` from an earlier full scan of this account. A first `recent` scan then reads the used addresses and a few
+   * more, not the whole gap. It misses payments to addresses further on, so still scan in full now and then.
+   */
+  readonly resume?: readonly [receiving: number, change: number];
   /** Oldest first. */
   readonly pending?: readonly PendingBitcoinTx[];
   readonly signal?: AbortSignal;
@@ -125,7 +134,9 @@ export class BitcoinScanner {
     if (this.complete && options.depth === "recent") {
       await inParallel(this.recentAddresses(scripts), read);
     } else {
-      await Promise.all(([0, 1] as const).map((chain) => this.readChain(chain, read)));
+      const known = options.depth === "recent" ? options.resume : undefined;
+      const gap = known ? RECENT_GAP : ADDRESS_GAP;
+      await Promise.all(([0, 1] as const).map((chain) => this.readChain(chain, read, gap, known?.[chain])));
     }
 
     const snapshot = summarize(this.account, scripts, options.pending ?? [], tip);
@@ -134,14 +145,20 @@ export class BitcoinScanner {
     return snapshot;
   }
 
-  private async readChain(chain: BitcoinKeychain, read: (address: BitcoinAddress) => Promise<boolean>): Promise<void> {
-    let end = ADDRESS_GAP;
+  /** Reads a chain until `gap` addresses in a row, all of them at `known` or later, are unused. */
+  private async readChain(
+    chain: BitcoinKeychain,
+    read: (address: BitcoinAddress) => Promise<boolean>,
+    gap: number,
+    known = 0,
+  ): Promise<void> {
+    let end = known + gap;
     for (let start = 0; start < end; ) {
       const batch = Array.from({ length: end - start }, (_, offset) => this.account.address(chain, start + offset));
       const used = await inParallel(batch, read);
       start = end;
       const last = used.lastIndexOf(true);
-      if (last >= 0) end = batch[last]!.index + 1 + ADDRESS_GAP;
+      if (last >= 0) end = Math.max(end, batch[last]!.index + 1 + gap);
     }
   }
 
@@ -149,7 +166,7 @@ export class BitcoinScanner {
     const holding = new Set(coinsOf(this.account, transactionsOf(scripts), 0).map((coin) => coin.owner.scriptHash));
     return ([0, 1] as const).flatMap((chain) => {
       const next = nextIndex(this.account, chain, scripts);
-      return Array.from({ length: next + 3 }, (_, index) => this.account.address(chain, index)).filter(
+      return Array.from({ length: next + RECENT_GAP }, (_, index) => this.account.address(chain, index)).filter(
         (address) => address.index >= next - 3 || holding.has(address.scriptHash) || !isSettled(scripts.get(address.scriptHash)),
       );
     });
@@ -266,6 +283,7 @@ function summarize(
     transactions,
     receive: firstUnused(0),
     change: firstUnused(1),
+    next: [nextIndex(account, 0, scripts), nextIndex(account, 1, scripts)],
     ...missing,
   };
 }

@@ -185,6 +185,31 @@ describe("scanning", () => {
     assert.equal((await scanner.scan({ depth: "recent" })).incoming, 7_000n);
   });
 
+  it("resumes from an earlier scan with few requests, and follows addresses used since", async () => {
+    const { chain, account } = wallet();
+    chain.fund(account.address(0, 0).script, 1_000n);
+    chain.fund(account.address(0, 15).script, 2_000n);
+    const full = await new BitcoinScanner(account, chain.source).scan();
+    assert.deepEqual(full.next, [16, 0]);
+
+    // Paid since: the last of the three addresses looked at, then one that only comes into view through it.
+    chain.fund(account.address(0, 18).script, 4_000n);
+    chain.fund(account.address(0, 21).script, 8_000n);
+    chain.requests = [];
+    const scanner = new BitcoinScanner(account, chain.source);
+    const resumed = await scanner.scan({ depth: "recent", resume: full.next });
+    assert.equal(resumed.total, 15_000n);
+    assert.deepEqual(resumed.next, [22, 0]);
+    assert.equal(resumed.receive.index, 22);
+    // The tip, 25 receiving and 3 change addresses, and 4 histories.
+    assert.equal(chain.requests.length, 33);
+
+    // Beyond that only a full scan looks.
+    chain.fund(account.address(0, 30).script, 16_000n);
+    assert.equal((await scanner.scan({ depth: "recent" })).total, 15_000n);
+    assert.equal((await scanner.scan()).total, 31_000n);
+  });
+
   it("does not count immature mining rewards", async () => {
     const { chain, account, scanner } = wallet();
     const txid = chain.fund(account.address(0, 0).script, 50_000n, 5);

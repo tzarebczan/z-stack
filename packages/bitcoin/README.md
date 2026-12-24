@@ -39,6 +39,10 @@ await scanner.scan({ depth: "recent" }); // cheap refresh, for polling
 The first scan looks at every address until 20 in a row are unused. Later ones re-read only addresses that changed.
 A scan that fails changes nothing.
 
+An empty wallet's full scan takes 41 requests. To start faster next time, save `snapshot.next` after a full scan and
+pass it to a new scanner: `scan({ depth: "recent", resume: saved })` reads the used addresses and three more on each
+chain. Do a full scan now and then, in case the same phrase is used in another wallet that is further ahead.
+
 The server sees which addresses are asked for together, along with the caller's IP address. Ask for consent before
 the first request, or put a proxy that you run in between.
 
