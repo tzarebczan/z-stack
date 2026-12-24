@@ -114,7 +114,7 @@ export class BitcoinScanner {
       const settled = known?.transactions.every((tx) => tx.block && tip - tx.block.height + 1 >= SETTLED_CONFIRMATIONS);
       const used = stats.confirmed + stats.unconfirmed > 0;
       if (known?.fingerprint !== stats.fingerprint || !settled) {
-        const transactions = used ? await this.source.scriptTransactions(address.scriptHash, signal) : [];
+        const transactions = used ? await this.source.scriptTransactions(address.scriptHash, stats.confirmed, signal) : [];
         scripts.set(address.scriptHash, { fingerprint: stats.fingerprint, used, transactions });
       }
       return used;

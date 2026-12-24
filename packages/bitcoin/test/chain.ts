@@ -16,6 +16,8 @@ export class TestChain {
   tip = 900_000;
   fees: Record<string, number> = { 1: 12.341, 6: 5, 144: 1.2, 1008: 0.4 };
   requests: string[] = [];
+  /** How many confirmed transactions the server lists at a time. */
+  page = 25;
   /** Replaces the answer of a request, to imitate failing servers. */
   intercept?: (path: string, init?: RequestInit) => Response | Promise<Response> | undefined;
   readonly entries = new Map<string, Entry>();
@@ -110,16 +112,13 @@ export class TestChain {
     if (path === "/blocks/tip/height") return new Response(String(this.tip));
     if (path === "/fee-estimates") return Response.json(this.fees);
     const [, kind, id, rest, , after] = path.split("/");
-    if (kind === "tx") {
-      if (!this.entries.has(id!)) return new Response("Transaction not found", { status: 404 });
-      return rest === "hex" ? new Response(this.entries.get(id!)!.tx.hex) : Response.json(this.describe(id!));
-    }
+    if (kind === "tx" && rest === "hex" && this.entries.has(id!)) return new Response(this.entries.get(id!)!.tx.hex);
     if (kind === "scripthash") {
       const txs = this.touching(id!);
       if (rest === "txs") {
         const confirmed = txs.filter((tx) => tx.status.confirmed);
         const start = after ? confirmed.findIndex((tx) => tx.txid === after) + 1 : 0;
-        return Response.json([...(after ? [] : txs.filter((tx) => !tx.status.confirmed)), ...confirmed.slice(start, start + 25)]);
+        return Response.json([...(after ? [] : txs.filter((tx) => !tx.status.confirmed)), ...confirmed.slice(start, start + this.page)]);
       }
       const stats = (rows: typeof txs) => ({ tx_count: rows.length, funded_txo_sum: 0, spent_txo_sum: 0 });
       return Response.json({

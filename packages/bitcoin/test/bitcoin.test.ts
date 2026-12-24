@@ -160,7 +160,17 @@ describe("scanning", () => {
   it("reads long histories page by page", async () => {
     const { chain, account, scanner } = wallet();
     for (let index = 0; index < 60; index += 1) chain.fund(account.address(0, 0).script, 1_000n, index + 1);
-    assert.equal((await scanner.scan()).total, 60_000n);
+    chain.fund(account.address(0, 0).script, 1_000n, 0);
+    assert.equal((await scanner.scan()).total, 61_000n);
+    chain.page = 10;
+    assert.equal((await new BitcoinScanner(account, chain.source).scan()).total, 61_000n);
+  });
+
+  it("does not report a balance from a history that is cut short", async () => {
+    const { chain, account, scanner } = wallet();
+    for (let index = 0; index < 30; index += 1) chain.fund(account.address(0, 0).script, 1_000n);
+    chain.intercept = (path) => (path.includes("/txs/chain/") ? Response.json([]) : undefined);
+    await assert.rejects(scanner.scan(), fails("invalid_response"));
   });
 
   it("asks little when nothing changed, and still sees new payments", async () => {

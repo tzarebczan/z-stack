@@ -46,10 +46,8 @@ export interface BitcoinFeeRates {
 export interface BitcoinSource {
   tipHeight(signal?: AbortSignal): Promise<number>;
   scriptStats(scriptHash: string, signal?: AbortSignal): Promise<BitcoinScriptStats>;
-  /** Every transaction that touches the script. */
-  scriptTransactions(scriptHash: string, signal?: AbortSignal): Promise<BitcoinTx[]>;
-  /** `null` when the server does not know the transaction. */
-  transaction(txid: string, signal?: AbortSignal): Promise<BitcoinTx | null>;
+  /** Every transaction that touches the script, among them `confirmed` in blocks, as `scriptStats` counted. */
+  scriptTransactions(scriptHash: string, confirmed: number, signal?: AbortSignal): Promise<BitcoinTx[]>;
   /** The raw transaction, as hex. */
   rawTransaction(txid: string, signal?: AbortSignal): Promise<string>;
   feeRates(signal?: AbortSignal): Promise<BitcoinFeeRates>;
@@ -74,8 +72,6 @@ export const MAX_FEE_RATE = 2_000;
 
 const TXID = /^[0-9a-f]{64}$/;
 const HEX = /^(?:[0-9a-f]{2})*$/;
-/** Esplora lists confirmed transactions 25 at a time. */
-const PAGE = 25;
 const MAX_PAGES = 80;
 /** Answers of a node that already has the transaction, in its mempool or in a block. */
 const ALREADY_KNOWN = /txn-already-in-mempool|txn-already-known|already in (?:block ?chain|mempool|utxo set)/i;
@@ -202,27 +198,25 @@ export function createEsploraSource(options: EsploraOptions): BitcoinSource {
       return { confirmed, unconfirmed, fingerprint: [confirmed, unconfirmed, ...sums].join(":") };
     },
 
-    async scriptTransactions(scriptHash, signal) {
+    async scriptTransactions(scriptHash, confirmed, signal) {
       const path = `/scripthash/${matching(scriptHash, TXID)}/txs`;
       const all = new Map<string, BitcoinTx>();
-      let page = list(parse(await get(path, signal))).map(parseTransaction);
-      for (let count = 1; ; count += 1) {
-        const known = all.size;
-        for (const tx of page) all.set(tx.txid, tx);
-        const confirmed = page.filter((tx) => tx.block);
-        if (confirmed.length < PAGE) return [...all.values()];
-        if (all.size === known) invalid();
+      let inBlocks = 0;
+      let next = path;
+      // Servers differ in how many they list at a time, so a short page does not mean that it was the last one.
+      for (let count = 0; ; count += 1) {
         if (count >= MAX_PAGES) throw new BitcoinError("history_too_long");
-        page = list(parse(await get(`${path}/chain/${confirmed.at(-1)!.txid}`, signal))).map(parseTransaction);
+        const page = list(parse(await get(next, signal))).map(parseTransaction);
+        const known = inBlocks;
+        for (const tx of page) {
+          if (tx.block && !all.get(tx.txid)?.block) inBlocks += 1;
+          all.set(tx.txid, tx);
+        }
+        if (inBlocks >= confirmed) return [...all.values()];
+        // Answers that contradict each other, such as after a block was replaced, must not hide coins.
+        if (inBlocks === known) invalid();
+        next = `${path}/chain/${page.filter((tx) => tx.block).at(-1)!.txid}`;
       }
-    },
-
-    async transaction(txid, signal) {
-      const { status, body } = await request(`/tx/${matching(txid, TXID)}`, { method: "GET" }, signal);
-      if (status === 404) return null;
-      if (status !== 200) throw new BitcoinError("network_unavailable", new Error(`HTTP ${status}`));
-      const tx = parseTransaction(parse(body));
-      return tx.txid === txid ? tx : invalid();
     },
 
     async rawTransaction(txid, signal) {
