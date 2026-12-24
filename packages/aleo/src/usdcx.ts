@@ -178,13 +178,21 @@ type ProverTransport = (input: RequestInfo | URL, init?: RequestInit) => Promise
  * attempt, so its result alone cannot tell "the prover rejected this" from "an earlier
  * attempt was broadcast and a retry was then rejected as a duplicate". Counting the
  * POSTs that could have reached the prover removes that ambiguity.
+ *
+ * It also fetches a key before each POST, so `stopped` is asked before every request: whoever
+ * may no longer submit, for example after a lock, starts no further one.
  */
-function createProverLedger(fetchFn: ProverTransport, sdkHeaders: Record<string, string>) {
+function createProverLedger(
+  fetchFn: ProverTransport,
+  sdkHeaders: Record<string, string>,
+  stopped: () => boolean,
+) {
   /** One entry per prove POST: a status, null (sent, no response seen) or -1 (not forwarded). */
   const posts: Array<number | null> = [];
   let used = false;
   const transport: ProverTransport = async (input, rawInit) => {
     used = true;
+    if (stopped()) throw new AleoError("cancelled");
     // The SDK stops sending its own identification headers once a transport is supplied.
     // Put them back so the request is the one the SDK sends by default.
     const headers = new Headers(rawInit?.headers);
@@ -299,14 +307,22 @@ async function executeDelegatedProgram(options: ProgramCall): Promise<string> {
   onProgress?.({ stage: "broadcasting" });
   const fetchFn: ProverTransport =
     options.fetch ?? ((input, init) => globalThis.fetch(input, init));
-  const ledger = createProverLedger(fetchFn, {
-    ...sdkDefaultHeaders(new sdk.AleoNetworkClient(proverUrl)),
-    "X-ALEO-METHOD": "submitProvingRequest",
-  });
+  let halted = false;
+  /** Once stopped, it stays stopped. `maySubmit` is asked first, since it may abort `signal`. */
+  const stopped = () => (halted ||= options.maySubmit?.() === false || signal?.aborted === true);
+  const ledger = createProverLedger(
+    fetchFn,
+    {
+      ...sdkDefaultHeaders(new sdk.AleoNetworkClient(proverUrl)),
+      "X-ALEO-METHOD": "submitProvingRequest",
+    },
+    stopped,
+  );
   const dpsClient = new sdk.AleoNetworkClient(proverUrl, { transport: ledger.transport });
   /**
    * Classifies a failed submission from what was actually sent:
-   * - no prove POST could have reached the prover -> `not_submitted` (safe to retry);
+   * - no prove POST could have reached the prover -> `cancelled` if it was stopped, or else
+   *   `not_submitted` (safe to retry);
    * - exactly one did and the prover answered it with a definite rejection -> `proving_failed`;
    * - anything else -> `submission_unknown`, because a transaction may be on its way.
    */
@@ -318,7 +334,11 @@ async function executeDelegatedProgram(options: ProgramCall): Promise<string> {
       return new AleoError(definite ? "proving_failed" : "submission_unknown", cause, detail);
     }
     const reached = ledger.reached();
-    if (reached.length === 0) return new AleoError("not_submitted", cause, detail);
+    if (reached.length === 0) {
+      return stopped()
+        ? new AleoError("cancelled")
+        : new AleoError("not_submitted", cause, detail);
+    }
     const only = reached.length === 1 ? reached[0] : null;
     if (typeof only === "number" && DEFINITE_PROVER_REJECTION_STATUSES.has(only)) {
       return new AleoError("proving_failed", cause, detail);
@@ -449,7 +469,7 @@ export async function executeUsdcxTransfer(options: {
   signal?: AbortSignal;
   beforeSubmit?: UsdcxBeforeSubmit;
   /**
-   * Asked throughout a transfer proven on this device, last right before each attempt to submit it. Returning `false`
+   * Asked right before each attempt to submit the transfer, and throughout one proven on this device. Returning `false`
    * cancels it if nothing was submitted, and stops further attempts otherwise.
    */
   maySubmit?: () => boolean;
