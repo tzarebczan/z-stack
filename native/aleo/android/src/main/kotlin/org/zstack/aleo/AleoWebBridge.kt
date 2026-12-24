@@ -2,6 +2,8 @@ package org.zstack.aleo
 
 import android.app.ActivityManager
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.webkit.WebView
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewCompat
@@ -19,19 +21,22 @@ import java.io.File
  * @param onActive whether a call is running, on the main thread, for example to keep the screen on
  */
 class AleoWebBridge private constructor(
-    private val webView: WebView,
+    webView: WebView,
     origin: String,
     setupUrl: String,
     threads: Int,
     onActive: (Boolean) -> Unit,
 ) : Closeable {
     private var page: JavaScriptReplyProxy? = null
+
+    /** `webView.post` would wait until the web view is in a window. */
+    private val main = Handler(Looper.getMainLooper())
     private val host = AleoProverHost(
         File(webView.context.cacheDir, "aleo-setup"),
         setupUrl,
         threads,
-        onActive = { active -> webView.post { onActive(active) } },
-    ) { answer -> webView.post { page?.postMessage(answer) } }
+        onActive = { active -> main.post { onActive(active) } },
+    ) { answer -> main.post { page?.postMessage(answer) } }
 
     init {
         val origins = setOf(origin)

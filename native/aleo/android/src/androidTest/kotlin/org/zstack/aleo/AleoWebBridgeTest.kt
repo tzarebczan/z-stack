@@ -35,6 +35,7 @@ class AleoWebBridgeTest {
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
             val name = request.url.path!!.trimStart('/')
             if (name.isEmpty()) return WebResourceResponse("text/html", "utf-8", PAGE.byteInputStream())
+            if (name == "favicon.ico") return WebResourceResponse("image/x-icon", null, "".byteInputStream())
             val type = if (name.endsWith(".js")) "text/javascript" else "application/json"
             return WebResourceResponse(type, "utf-8", instrumentation.context.assets.open(name))
         }

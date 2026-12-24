@@ -48,7 +48,8 @@ class AleoProverHostTest {
 
     private fun load(session: String) {
         send(session, 0, "start", start(19))
-        assertTrue(answer(session, 0).toString(), answers.isEmpty())
+        val started = answer(session, 0)
+        assertTrue(started.toString(), started.has("result"))
         val keys = fixture.getJSONObject("verifyingKeys")
         val programs = fixture.getJSONArray("programs")
         val known = JSONArray(keys.keys().asSequence().map(keys::getString).toList())
