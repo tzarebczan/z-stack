@@ -138,9 +138,10 @@ export function prepareBitcoinPayment({ account, snapshot, recipient, amount, fe
   if (amount < dust) throw new BitcoinError("below_dust");
   const change = bitcoinAddressScript(snapshot.change.address, account.network);
   const inputs: BitcoinCoin[] = [];
+  let available = -amount;
   for (const coin of worthSpending(snapshot.coins, feeRate)) {
     inputs.push(coin);
-    const available = sum(inputs) - amount;
+    available += coin.value;
     const result = available > 0n ? settle(inputs.length, available, [script], change, feeRate) : null;
     if (result) return review(inputs, amount, result.fee, result.vsize, result.change);
   }

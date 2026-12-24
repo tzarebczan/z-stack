@@ -322,6 +322,47 @@ describe("scanning", () => {
     assert.equal((await scanner.scan()).total, 0n);
   });
 
+  it("counts every mature mining reward", async () => {
+    const { chain, account, scanner } = wallet();
+    for (const index of [0, 1]) chain.fund(account.address(0, index).script, 900n, 150);
+    const describe = chain.describe.bind(chain);
+    chain.describe = (id) => {
+      const row = describe(id);
+      return { ...row, vin: row.vin.map((input) => ({ ...input, txid: "00".repeat(32), vout: 0xffffffff, prevout: null })) };
+    };
+    assert.equal((await scanner.scan()).total, 1_800n);
+  });
+
+  it("notices when a block with a payment is replaced by another", async () => {
+    const { chain, account, scanner } = wallet();
+    chain.fund(account.address(0, 0).script, 4_500n, 10);
+    // Much later addresses are in use, so the first one is no longer among the next.
+    for (const index of [5, 10]) chain.fund(account.address(0, index).script, 1_000n, 10);
+    const first = await scanner.scan();
+    const payment = prepareBitcoinPayment({ account, snapshot: first, recipient: RECIPIENT, amount: 4_000n, feeRate: 1 });
+    const { hex: raw, txid } = await sign(payment, { chain, account, scanner });
+    chain.accept(raw);
+    chain.confirm(txid);
+    assert.ok((await scanner.scan({ depth: "recent" })).total < 3_000n);
+    chain.entries.delete(txid);
+    assert.equal((await scanner.scan({ depth: "recent" })).total, 6_500n);
+  });
+
+  it("does not count change of a payment whose own coin is gone", async () => {
+    const { chain, account, scanner } = wallet();
+    chain.fund(account.address(0, 0).script, 50_000n);
+    const first = await scanner.scan();
+    const pay = (snapshot: typeof first) => prepareBitcoinPayment({ account, snapshot, recipient: RECIPIENT, amount: 10_000n, feeRate: 1 });
+    const parent = await sign(pay(first), { chain, account, scanner });
+    chain.accept(parent.hex);
+    const child = await sign(pay(await scanner.scan()), { chain, account, scanner });
+    chain.entries.delete(parent.txid);
+    const orphaned = await scanner.scan({ pending: [{ tx: child.tx }] });
+    assert.equal(orphaned.spendable, 50_000n);
+    assert.deepEqual(orphaned.unlisted, [child.txid]);
+    assert.deepEqual(orphaned.replaced, []);
+  });
+
   it("keeps the last state when a scan fails, and says why", async () => {
     const { chain, account, scanner } = wallet();
     chain.fund(account.address(0, 0).script, 10_000n);

@@ -49,6 +49,7 @@ export {
 export {
   ADDRESS_GAP,
   BitcoinScanner,
+  RECENT_ADDRESS_GAP,
   type BitcoinActivity,
   type BitcoinCoin,
   type BitcoinScanOptions,

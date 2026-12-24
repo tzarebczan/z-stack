@@ -10,8 +10,11 @@ const SETTLED_CONFIRMATIONS = 6;
 const COINBASE_MATURITY = 100;
 const PARALLEL_REQUESTS = 8;
 const READ_ATTEMPTS = 3;
-/** Unused addresses that a `recent` scan looks at on each chain, in case one was paid since. */
-const RECENT_GAP = 3;
+/**
+ * Unused addresses that a `recent` scan looks at beyond the last used one on each chain. Give out only these, or a
+ * payment is found late.
+ */
+export const RECENT_ADDRESS_GAP = 3;
 
 export interface BitcoinCoin {
   readonly txid: string;
@@ -145,9 +148,8 @@ export class BitcoinScanner {
       if (signal.aborted) throw new BitcoinError("cancelled");
       let stats = await this.source.scriptStats(address.scriptHash, signal);
       const known = scripts.get(address.scriptHash);
-      const settled = known?.transactions.every((tx) => tx.block && tip - tx.block.height + 1 >= SETTLED_CONFIRMATIONS);
       const used = stats.confirmed + stats.unconfirmed > 0;
-      if (known?.fingerprint !== stats.fingerprint || !settled) {
+      if (known?.fingerprint !== stats.fingerprint || !isSettled(known, tip)) {
         let transactions: BitcoinTx[] = [];
         for (let attempt = 1; used; attempt += 1) {
           try {
@@ -175,10 +177,10 @@ export class BitcoinScanner {
 
     try {
       if (this.complete && options.depth === "recent") {
-        await inParallel(this.recentAddresses(scripts), read);
+        await inParallel(this.recentAddresses(scripts, tip), read);
       } else {
         const known = options.depth === "recent" ? options.resume : undefined;
-        const gap = known ? RECENT_GAP : ADDRESS_GAP;
+        const gap = known ? RECENT_ADDRESS_GAP : ADDRESS_GAP;
         await allDone(this.chains().map((chain, index) => readChain(chain, read, gap, known?.[index])));
       }
     } catch (error) {
@@ -197,17 +199,17 @@ export class BitcoinScanner {
     return [(index) => this.account.address(0, index), (index) => this.account.address(1, index), (index) => watched[index]];
   }
 
-  private recentAddresses(scripts: ReadonlyMap<string, ScriptState>): ScannedAddress[] {
+  private recentAddresses(scripts: ReadonlyMap<string, ScriptState>, tip: number): ScannedAddress[] {
     const coins = coinsOf(this.account, transactionsOf(scripts), 0);
     const holding = new Set([...coins.own, ...coins.watched].map((coin) => coin.owner.scriptHash));
     return this.chains().flatMap((chain) => {
       const next = nextIndex(chain, scripts);
-      return Array.from({ length: next + RECENT_GAP }, (_, index) => chain(index)).filter(
+      return Array.from({ length: next + RECENT_ADDRESS_GAP }, (_, index) => chain(index)).filter(
         (address, index): address is ScannedAddress => {
           if (!address || index >= next - 3) return !!address;
           const state = scripts.get(address.scriptHash);
           // One that was skipped may still have been given to someone.
-          return !state?.used || holding.has(address.scriptHash) || !isSettled(state);
+          return !state?.used || holding.has(address.scriptHash) || !isSettled(state, tip);
         },
       );
     });
@@ -236,8 +238,9 @@ async function readChain(
   }
 }
 
-function isSettled(state: ScriptState | undefined): boolean {
-  return !state || state.transactions.every((tx) => tx.block);
+/** Whether no reorganization of the chain is expected to change what is known. */
+function isSettled(state: ScriptState | undefined, tip: number): boolean {
+  return !!state?.transactions.every((tx) => tx.block && tip - tx.block.height + 1 >= SETTLED_CONFIRMATIONS);
 }
 
 function nextIndex(chain: AddressChain, scripts: ReadonlyMap<string, ScriptState>): number {
@@ -284,9 +287,10 @@ function coinsOf(account: BitcoinAccount, transactions: ReadonlyMap<string, Bitc
  * confirm, and a server may list two of them: addresses are read one after the other, and not from the same node.
  *
  * A confirmed one wins, then a fee bump over what it replaces, then what the server lists (the higher fee first, as
- * replacements must pay more), then the rest. What was built on a loser is out as well.
+ * replacements must pay more), then the rest. What was built on a loser is out as well, and so is a submitted one that
+ * spends the wallet's own output of a transaction nobody knows.
  */
-function reconcile(listed: ReadonlyMap<string, BitcoinTx>, pending: readonly PendingBitcoinTx[]) {
+function reconcile(account: BitcoinAccount, listed: ReadonlyMap<string, BitcoinTx>, pending: readonly PendingBitcoinTx[]) {
   const missing = pending.filter(({ tx }) => !listed.has(tx.txid));
   const bumps = missing.filter(({ replaces }) => replaces?.length).reverse();
   const others = missing.filter(({ replaces }) => !replaces?.length);
@@ -303,11 +307,14 @@ function reconcile(listed: ReadonlyMap<string, BitcoinTx>, pending: readonly Pen
     if (known) return known;
     // Until it is decided. Only a server that invents transactions could make them build on each other.
     results.set(tx.txid, "beaten");
-    const against = tx.block ? [] : tx.inputs.flatMap(({ txid }) => {
+    const against = tx.block ? [] : tx.inputs.flatMap(({ txid, previous }) => {
       const parent = candidates.get(txid);
-      return parent ? [judge(parent)] : [];
+      if (parent) return [judge(parent)];
+      return !listed.has(tx.txid) && previous && account.holds(previous.script) ? ["beaten" as const] : [];
     });
-    for (const input of tx.inputs) {
+    // Mining rewards spend nothing, so they never compete.
+    const inputs = tx.inputs.filter(({ previous }) => previous);
+    for (const input of inputs) {
       const rival = spentBy.get(outpoint(input.txid, input.vout));
       if (rival) against.push(rival.block ? "dead" : "beaten");
     }
@@ -315,7 +322,7 @@ function reconcile(listed: ReadonlyMap<string, BitcoinTx>, pending: readonly Pen
     results.set(tx.txid, result);
     if (result === "counts") {
       transactions.set(tx.txid, tx);
-      for (const input of tx.inputs) spentBy.set(outpoint(input.txid, input.vout), tx);
+      for (const input of inputs) spentBy.set(outpoint(input.txid, input.vout), tx);
     }
     return result;
   };
@@ -337,7 +344,7 @@ function summarize(
   pending: readonly PendingBitcoinTx[],
   tip: number,
 ): BitcoinSnapshot {
-  const { transactions, ...missing } = reconcile(transactionsOf(scripts), pending);
+  const { transactions, ...missing } = reconcile(account, transactionsOf(scripts), pending);
 
   const coins = coinsOf(account, transactions, tip);
   // Unconfirmed coins count as the wallet's own only if everything they descend from is, too.
