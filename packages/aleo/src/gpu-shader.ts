@@ -267,8 +267,9 @@ fn bucket_nonempty(at: u32) -> bool {
         | buckets[zz + 8u] | buckets[zz + 9u] | buckets[zz + 10u] | buckets[zz + 11u]) != 0u;
 }
 
-// Pass 1: sums points tasks[t].x .. tasks[t].x + tasks[t].y into buckets[tasks[t].z].
-// Sets status[0] = 1 on an x-coordinate collision so the CPU handles that MSM cleanly.
+// Sums the points tasks[t].x .. tasks[t].x + tasks[t].y of the index into bucket tasks[t].z, in coordinates (X, Y, ZZ, ZZZ)
+// with x = X / ZZ and y = Y / ZZZ. Buckets start out as zeros, which stand for the identity. If a point meets itself, which
+// needs another formula, status[0] says that the threads have to do this multiplication.
 @compute @workgroup_size(${WORKGROUP})
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
   let task = range.first + id.x;
@@ -311,6 +312,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
       u = mul(&px, &zz);
       s = mul(&py, &zzz);
     }
+    // Bounds, in multiples of p: x < 8, y < 4, zz and zzz < 2.
     var h = sub8(&u, &x);
     var r = sub4(&s, &y);
     if (is_zero_mod_p(&h)) {
@@ -349,9 +351,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
   }
 }
 
-// Unified Pass 1b (merge, param == 1) and Pass 2 (chunked triangle reduction, param == 0) with a single add_xyzz call site.
-// Merge entry: chunks[i] = (first_spill, count, dest_bucket, 0).
-// Reduce entry: chunks[i] = (bucket_start, len, 0, 0).
+// With param = 1, adds the chunks[i].y buckets from chunks[i].x on into bucket chunks[i].z, which was split into them.
+// Otherwise reduces that many buckets to their sum and the sum of i + 1 times the i-th. Both share one call of add_xyzz,
+// since shader compilers put a copy of it wherever it is called.
 @compute @workgroup_size(${WORKGROUP})
 fn reduce_main(@builtin(global_invocation_id) id: vec3<u32>) {
   let idx = reduce_range.first + id.x;

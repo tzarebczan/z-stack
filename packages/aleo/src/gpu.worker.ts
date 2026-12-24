@@ -237,12 +237,12 @@ class Gpu {
     const live = at(LIVE_SLOTS);
     this.dropBases((slot) => ((live >>> slot) & 1) === 1);
     const basesBytes = at(BASES_BYTES);
-    const bases = await this.basesIn(at(BASES_SLOT), at(BASES_ID), bytes(BASES, basesBytes), () => {
-      control[CACHE_BYTES] = basesBytes;
-    });
     // A buffer that was not to be had makes what follows fail quietly, and the last results would be read again.
     device.pushErrorScope("validation");
     device.pushErrorScope("out-of-memory");
+    const bases = await this.basesIn(at(BASES_SLOT), at(BASES_ID), bytes(BASES, basesBytes), () => {
+      control[CACHE_BYTES] = basesBytes;
+    });
     const index = this.upload("index", bytes(INDEX, at(INDEX_BYTES)));
     const tasks = this.upload("tasks", bytes(TASKS, taskCount * 16));
     const buckets = this.buffer("buckets", bucketBytes, STORAGE | COPY_DST);

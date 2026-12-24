@@ -26,8 +26,9 @@ from [`vendor/snarkvm`](../../vendor/snarkvm/README.md).
   all the `simd` build has.
 - **Threads** for everything that splits: witness commitments, transforms and sumcheck rounds.
 - **GPU.** Sums of curve points take well over half of a proof. With WebGPU and threads, the GPU adds points into buckets
-  for some of the windows while the threads do the rest, and how many follows from the speed of both. `tryGpu()` first
-  compares its sums with the threads' and measures. A GPU that is wrong, or saves less than a tenth, is not used.
+  and reduces them for some of the windows while the threads do the rest, and how many follows from the speed of both. It
+  keeps the points it was sent, up to 192 MB of them, or 64 MB on phones and small GPUs. `tryGpu()` first compares its
+  sums with the threads' and measures. A GPU that is wrong, or saves less than a tenth, is not used.
 - **Memory.** Large polynomials are computed when needed and dropped, and large jobs run one after the other. A private
   transfer peaks at about 1.2 GB, down from 1.65 GB, which is what lets phones prove.
 

@@ -3,8 +3,9 @@
 //! WebGPU answers with promises, for which no thread here can wait. So another worker, `gpu.worker.ts`, holds the device
 //! and shares this memory: a request goes into [`Control`], and the thread that made it sleeps until its state changes.
 //!
-//! The GPU accumulates buckets and reduces each window into chunked `(running_sum, triangle_sum)` pairs while the CPU
-//! threads work on the remaining windows. How many follows from how long both took the last time, per size.
+//! The GPU adds points into buckets for some windows while the threads work on the others. It reduces the buckets of each
+//! window in chunks, to a plain and a weighted sum per chunk, which the threads put together. How many windows it gets
+//! follows from how long both took the last time, per size. A GPU that is too slow to help ends up with none.
 use crate::{
     P64, geq,
     kernel::Kernel,
@@ -32,17 +33,19 @@ const COLLISION: i32 = 4;
 /// The most sets of base points kept on the GPU (e.g. unshifted powers + shifted slices), if they fit in
 /// [`Control::cache_bytes`].
 const BASE_SLOTS: usize = 4;
-/// Maximum bucket-reduction chunks per window; readback is at most `2 * MAX_CHUNKS` points per window.
+/// The most chunks per window. Each comes back as two points.
 const MAX_CHUNKS: usize = 512;
 
-/// What `gpu.worker.ts` reads: the state, base cache slot/offset, addresses and sizes, then microseconds elapsed.
+/// What `gpu.worker.ts` reads: the state, then which points to use, addresses and sizes, and the time a request took.
 #[repr(C)]
 pub struct Control {
     state: AtomicI32,
     bases_slot: AtomicI32,
+    /// Changes with the points in the slot. `bases_bytes` is zero if the GPU has them already.
     bases_id: AtomicI32,
     bases: AtomicI32,
     bases_bytes: AtomicI32,
+    /// Where in the slot the sum's points start.
     base_offset: AtomicI32,
     index: AtomicI32,
     index_bytes: AtomicI32,
@@ -112,8 +115,12 @@ pub fn enable(share: f64, always: bool) {
 
 pub fn disable() {
     ENABLED.store(false, Ordering::Relaxed);
-    let mut cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    cache.slots = [const { None }; BASE_SLOTS];
+    forget_points();
+}
+
+/// Has all points sent again. For when those of earlier sums are freed or moved.
+pub fn forget_points() {
+    CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).slots = [const { None }; BASE_SLOTS];
 }
 
 /// How many windows the GPU has done so far.
@@ -160,10 +167,15 @@ struct Packed {
     y: [u64; 6],
 }
 
-/// Metadata for a base-point range resident in one VRAM slot. The packed bytes are NOT retained in WASM memory.
+/// Points that the GPU has. Sums mostly run over the same few parts of the setup.
+///
+/// Others count as the same if they are in the same place and a sample of them is equal. Nothing here edits points in
+/// place, so others only take that place all at once. Should a sum ever be wrong for it, the prover's own check of the
+/// proof fails.
 struct Slot {
     from: usize,
     len: usize,
+    /// Some of them, to tell whether other points have taken their place in memory.
     samples: Vec<(usize, G1Affine)>,
     id: i32,
     last_used: u64,
@@ -201,7 +213,8 @@ impl Cache {
 static CACHE: Mutex<Cache> = Mutex::new(Cache { slots: [const { None }; BASE_SLOTS], tick: 0 });
 static NEXT_ID: AtomicI32 = AtomicI32::new(1);
 
-/// Finds a cached VRAM slot containing `bases` (possibly at a non-zero offset), or packs `bases` for upload.
+/// Finds the slot that has these points, or packs them for one. Returns what to send, if anything, the slot, its ID, and
+/// where in it they start.
 fn resolve_bases(bases: &[G1Affine]) -> (Option<Vec<Packed>>, usize, i32, u32) {
     const SAMPLES: usize = 64;
     let mut cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -281,7 +294,7 @@ struct WindowSpec {
     chunk_len: usize,
 }
 
-/// The GPU's part of a multiplication: buffers stay pinned until the worker finishes, then drop.
+/// The GPU's part of a multiplication: all that it reads and writes, which stays put until it is done.
 pub struct Request {
     turn: Turn,
     submitted: bool,
@@ -321,7 +334,8 @@ pub fn request(turn: Turn, bases: &[G1Affine], windows: &[(Vec<u32>, Vec<u32>)])
         (0..count.div_ceil(LONGEST)).map(move |i| LONGEST.min(count - i * LONGEST))
     };
 
-    // Count Pass 1 tasks by length so we can sort longest-first to avoid warp divergence.
+    // The longest tasks first: neighbours run in lockstep, so they should take equally long. A bucket of several tasks
+    // gets a spare slot for each, and a merge puts them together.
     let mut of_length = [0u32; LONGEST + 1];
     let mut total_buckets = 0usize;
     let mut spill_slots = 0usize;
@@ -382,6 +396,8 @@ pub fn request(turn: Turn, bases: &[G1Affine], windows: &[(Vec<u32>, Vec<u32>)])
             }
         }
         let chunk_start = reduce_chunks.len();
+        // There are 2^(c-1) buckets, so chunks are equally long, and a power of two, as `finish` assumes.
+        debug_assert!(m.is_power_of_two());
         let num_chunks = if m == 0 { 0 } else { m.min(MAX_CHUNKS) };
         let chunk_len = if num_chunks == 0 { 1 } else { m / num_chunks };
         for g in 0..num_chunks {
@@ -549,8 +565,8 @@ fn halve(v: [u64; 6]) -> [u64; 6] {
     core::array::from_fn(|i| even[i] >> 1 | if i < 5 { even[i + 1] << 63 } else { 0 })
 }
 
-/// Converts partial XYZZ sums to affine points. Entries with all-zero `zzz` represent the identity (`None`).
-/// Returns `None` overall if a non-zero `zzz` is zero modulo p.
+/// Divides by the Zs, sharing one inversion per batch. Sums that are all zero are the identity, which is `None`. So is the
+/// whole if another Z is zero modulo p.
 fn partials_to_affine<K: Kernel>(sums: &[Sum]) -> Option<Vec<Option<G1Affine>>> {
     let mut out = vec![None; sums.len()];
     let nonzero: Vec<usize> = sums.iter().enumerate().filter_map(|(i, s)| (s[3] != [0; 6]).then_some(i)).collect();
@@ -558,6 +574,7 @@ fn partials_to_affine<K: Kernel>(sums: &[Sum]) -> Option<Vec<Option<G1Affine>>> 
         return Some(out);
     }
     let factor = from_gpu::<K>();
+    // The shader leaves values of up to 8 p.
     let reduced = |v: &[u64; 6]| (0..8).fold(*v, |v, _| reduce_once(v));
     let converted: Option<Vec<Vec<(usize, G1Affine)>>> = nonzero
         .par_chunks(512)
@@ -581,6 +598,7 @@ fn partials_to_affine<K: Kernel>(sums: &[Sum]) -> Option<Vec<Option<G1Affine>>> 
             let mut chunk_out = Vec::with_capacity(indices.len());
             for i in (0..half).rev() {
                 let (a, b) = pair(i);
+                // 1 / ZZZ, and (ZZ / ZZZ)^2 = 1 / ZZ.
                 let cube = K::mul(&prefix[i], &inverse);
                 inverse = K::mul(&cubes[i], &inverse);
                 let square = K::sqr(&K::mul(&load(&a[2], &b[2]), &cube));
