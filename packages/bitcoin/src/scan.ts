@@ -1,4 +1,4 @@
-import type { BitcoinAccount, BitcoinAddress, BitcoinKeychain } from "./account.js";
+import type { BitcoinAccount, BitcoinAddress, BitcoinKeychain, WatchedBitcoinAddress } from "./account.js";
 import { BitcoinError } from "./errors.js";
 import type { BitcoinSource, BitcoinTx } from "./esplora.js";
 
@@ -22,6 +22,11 @@ export interface BitcoinCoin {
   readonly height?: number;
 }
 
+/** A coin on a watched address. `prepareBitcoinPayment` does not use it. */
+export interface WatchedBitcoinCoin extends Omit<BitcoinCoin, "owner"> {
+  readonly owner: WatchedBitcoinAddress;
+}
+
 export interface BitcoinActivity {
   readonly txid: string;
   /** `self` moves coins within the wallet and only costs the fee. */
@@ -40,21 +45,26 @@ export interface BitcoinActivity {
 
 export interface BitcoinSnapshot {
   readonly tip: number;
-  /** Everything the wallet holds or is about to receive. */
+  /** Everything the wallet holds or is about to receive, on watched addresses too. */
   readonly total: bigint;
-  /** What can be spent now: confirmed coins and the wallet's own unconfirmed change. */
+  /** What the account can spend now: confirmed coins and the wallet's own unconfirmed change. */
   readonly spendable: bigint;
   /** Unconfirmed payments from others. */
   readonly incoming: bigint;
+  /** The coins that make up `spendable`. */
   readonly coins: readonly BitcoinCoin[];
+  /** The same for watched addresses. */
+  readonly watchedCoins: readonly WatchedBitcoinCoin[];
+  /** Watched addresses that were ever paid, by script (hex). */
+  readonly watchedUsed: ReadonlySet<string>;
   /** Newest first. */
   readonly activity: readonly BitcoinActivity[];
   readonly transactions: ReadonlyMap<string, BitcoinTx>;
   /** The next address nobody has paid yet. */
   readonly receive: BitcoinAddress;
   readonly change: BitcoinAddress;
-  /** How far addresses are used on the receiving and the change chain. Save it for `resume`. */
-  readonly next: readonly [receiving: number, change: number];
+  /** How far receiving, change and watched addresses are used. Save it for `resume`. */
+  readonly next: readonly number[];
   /** IDs of `pending` transactions that the server does not list. Broadcast those again. */
   readonly unlisted: readonly string[];
   /** IDs of `pending` transactions that can no longer confirm: a confirmed one spent the same coins. */
@@ -81,7 +91,7 @@ export interface BitcoinScanOptions {
    * `next` from an earlier full scan of this account. A first `recent` scan then reads the used addresses and a few
    * more, not the whole gap. It misses payments to addresses further on, so still scan in full now and then.
    */
-  readonly resume?: readonly [receiving: number, change: number];
+  readonly resume?: readonly number[];
   /** Oldest first. */
   readonly pending?: readonly PendingBitcoinTx[];
   readonly signal?: AbortSignal;
@@ -131,7 +141,7 @@ export class BitcoinScanner {
     // Nothing is kept from a scan that fails part way through.
     const scripts = new Map(this.scripts);
     const tip = await this.source.tipHeight(signal);
-    const load = async (address: BitcoinAddress): Promise<boolean> => {
+    const load = async (address: { readonly scriptHash: string }): Promise<boolean> => {
       if (signal.aborted) throw new BitcoinError("cancelled");
       let stats = await this.source.scriptStats(address.scriptHash, signal);
       const known = scripts.get(address.scriptHash);
@@ -153,7 +163,7 @@ export class BitcoinScanner {
       }
       return used;
     };
-    const read = async (address: BitcoinAddress): Promise<boolean> => {
+    const read = async (address: { readonly scriptHash: string }): Promise<boolean> => {
       try {
         return await load(address);
       } catch (error) {
@@ -169,43 +179,56 @@ export class BitcoinScanner {
       } else {
         const known = options.depth === "recent" ? options.resume : undefined;
         const gap = known ? RECENT_GAP : ADDRESS_GAP;
-        await allDone(([0, 1] as const).map((chain) => this.readChain(chain, read, gap, known?.[chain])));
+        await allDone(this.chains().map((chain, index) => readChain(chain, read, gap, known?.[index])));
       }
     } catch (error) {
       throw cause ?? error;
     }
 
-    const snapshot = summarize(this.account, scripts, options.pending ?? [], tip);
+    const snapshot = summarize(this.account, this.chains(), scripts, options.pending ?? [], tip);
     this.scripts = scripts;
     this.complete = true;
     return snapshot;
   }
 
-  /** Reads a chain until `gap` addresses in a row, all of them at `known` or later, are unused. */
-  private async readChain(
-    chain: BitcoinKeychain,
-    read: (address: BitcoinAddress) => Promise<boolean>,
-    gap: number,
-    known = 0,
-  ): Promise<void> {
-    let end = known + gap;
-    for (let start = 0; start < end; ) {
-      const batch = Array.from({ length: end - start }, (_, offset) => this.account.address(chain, start + offset));
-      const used = await inParallel(batch, read);
-      start = end;
-      const last = used.lastIndexOf(true);
-      if (last >= 0) end = Math.max(end, batch[last]!.index + 1 + gap);
-    }
+  /** Receiving, change and watched addresses. */
+  private chains(): readonly AddressChain[] {
+    const watched = this.account.watchList;
+    return [(index) => this.account.address(0, index), (index) => this.account.address(1, index), (index) => watched[index]];
   }
 
-  private recentAddresses(scripts: ReadonlyMap<string, ScriptState>): BitcoinAddress[] {
-    const holding = new Set(coinsOf(this.account, transactionsOf(scripts), 0).map((coin) => coin.owner.scriptHash));
-    return ([0, 1] as const).flatMap((chain) => {
-      const next = nextIndex(this.account, chain, scripts);
-      return Array.from({ length: next + RECENT_GAP }, (_, index) => this.account.address(chain, index)).filter(
-        (address) => address.index >= next - 3 || holding.has(address.scriptHash) || !isSettled(scripts.get(address.scriptHash)),
+  private recentAddresses(scripts: ReadonlyMap<string, ScriptState>): ScannedAddress[] {
+    const coins = coinsOf(this.account, transactionsOf(scripts), 0);
+    const holding = new Set([...coins.own, ...coins.watched].map((coin) => coin.owner.scriptHash));
+    return this.chains().flatMap((chain) => {
+      const next = nextIndex(chain, scripts);
+      return Array.from({ length: next + RECENT_GAP }, (_, index) => chain(index)).filter(
+        (address, index): address is ScannedAddress =>
+          !!address && (index >= next - 3 || holding.has(address.scriptHash) || !isSettled(scripts.get(address.scriptHash))),
       );
     });
+  }
+}
+
+type ScannedAddress = BitcoinAddress | WatchedBitcoinAddress;
+/** The address at an index. Only the watched ones end. */
+type AddressChain = (index: number) => ScannedAddress | undefined;
+
+/** Reads a chain until `gap` addresses in a row, all of them at `known` or later, are unused. */
+async function readChain(
+  chain: AddressChain,
+  read: (address: ScannedAddress) => Promise<boolean>,
+  gap: number,
+  known = 0,
+): Promise<void> {
+  let end = known + gap;
+  for (let start = 0; start < end; ) {
+    const batch = Array.from({ length: end - start }, (_, offset) => chain(start + offset)).filter((address) => !!address);
+    const used = await inParallel(batch, read);
+    const last = used.lastIndexOf(true);
+    const found = start + last + 1;
+    start = end;
+    if (last >= 0) end = Math.max(end, found + gap);
   }
 }
 
@@ -213,10 +236,11 @@ function isSettled(state: ScriptState | undefined): boolean {
   return !state || state.transactions.every((tx) => tx.block);
 }
 
-function nextIndex(account: BitcoinAccount, chain: BitcoinKeychain, scripts: ReadonlyMap<string, ScriptState>): number {
+function nextIndex(chain: AddressChain, scripts: ReadonlyMap<string, ScriptState>): number {
   let next = 0;
   for (let index = 0; index < next + ADDRESS_GAP; index += 1) {
-    if (scripts.get(account.address(chain, index).scriptHash)?.used) next = index + 1;
+    const address = chain(index);
+    if (address && scripts.get(address.scriptHash)?.used) next = index + 1;
   }
   return next;
 }
@@ -231,19 +255,21 @@ function transactionsOf(scripts: ReadonlyMap<string, ScriptState>): Map<string, 
 
 const outpoint = (txid: string, vout: number) => `${txid}:${vout}`;
 
-/** The account's unspent outputs among `transactions`. */
-function coinsOf(account: BitcoinAccount, transactions: ReadonlyMap<string, BitcoinTx>, tip: number): BitcoinCoin[] {
+/** The wallet's unspent outputs among `transactions`. */
+function coinsOf(account: BitcoinAccount, transactions: ReadonlyMap<string, BitcoinTx>, tip: number) {
   const spent = new Set<string>();
   for (const tx of transactions.values()) for (const input of tx.inputs) spent.add(outpoint(input.txid, input.vout));
-  const coins: BitcoinCoin[] = [];
+  const coins = { own: [] as BitcoinCoin[], watched: [] as WatchedBitcoinCoin[] };
   for (const tx of transactions.values()) {
     const coinbase = tx.inputs.some((input) => !input.previous);
     if (coinbase && (!tx.block || tip - tx.block.height + 1 < COINBASE_MATURITY)) continue;
     tx.outputs.forEach((output, vout) => {
+      if (spent.has(outpoint(tx.txid, vout))) return;
+      const coin = { txid: tx.txid, vout, value: output.value, ...(tx.block ? { height: tx.block.height } : {}) };
       const owner = account.own(output.script);
-      if (owner && !spent.has(outpoint(tx.txid, vout))) {
-        coins.push({ txid: tx.txid, vout, value: output.value, owner, ...(tx.block ? { height: tx.block.height } : {}) });
-      }
+      const watched = account.watching(output.script);
+      if (owner) coins.own.push({ ...coin, owner });
+      else if (watched) coins.watched.push({ ...coin, owner: watched });
     });
   }
   return coins;
@@ -302,6 +328,7 @@ function reconcile(listed: ReadonlyMap<string, BitcoinTx>, pending: readonly Pen
 
 function summarize(
   account: BitcoinAccount,
+  chains: readonly AddressChain[],
   scripts: ReadonlyMap<string, ScriptState>,
   pending: readonly PendingBitcoinTx[],
   tip: number,
@@ -312,15 +339,18 @@ function summarize(
   // Unconfirmed coins count as the wallet's own only if everything they descend from is, too.
   const fromHere = (txid: string): boolean => {
     const tx = transactions.get(txid);
-    return !!tx && tx.inputs.every((input) => input.previous && account.own(input.previous.script));
+    return !!tx && tx.inputs.every((input) => input.previous && account.holds(input.previous.script));
   };
-  const spendableCoins = coins.filter((coin) => coin.height !== undefined || fromHere(coin.txid));
-  const sum = (rows: readonly BitcoinCoin[]) => rows.reduce((total, coin) => total + coin.value, 0n);
-  const total = sum(coins);
+  const ready = (coin: Omit<BitcoinCoin, "owner">) => coin.height !== undefined || fromHere(coin.txid);
+  const spendableCoins = coins.own.filter(ready);
+  const watchedCoins = coins.watched.filter(ready);
+  const sum = (rows: readonly Omit<BitcoinCoin, "owner">[]) => rows.reduce((total, coin) => total + coin.value, 0n);
+  const total = sum(coins.own) + sum(coins.watched);
   const spendable = sum(spendableCoins);
 
+  const next = chains.map((chain) => nextIndex(chain, scripts));
   const firstUnused = (chain: BitcoinKeychain) => {
-    let index = nextIndex(account, chain, scripts);
+    let index = next[chain]!;
     // Pending payments use up addresses that the server has not seen yet.
     for (const tx of transactions.values()) {
       for (const output of tx.outputs) {
@@ -335,19 +365,23 @@ function summarize(
     tip,
     total,
     spendable,
-    incoming: total - spendable,
+    incoming: total - spendable - sum(watchedCoins),
     coins: spendableCoins,
+    watchedCoins,
+    watchedUsed: new Set(
+      [...transactions.values()].flatMap((tx) => tx.outputs.flatMap(({ script }) => (account.watching(script) ? [script] : []))),
+    ),
     activity: [...transactions.values()].map((tx) => describe(account, tx, tip)).sort(newestFirst),
     transactions,
     receive: firstUnused(0),
     change: firstUnused(1),
-    next: [nextIndex(account, 0, scripts), nextIndex(account, 1, scripts)],
+    next,
     ...missing,
   };
 }
 
 function describe(account: BitcoinAccount, tx: BitcoinTx, tip: number): BitcoinActivity {
-  const own = (output: { script: string }) => account.own(output.script);
+  const own = (output: { script: string }) => account.holds(output.script);
   const spent = tx.inputs.reduce((sum, { previous }) => (previous && own(previous) ? sum + previous.value : sum), 0n);
   const received = tx.outputs.reduce((sum, output) => (own(output) ? sum + output.value : sum), 0n);
   const others = tx.outputs.filter((output) => !own(output) && output.value > 0n);

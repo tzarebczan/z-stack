@@ -10,9 +10,11 @@ import {
   BitcoinError,
   BitcoinScanner,
   bitcoinAddressScript,
+  bitcoinScriptAddress,
   bitcoinDustLimit,
   canBumpBitcoinFee,
   createEsploraSource,
+  decodeBitcoinTransaction,
   deriveBitcoinXpub,
   formatBtc,
   isValidBitcoinAddress,
@@ -267,6 +269,42 @@ describe("scanning", () => {
     chain.fund(account.address(0, 30).script, 16_000n);
     assert.equal((await scanner.scan({ depth: "recent" })).total, 15_000n);
     assert.equal((await scanner.scan()).total, 31_000n);
+  });
+
+  it("counts watched addresses as the wallet's own, but does not spend from them", async () => {
+    const { chain, account, scanner } = wallet();
+    const watched = Array.from({ length: 30 }, (_, index) => {
+      const script = `0020${(index + 1).toString(16).padStart(2, "0").repeat(32)}`;
+      return account.watch(bitcoinScriptAddress(script)!);
+    });
+    assert.equal(account.watch(watched[2]!.address), watched[2]);
+    chain.fund(account.address(0, 0).script, 100_000n);
+    chain.fund(watched[21]!.script, 5_000_000n);
+    chain.fund(watched[1]!.script, 300_000n);
+    const first = await scanner.scan();
+    // Like any address, the one behind a gap of 20 is reached only because an earlier one is used.
+    assert.deepEqual([first.total, first.spendable, first.incoming], [5_400_000n, 100_000n, 0n]);
+    assert.deepEqual(first.watchedCoins.map(({ owner }) => owner), [watched[21], watched[1]]);
+    assert.deepEqual([...first.next], [1, 0, 22]);
+    assert.throws(() => prepareBitcoinPayment({ account, snapshot: first, recipient: RECIPIENT, amount: 200_000n, feeRate: 1 }), fails("insufficient_funds"));
+
+    // Moving coins to a watched address is no payment to others.
+    const payment = prepareBitcoinPayment({ account, snapshot: first, recipient: watched[22]!.address, amount: "max", feeRate: 1 });
+    const { hex: raw, tx } = await sign(payment, { chain, account, scanner });
+    const moved = await scanner.scan({ depth: "recent", pending: [{ tx }] });
+    assert.equal(moved.total, 5_400_000n - payment.fee);
+    assert.equal(moved.spendable, 0n);
+    assert.equal(moved.watchedCoins.length, 3);
+    assert.ok(moved.watchedUsed.has(watched[22]!.script) && !moved.watchedUsed.has(watched[3]!.script));
+    assert.deepEqual(moved.activity.find(({ txid }) => txid === tx.txid)?.direction, "self");
+    assert.ok(canBumpBitcoinFee(account, moved, tx.txid));
+    assert.equal(decodeBitcoinTransaction(raw).outputs[0]!.script, watched[22]!.script);
+
+    // Later starts read the used ones and a few more.
+    chain.requests.length = 0;
+    const again = await new BitcoinScanner(account, chain.source).scan({ depth: "recent", resume: first.next });
+    assert.equal(again.total, 5_400_000n);
+    assert.ok(chain.requests.filter((request) => /scripthash/.test(request)).length < 40);
   });
 
   it("does not count immature mining rewards", async () => {

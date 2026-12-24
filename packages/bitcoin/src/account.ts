@@ -3,7 +3,7 @@ import { HDKey } from "@scure/bip32";
 import { mnemonicToSeedSync, validateMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
 import { p2wpkh } from "@scure/btc-signer/payment.js";
-import { bitcoinScriptHash } from "./address.js";
+import { bitcoinAddressScript, bitcoinScriptHash } from "./address.js";
 import { BitcoinError } from "./errors.js";
 import { BITCOIN_MAINNET, type BitcoinNetwork } from "./network.js";
 
@@ -57,6 +57,14 @@ export function deriveBitcoinXpub(mnemonic: string, network: BitcoinNetwork = BI
   }
 }
 
+/** An address of the same wallet that the account's keys do not cover. */
+export interface WatchedBitcoinAddress {
+  readonly address: string;
+  /** Output script, as hex. */
+  readonly script: string;
+  readonly scriptHash: string;
+}
+
 export interface BitcoinSigner {
   readonly xpub: string;
   /** The private key at a path. The signer wipes it when the callback of `withBitcoinSigner` settles. */
@@ -100,6 +108,7 @@ export class BitcoinAccount {
   private readonly chains: readonly [HDKey, HDKey];
   private readonly addresses = new Map<string, BitcoinAddress>();
   private readonly byScript = new Map<string, BitcoinAddress>();
+  private readonly watched = new Map<string, WatchedBitcoinAddress>();
 
   constructor(
     readonly xpub: string,
@@ -139,5 +148,36 @@ export class BitcoinAccount {
   /** The account's address behind a script (hex), among those derived so far. */
   own(script: string): BitcoinAddress | undefined {
     return this.byScript.get(script);
+  }
+
+  /**
+   * Counts an address outside this account as the same wallet's, such as one with a script of its own. Scans then
+   * read it. This package cannot spend from it. Add them in the order in which they are given out: like the account's
+   * own, a scan looks only so far beyond the last one that was used.
+   */
+  watch(address: string): WatchedBitcoinAddress {
+    const bytes = bitcoinAddressScript(address, this.network);
+    const script = hex.encode(bytes);
+    let entry = this.watched.get(script);
+    if (!entry) {
+      entry = Object.freeze({ address: address.trim(), script, scriptHash: bitcoinScriptHash(bytes) });
+      this.watched.set(script, entry);
+    }
+    return entry;
+  }
+
+  /** The watched address behind a script (hex). */
+  watching(script: string): WatchedBitcoinAddress | undefined {
+    return this.watched.get(script);
+  }
+
+  /** Whether a script belongs to the wallet, be it the account's or watched. */
+  holds(script: string): boolean {
+    return this.byScript.has(script) || this.watched.has(script);
+  }
+
+  /** Every address added with `watch`, in that order. */
+  get watchList(): readonly WatchedBitcoinAddress[] {
+    return [...this.watched.values()];
   }
 }

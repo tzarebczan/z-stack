@@ -14,6 +14,15 @@ export function bitcoinAddressScript(address: string, network: BitcoinNetwork = 
   }
 }
 
+/** The address of an output script (hex), or undefined for scripts that have none. */
+export function bitcoinScriptAddress(script: string, network: BitcoinNetwork = BITCOIN_MAINNET): string | undefined {
+  try {
+    return Address(network.encoding).encode(OutScript.decode(hex.decode(script)));
+  } catch {
+    return undefined;
+  }
+}
+
 export function isValidBitcoinAddress(address: string, network: BitcoinNetwork = BITCOIN_MAINNET): boolean {
   try {
     bitcoinAddressScript(address, network);

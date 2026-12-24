@@ -7,15 +7,18 @@ export {
   type BitcoinKeychain,
   type BitcoinPath,
   type BitcoinSigner,
+  type WatchedBitcoinAddress,
 } from "./account.js";
 export {
   bitcoinAddressScript,
+  bitcoinScriptAddress,
   bitcoinScriptHash,
   isValidBitcoinAddress,
   parseBitcoinUri,
   type BitcoinUri,
 } from "./address.js";
 export { formatBtc, MAX_SATS, parseBtc, SATS_PER_BTC } from "./amount.js";
+export { decodeBitcoinTransaction } from "./decode.js";
 export { BitcoinError, type BitcoinErrorCode } from "./errors.js";
 export {
   createEsploraSource,
@@ -51,4 +54,5 @@ export {
   type BitcoinScanOptions,
   type BitcoinSnapshot,
   type PendingBitcoinTx,
+  type WatchedBitcoinCoin,
 } from "./scan.js";

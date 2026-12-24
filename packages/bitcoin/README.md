@@ -80,6 +80,12 @@ await source.broadcast(signed.hex);
 
 Errors are `BitcoinError`, with a stable `code` and a message that can be shown to users.
 
+## Addresses outside the account
+
+`account.watch(address)` counts an address as the same wallet's, such as one with a script of its own. Scans then read
+it, `snapshot.total` and `activity` include it, and its coins are in `snapshot.watchedCoins`. Payments never use those:
+this package has no keys for them. Watch addresses in the order in which they are given out.
+
 ## Raising a fee
 
 ```ts
