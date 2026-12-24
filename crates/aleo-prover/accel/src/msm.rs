@@ -40,7 +40,8 @@ pub(crate) fn store<K: Kernel>(x: &K::V, y: &K::V) -> [Pt; 2] {
     [a, b]
 }
 
-/// Takes points out of snarkVM's form, or returns `None` if one is the identity.
+/// Takes points out of snarkVM's form, or returns `None` if one is the identity. The result is not kept for later sums:
+/// adding a point to its buckets takes about a hundred times the work of converting it.
 fn load_bases<K: Kernel>(bases: &[G1Affine]) -> Option<Vec<Pt>> {
     bases
         .par_iter()
@@ -49,10 +50,7 @@ fn load_bases<K: Kernel>(bases: &[G1Affine]) -> Option<Vec<Pt>> {
             if p.is_zero() {
                 return None;
             }
-            let v = K::mul(
-                &K::unpack(&raw(&p.to_x_coordinate()), &raw(&p.to_y_coordinate())),
-                &K::unpack(&K::FROM, &K::FROM),
-            );
+            let v = K::load_mont(&raw(&p.to_x_coordinate()), &raw(&p.to_y_coordinate()));
             let mut point = EMPTY;
             K::store(&v, &mut point.x, &mut point.y);
             Some(point)
@@ -254,8 +252,14 @@ fn sum_buckets<K: Kernel>(
         return None;
     }
     for &(from, to) in &plan.lone {
-        let i = from as usize;
-        [cur[to as usize], _] = store::<K>(&Source::<K>::x(&src, i, i), &Source::<K>::y(&src, i, i));
+        let entry = index[from as usize];
+        let mut pt = bases[(entry & !NEG) as usize];
+        if entry & NEG != 0 {
+            let neg_y = K::negate(&K::load(&pt.y, &pt.y), true, false);
+            let mut scratch = [0u64; 8];
+            K::store(&neg_y, &mut pt.y, &mut scratch);
+        }
+        cur[to as usize] = pt;
     }
     while counts.iter().any(|&c| c > 1) {
         at_least(next, plan.next(&mut counts));
@@ -400,15 +404,15 @@ fn sort_window(scalars: &[[u64; 4]], c: usize, w: usize) -> (Vec<u32>, Vec<u32>)
     // The last window holds fewer than `c` bits, so its digits are positive and at most half its range as they are.
     let zero = if w + 1 < 254usize.div_ceil(c) { half as i32 } else { 0 };
     let (word, bit) = (w * c / 64, w * c % 64);
-    let digit = |s: &[u64; 4]| -> i32 {
+    let digit = |s: &[u64; 4]| -> i16 {
         let mut v = s[word] >> bit;
         if bit + c > 64 && word < 3 {
             v |= s[word + 1] << (64 - bit);
         }
-        (v & ((1 << c) - 1)) as i32 - zero
+        ((v & ((1 << c) - 1)) as i32 - zero) as i16
     };
     let mut counts = vec![0u32; half];
-    let digits: Vec<i32> = scalars
+    let digits: Vec<i16> = scalars
         .iter()
         .map(|s| {
             let d = digit(s);
@@ -418,7 +422,11 @@ fn sort_window(scalars: &[[u64; 4]], c: usize, w: usize) -> (Vec<u32>, Vec<u32>)
             d
         })
         .collect();
-    let mut at = Vec::with_capacity(half);
+    // Trim trailing empty buckets to the next power of two (the top window uses only ~15% of its range).
+    let last_used = counts.iter().rposition(|&k| k > 0).map_or(0, |i| i + 1);
+    let trimmed = last_used.next_power_of_two().min(half);
+    counts.truncate(trimmed);
+    let mut at = Vec::with_capacity(trimmed);
     let mut total = 0;
     for &k in &counts {
         at.push(total);

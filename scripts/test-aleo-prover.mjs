@@ -7,6 +7,7 @@
  *     [--gpu] [--skip-arithmetic]
  *
  * With `--gpu`, some of the work goes through WebGPU even if that is slower, on Chromium's software GPU if need be.
+ * It also tests a GPU timeout and retry (one 30 s wait).
  * Needs `pnpm build:aleo-prover` and `node scripts/fetch-aleo-setup.mjs`. Prints how long each step took.
  */
 import assert from "node:assert/strict";
@@ -63,6 +64,7 @@ const server = createServer((request, response) => {
   if (area === "moved") return response.writeHead(302, { Location: `/${rest.join("/")}` }).end();
   try {
     if (path === "/") body = "<!doctype html><title>Aleo prover</title>";
+    else if (path === "/gpu-timeout.js") body = readFileSync(join(root, "scripts/fixtures/aleo-gpu-timeout.js"));
     else if (area === "package") body = readFileSync(join(root, "packages", "aleo", "dist", below));
     else if (area === "setup") body = readFileSync(join(setup, below));
     // As in a browser without relaxed SIMD: whichever build the worker asks for, it gets this one.
@@ -208,6 +210,25 @@ try {
   const setupRequests = requested.filter((path) => path.startsWith("/setup/"));
   // Each build repairs one.
   assert.equal(setupRequests.length, new Set(setupRequests).size + builds.length, "a setup file was fetched again");
+
+  const threaded = builds.find((name) => !name.endsWith("-single"));
+  if (gpu === "always" && threaded) {
+    // Keep the deadline outside the worker: a blocked WASM mutex cannot service its own timer.
+    await page.evaluate((build) => new Promise((resolve, reject) => {
+      const worker = new Worker("/gpu-timeout.js", { type: "module" });
+      const timer = setTimeout(() => finish("Trying the GPU after a timeout hung"), 90_000);
+      function finish(error) {
+        clearTimeout(timer);
+        worker.terminate();
+        if (error) reject(new Error(error));
+        else resolve();
+      }
+      worker.onerror = (event) => finish(event.message || "GPU timeout worker failed");
+      worker.onmessage = ({ data }) => finish(data);
+      worker.postMessage(build);
+    }), threaded);
+    console.log(`${threaded}: GPU timeout and retry passed`);
+  }
 } finally {
   await browser.close();
   server.close();
