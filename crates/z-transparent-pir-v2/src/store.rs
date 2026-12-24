@@ -80,6 +80,17 @@ impl SetIdentity {
         ))
     }
 
+    /// Whether `other` is this v12 lineage republished as v13. Never the reverse.
+    pub(crate) fn upgrades_to(&self, other: &Self) -> bool {
+        self.shard_schema == crate::schema::V12
+            && other.shard_schema == crate::schema::V13
+            && Self {
+                shard_schema: other.shard_schema.clone(),
+                ..self.clone()
+            }
+            .continues(other)
+    }
+
     /// Whether `other` is the same lineage, allowing a geometry the store had
     /// not seen to appear (a set growing into another tier) but never a
     /// changed seal for one already in use.
