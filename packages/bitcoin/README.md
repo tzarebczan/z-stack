@@ -39,6 +39,12 @@ await scanner.scan({ depth: "recent" }); // cheap refresh, for polling
 The first scan looks at every address until 20 in a row are unused. Later ones re-read only addresses that changed.
 A scan that fails changes nothing.
 
+`snapshot.issuable` says how many addresses of each chain you may give out: every scan reads those, and a recovery from
+the phrase finds them even if unconfirmed payments disappear. `snapshot.receive` keeps to it.
+
+To recover an account with many addresses, use `scan({ depth: "extend" })`. It reads no address twice, so call it again
+after a failure, or after adding watched addresses.
+
 An empty wallet's full scan takes 41 requests. To start faster next time, save `snapshot.next` after a full scan and
 pass it to a new scanner: `scan({ depth: "recent", resume: saved })` reads the used addresses and three more on each
 chain. Do a full scan now and then, in case the same phrase is used in another wallet that is further ahead.

@@ -363,6 +363,87 @@ describe("scanning", () => {
     assert.deepEqual(orphaned.replaced, []);
   });
 
+  it("does not spend such change either when the server lists the payment", async () => {
+    const { chain, account, scanner } = wallet();
+    chain.fund(account.address(0, 0).script, 50_000n);
+    const pay = async () =>
+      sign(prepareBitcoinPayment({ account, snapshot: await scanner.scan(), recipient: RECIPIENT, amount: 10_000n, feeRate: 1 }), { chain, account, scanner });
+    const parent = await pay();
+    chain.accept(parent.hex);
+    const child = await pay();
+    chain.accept(child.hex);
+    assert.ok((await scanner.scan()).spendable > 29_000n);
+    // It still says what the child spends, but not where that came from.
+    const known = chain.describe(child.txid);
+    const describe = chain.describe.bind(chain);
+    chain.describe = (txid) => (txid === child.txid ? known : describe(txid));
+    chain.entries.delete(parent.txid);
+    const orphaned = await new BitcoinScanner(account, chain.source).scan();
+    assert.equal(orphaned.spendable, 50_000n);
+    assert.ok(orphaned.incoming > 29_000n);
+  });
+
+  it("reads a payment again that was seen in a young block, however long ago", async () => {
+    const { chain, account, scanner } = wallet();
+    chain.fund(account.address(0, 0).script, 4_500n, 10);
+    for (const index of [5, 10]) chain.fund(account.address(0, index).script, 1_000n, 10);
+    const payment = prepareBitcoinPayment({ account, snapshot: await scanner.scan(), recipient: RECIPIENT, amount: 4_000n, feeRate: 1 });
+    const { hex: raw, txid } = await sign(payment, { chain, account, scanner });
+    chain.accept(raw);
+    chain.confirm(txid);
+    await scanner.scan({ depth: "recent" });
+    chain.entries.delete(txid);
+    chain.tip += 20;
+    assert.equal((await scanner.scan({ depth: "recent" })).total, 6_500n);
+  });
+
+  it("gives out only addresses that scans have read and a recovery finds", async () => {
+    const { chain, account, scanner } = wallet();
+    for (let index = 1; index <= 60; index += 1) account.watch(bitcoinScriptAddress(`0020${index.toString(16).padStart(64, "0")}`)!);
+    const watched = account.watchList;
+    assert.deepEqual((await scanner.scan()).issuable, [3, 3, 3]);
+
+    // A recent scan reads three addresses beyond what it finds.
+    for (let index = 0; index < 4; index += 1) chain.fund(watched[index]!.script, 1_000n);
+    const found = await scanner.scan({ depth: "recent" });
+    assert.equal(found.total, 4_000n);
+    assert.deepEqual(found.issuable, [3, 3, 7]);
+
+    // Unconfirmed payments can disappear, and a recovery looks no further than 20 unused addresses.
+    const pending = Array.from({ length: 19 }, (_, index) => chain.fund(watched[4 + index]!.script, 1_000n, 0));
+    for (let index = 0; index < 22; index += 1) pending.push(chain.fund(account.address(0, index).script, 1_000n, 0));
+    const waiting = await scanner.scan();
+    assert.deepEqual(waiting.next, [22, 0, 23]);
+    assert.deepEqual(waiting.issuable, [20, 3, 24]);
+    assert.equal(waiting.receive.index, 19);
+    chain.fund(waiting.receive.script, 50_000n);
+    chain.fund(watched[23]!.script, 60_000n);
+    for (const txid of pending) chain.entries.delete(txid);
+    assert.equal((await new BitcoinScanner(account, chain.source).scan()).total, 114_000n);
+  });
+
+  it("goes on with a recovery without reading an address twice, also after a failure", async () => {
+    const { chain, account, scanner } = wallet();
+    const watch = (from: number, to: number) => {
+      for (let index = from + 1; index <= to; index += 1) account.watch(bitcoinScriptAddress(`0020${index.toString(16).padStart(64, "0")}`)!);
+    };
+    watch(0, 30);
+    for (let index = 0; index < 30; index += 1) chain.fund(account.watchList[index]!.script, 1_000n);
+    let left = 30;
+    chain.intercept = () => (left-- > 0 ? undefined : new Response("busy", { status: 503 }));
+    await assert.rejects(scanner.scan({ depth: "extend" }), fails("network_unavailable"));
+    chain.intercept = undefined;
+    assert.equal((await scanner.scan({ depth: "extend" })).total, 30_000n);
+    watch(30, 80);
+    chain.fund(account.watchList[40]!.script, 5_000n);
+    const all = await scanner.scan({ depth: "extend" });
+    assert.equal(all.total, 35_000n);
+    assert.equal(all.next[2], 41);
+    const asked = chain.requests.filter((path) => /^.scripthash.[0-9a-f]{64}$/.test(path));
+    // 20 receiving, 20 change and 61 watched ones. Only those that were under way at the failure were asked for again.
+    assert.ok(asked.length <= 101 + 3 * 8, String(asked.length));
+  });
+
   it("keeps the last state when a scan fails, and says why", async () => {
     const { chain, account, scanner } = wallet();
     chain.fund(account.address(0, 0).script, 10_000n);

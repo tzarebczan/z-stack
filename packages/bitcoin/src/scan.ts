@@ -11,8 +11,8 @@ const COINBASE_MATURITY = 100;
 const PARALLEL_REQUESTS = 8;
 const READ_ATTEMPTS = 3;
 /**
- * Unused addresses that a `recent` scan looks at beyond the last used one on each chain. Give out only these, or a
- * payment is found late.
+ * Unused addresses that a `recent` scan looks at beyond the last used one on each chain. `issuable` in a snapshot
+ * says which addresses to give out.
  */
 export const RECENT_ADDRESS_GAP = 3;
 
@@ -63,11 +63,16 @@ export interface BitcoinSnapshot {
   /** Newest first. */
   readonly activity: readonly BitcoinActivity[];
   readonly transactions: ReadonlyMap<string, BitcoinTx>;
-  /** The next address nobody has paid yet. */
+  /** The next address nobody has paid yet. After many unconfirmed payments, the last one that is safe to give out. */
   readonly receive: BitcoinAddress;
   readonly change: BitcoinAddress;
   /** How far receiving, change and watched addresses are used. Save it for `resume`. */
   readonly next: readonly number[];
+  /**
+   * How many receiving, change and watched addresses may be given out, from the first. Scans read them all, and a
+   * recovery finds them even if every unconfirmed payment disappears.
+   */
+  readonly issuable: readonly number[];
   /** IDs of `pending` transactions that the server does not list. Broadcast those again. */
   readonly unlisted: readonly string[];
   /** IDs of `pending` transactions that can no longer confirm: a confirmed one spent the same coins. */
@@ -88,8 +93,10 @@ export interface BitcoinScanOptions {
   /**
    * `full` looks at every address up to the gap limit. `recent`, for frequent refreshes, looks at the
    * addresses that hold coins, were used lately, were skipped or come next. The first scan is full unless `resume` is given.
+   * `extend` goes on up to the gap limit without reading any address twice, also after a scan that failed. It is for
+   * the recovery of an account, whose watched addresses may have to be added bit by bit.
    */
-  readonly depth?: "full" | "recent";
+  readonly depth?: "full" | "recent" | "extend";
   /**
    * `next` from an earlier full scan of this account. A first `recent` scan then reads the used addresses and a few
    * more, not the whole gap. It misses payments to addresses further on, so still scan in full now and then.
@@ -103,6 +110,8 @@ export interface BitcoinScanOptions {
 interface ScriptState {
   readonly fingerprint: string;
   readonly used: boolean;
+  /** The height of the chain when this was read. */
+  readonly tip: number;
   readonly transactions: readonly BitcoinTx[];
 }
 
@@ -141,15 +150,20 @@ export class BitcoinScanner {
     const failure = new AbortController();
     const signal = options.signal ? AbortSignal.any([options.signal, failure.signal]) : failure.signal;
     let cause: unknown;
-    // Nothing is kept from a scan that fails part way through.
-    const scripts = new Map(this.scripts);
+    const extend = options.depth === "extend";
+    // Otherwise nothing is kept from a scan that fails part way through.
+    const scripts = extend ? this.scripts : new Map(this.scripts);
     const tip = await this.source.tipHeight(signal);
+    const checked = new Set<string>();
     const load = async (address: { readonly scriptHash: string }): Promise<boolean> => {
       if (signal.aborted) throw new BitcoinError("cancelled");
+      checked.add(address.scriptHash);
+      const earlier = scripts.get(address.scriptHash);
+      if (extend && earlier) return earlier.used;
       let stats = await this.source.scriptStats(address.scriptHash, signal);
       const known = scripts.get(address.scriptHash);
       const used = stats.confirmed + stats.unconfirmed > 0;
-      if (known?.fingerprint !== stats.fingerprint || !isSettled(known, tip)) {
+      if (known?.fingerprint !== stats.fingerprint || !isSettled(known)) {
         let transactions: BitcoinTx[] = [];
         for (let attempt = 1; used; attempt += 1) {
           try {
@@ -161,7 +175,7 @@ export class BitcoinScanner {
             stats = await this.source.scriptStats(address.scriptHash, signal);
           }
         }
-        scripts.set(address.scriptHash, { fingerprint: stats.fingerprint, used, transactions });
+        scripts.set(address.scriptHash, { fingerprint: stats.fingerprint, used, tip, transactions });
       }
       return used;
     };
@@ -177,7 +191,13 @@ export class BitcoinScanner {
 
     try {
       if (this.complete && options.depth === "recent") {
-        await inParallel(this.recentAddresses(scripts, tip), read);
+        await inParallel(this.recentAddresses(scripts), read);
+        // What was found may move the end of a chain, and the addresses after it are given out next.
+        for (;;) {
+          const unread = this.chains().flatMap((chain) => upTo(chain, nextIndex(chain, scripts) + RECENT_ADDRESS_GAP)).filter(({ scriptHash }) => !checked.has(scriptHash));
+          if (unread.length === 0) break;
+          await inParallel(unread, read);
+        }
       } else {
         const known = options.depth === "recent" ? options.resume : undefined;
         const gap = known ? RECENT_ADDRESS_GAP : ADDRESS_GAP;
@@ -199,7 +219,7 @@ export class BitcoinScanner {
     return [(index) => this.account.address(0, index), (index) => this.account.address(1, index), (index) => watched[index]];
   }
 
-  private recentAddresses(scripts: ReadonlyMap<string, ScriptState>, tip: number): ScannedAddress[] {
+  private recentAddresses(scripts: ReadonlyMap<string, ScriptState>): ScannedAddress[] {
     const coins = coinsOf(this.account, transactionsOf(scripts), 0);
     const holding = new Set([...coins.own, ...coins.watched].map((coin) => coin.owner.scriptHash));
     return this.chains().flatMap((chain) => {
@@ -209,7 +229,7 @@ export class BitcoinScanner {
           if (!address || index >= next - 3) return !!address;
           const state = scripts.get(address.scriptHash);
           // One that was skipped may still have been given to someone.
-          return !state?.used || holding.has(address.scriptHash) || !isSettled(state, tip);
+          return !state?.used || holding.has(address.scriptHash) || !isSettled(state);
         },
       );
     });
@@ -219,6 +239,10 @@ export class BitcoinScanner {
 type ScannedAddress = BitcoinAddress | WatchedBitcoinAddress;
 /** The address at an index. Only the watched ones end. */
 type AddressChain = (index: number) => ScannedAddress | undefined;
+
+function upTo(chain: AddressChain, count: number): ScannedAddress[] {
+  return Array.from({ length: count }, (_, index) => chain(index)).filter((address) => !!address);
+}
 
 /** Reads a chain until `gap` addresses in a row, all of them at `known` or later, are unused. */
 async function readChain(
@@ -238,18 +262,32 @@ async function readChain(
   }
 }
 
-/** Whether no reorganization of the chain is expected to change what is known. */
-function isSettled(state: ScriptState | undefined, tip: number): boolean {
-  return !!state?.transactions.every((tx) => tx.block && tip - tx.block.height + 1 >= SETTLED_CONFIRMATIONS);
+/**
+ * Whether no reorganization of the chain is expected to change what is known. The transactions have to have been seen
+ * that deep: one read earlier may have left its block since.
+ */
+function isSettled(state: ScriptState | undefined): boolean {
+  return !!state?.transactions.every((tx) => tx.block && state.tip - tx.block.height + 1 >= SETTLED_CONFIRMATIONS);
 }
 
-function nextIndex(chain: AddressChain, scripts: ReadonlyMap<string, ScriptState>): number {
+function nextIndex(chain: AddressChain, scripts: ReadonlyMap<string, ScriptState>, counts = (state: ScriptState) => state.used): number {
   let next = 0;
   for (let index = 0; index < next + ADDRESS_GAP; index += 1) {
     const address = chain(index);
-    if (address && scripts.get(address.scriptHash)?.used) next = index + 1;
+    const state = address && scripts.get(address.scriptHash);
+    if (state && counts(state)) next = index + 1;
   }
   return next;
+}
+
+/** How many addresses of a chain can be given out without a later scan, or a recovery from nothing, missing them. */
+function issuableOf(chain: AddressChain, scripts: ReadonlyMap<string, ScriptState>): number {
+  // Unconfirmed payments may disappear, and a recovery then finds a longer gap.
+  const lasting = nextIndex(chain, scripts, ({ transactions }) => transactions.some((tx) => tx.block));
+  const end = Math.min(nextIndex(chain, scripts) + RECENT_ADDRESS_GAP, lasting + ADDRESS_GAP);
+  let index = 0;
+  for (let address = chain(0); index < end && address && scripts.has(address.scriptHash); address = chain(index)) index += 1;
+  return index;
 }
 
 function transactionsOf(scripts: ReadonlyMap<string, ScriptState>): Map<string, BitcoinTx> {
@@ -347,10 +385,16 @@ function summarize(
   const { transactions, ...missing } = reconcile(account, transactionsOf(scripts), pending);
 
   const coins = coinsOf(account, transactions, tip);
-  // Unconfirmed coins count as the wallet's own only if everything they descend from is, too.
+  // Unconfirmed coins count as the wallet's own only if everything they descend from is, too, down to a block.
+  const origins = new Map<string, boolean>();
   const fromHere = (txid: string): boolean => {
+    const known = origins.get(txid);
+    if (known !== undefined) return known;
+    origins.set(txid, false);
     const tx = transactions.get(txid);
-    return !!tx && tx.inputs.every((input) => input.previous && account.holds(input.previous.script));
+    const own = !!tx && (!!tx.block || tx.inputs.every(({ txid: parent, previous }) => previous && account.holds(previous.script) && fromHere(parent)));
+    origins.set(txid, own);
+    return own;
   };
   const ready = (coin: Omit<BitcoinCoin, "owner">) => coin.height !== undefined || fromHere(coin.txid);
   const spendableCoins = coins.own.filter(ready);
@@ -360,6 +404,7 @@ function summarize(
   const spendable = sum(spendableCoins);
 
   const next = chains.map((chain) => nextIndex(chain, scripts));
+  const issuable = chains.map((chain) => issuableOf(chain, scripts));
   const firstUnused = (chain: BitcoinKeychain) => {
     let index = next[chain]!;
     // Pending payments use up addresses that the server has not seen yet.
@@ -369,7 +414,8 @@ function summarize(
         if (owner?.chain === chain) index = Math.max(index, owner.index + 1);
       }
     }
-    return account.address(chain, index);
+    // An address that was used already is better than one that a recovery may miss.
+    return account.address(chain, Math.max(0, Math.min(index, issuable[chain]! - 1)));
   };
 
   return {
@@ -387,6 +433,7 @@ function summarize(
     receive: firstUnused(0),
     change: firstUnused(1),
     next,
+    issuable,
     ...missing,
   };
 }
