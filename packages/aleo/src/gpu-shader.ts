@@ -15,6 +15,31 @@ const P = 0x01ae3a4617c510eac63b05c06ca1493b1a22d9f300f5138f1ef3622fba094800170b
 export const WORKGROUP = 64;
 /** 32-bit words of a point in XYZZ coordinates: X, Y, ZZ and ZZZ. */
 export const SUM_WORDS = 48;
+/** Additions per submission. More would keep the screen, which shares the GPU, from being drawn for too long. */
+export const ADDITIONS = 1 << 18;
+/** What adding two sums costs, in additions of a point to a sum, which is what buckets are made of. */
+export const SUM_ADDITION = 1.5;
+
+/**
+ * Splits entries `first` to `end` of the chunks into submissions of at most `ADDITIONS`, or of one workgroup if that takes
+ * more. A workgroup takes as long as its longest entry, each of whose steps is `perStep` additions.
+ */
+export function* reductions(chunks: Uint32Array, first: number, end: number, perStep: number): Generator<[number, number]> {
+  let from = first;
+  let cost = 0;
+  for (let group = first; group < end; group += WORKGROUP) {
+    let longest = 0;
+    for (let i = group; i < Math.min(end, group + WORKGROUP); i++) longest = Math.max(longest, chunks[i * 4 + 1]!);
+    const more = WORKGROUP * longest * perStep;
+    if (group > from && cost + more > ADDITIONS) {
+      yield [from, group];
+      from = group;
+      cost = 0;
+    }
+    cost += more;
+  }
+  if (end > from) yield [from, end];
+}
 
 const limbs = (value: bigint) =>
   Array.from({ length: LIMBS }, (_, i) => Number((value >> BigInt(i * BITS)) & ((1n << BigInt(BITS)) - 1n)));
@@ -72,7 +97,8 @@ struct Point {
   zzz: Fe,
   empty: bool,
 }
-struct Range { first: u32, end: u32, param: u32, _pad: u32 }
+// Entries from first up to end are one submission. Each pass says what param is; results are numbered from origin.
+struct Range { first: u32, end: u32, param: u32, origin: u32 }
 @group(0) @binding(0) var<storage, read> bases: array<u32>;
 @group(0) @binding(1) var<storage, read> index: array<u32>;
 @group(0) @binding(2) var<storage, read> tasks: array<vec4<u32>>;
@@ -388,7 +414,7 @@ fn reduce_main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     return;
   }
-  let out_idx = idx - reduce_range.first;
+  let out_idx = idx - reduce_range.origin;
   let run_to = (2u * out_idx) * ${SUM_WORDS}u;
   if (run.empty) {
     write_zero_partial(run_to);

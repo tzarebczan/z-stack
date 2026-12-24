@@ -4,7 +4,7 @@
  * The prover's threads block while they wait, so they cannot use WebGPU, whose results arrive as promises. This worker
  * does it for them: it waits for a request in shared memory, runs it and wakes whoever asked.
  */
-import { SUM_WORDS, WORKGROUP, bucketShader } from "./gpu-shader";
+import { ADDITIONS, SUM_ADDITION, SUM_WORDS, WORKGROUP, bucketShader, reductions } from "./gpu-shader";
 
 /** What this worker uses of WebGPU, which TypeScript's DOM library does not describe yet. */
 interface GpuBuffer {
@@ -84,9 +84,6 @@ const COPY_SRC = 4;
 const COPY_DST = 8;
 const UNIFORM = 64;
 const STORAGE = 128;
-
-/** Additions per submission. More would keep the screen, which shares the GPU, from being drawn for too long. */
-const ADDITIONS = 1 << 18;
 
 const scope = globalThis as unknown as {
   navigator: GpuScope;
@@ -185,7 +182,6 @@ class Gpu {
     const status = this.buffer("status", 4, STORAGE | COPY_SRC | COPY_DST);
     const chunks = this.upload("chunks", bytes(CHUNKS, totalChunks * 16));
     const partials = this.buffer("partials", partialBytes, STORAGE | COPY_SRC);
-    const mergeRange = this.buffer("merge_range", 16, UNIFORM | COPY_DST);
     const reduceRange = this.buffer("reduce_range", 16, UNIFORM | COPY_DST);
     const result = this.buffer("result", partialBytes + 4, MAP_READ | COPY_DST);
 
@@ -200,19 +196,6 @@ class Gpu {
         { binding: 5, resource: { buffer: status } },
       ],
     });
-
-    const mergeGroup =
-      mergeCount > 0
-        ? device.createBindGroup({
-            layout: this.reducePipeline.getBindGroupLayout(0),
-            entries: [
-              { binding: 3, resource: { buffer: buckets } },
-              { binding: 6, resource: { buffer: chunks } },
-              { binding: 7, resource: { buffer: partials } },
-              { binding: 8, resource: { buffer: mergeRange } },
-            ],
-          })
-        : undefined;
 
     const reduceGroup = device.createBindGroup({
       layout: this.reducePipeline.getBindGroupLayout(0),
@@ -241,27 +224,29 @@ class Gpu {
       pass.setBindGroup(0, bucketGroup);
       pass.dispatchWorkgroups(groups);
       pass.end();
-      if (end === taskCount) {
-        if (mergeCount > 0) {
-          device.queue.writeBuffer(mergeRange, 0, new Uint32Array([0, mergeCount, 1, 0]));
-          const mpass = encoder.beginComputePass();
-          mpass.setPipeline(this.reducePipeline);
-          mpass.setBindGroup(0, mergeGroup!);
-          mpass.dispatchWorkgroups(Math.ceil(mergeCount / WORKGROUP));
-          mpass.end();
-        }
-        device.queue.writeBuffer(reduceRange, 0, new Uint32Array([mergeCount, totalChunks, 0, 0]));
-        const rpass = encoder.beginComputePass();
-        rpass.setPipeline(this.reducePipeline);
-        rpass.setBindGroup(0, reduceGroup);
-        rpass.dispatchWorkgroups(Math.ceil(chunkCount / WORKGROUP));
-        rpass.end();
-        encoder.copyBufferToBuffer(partials, 0, result, 0, partialBytes);
-        encoder.copyBufferToBuffer(status, 0, result, partialBytes, 4);
-      }
       device.queue.submit([encoder.finish()]);
       first = end;
     }
+
+    // First the buckets that were split are put together, with one addition per part, and then each chunk of buckets is
+    // reduced, with two per bucket.
+    const chunkWords = new Uint32Array(memory, at(CHUNKS), totalChunks * 4);
+    const reduce = (first: number, end: number, merge: boolean) => {
+      device.queue.writeBuffer(reduceRange, 0, new Uint32Array([first, end, merge ? 1 : 0, mergeCount]));
+      const encoder = device.createCommandEncoder();
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(this.reducePipeline);
+      pass.setBindGroup(0, reduceGroup);
+      pass.dispatchWorkgroups(Math.ceil((end - first) / WORKGROUP));
+      pass.end();
+      device.queue.submit([encoder.finish()]);
+    };
+    for (const [first, end] of reductions(chunkWords, 0, mergeCount, SUM_ADDITION)) reduce(first, end, true);
+    for (const [first, end] of reductions(chunkWords, mergeCount, totalChunks, 2 * SUM_ADDITION)) reduce(first, end, false);
+    const encoder = device.createCommandEncoder();
+    encoder.copyBufferToBuffer(partials, 0, result, 0, partialBytes);
+    encoder.copyBufferToBuffer(status, 0, result, partialBytes, 4);
+    device.queue.submit([encoder.finish()]);
 
     await Promise.race([
       result.mapAsync(MAP_READ, 0, partialBytes + 4),
