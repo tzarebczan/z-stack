@@ -235,7 +235,7 @@ No upstream source is patched. The narrowly scoped
 `valar-spiral-rs` dev/test profile disables overflow checks for its intentionally
 wrapping Barrett reduction, matching the pinned upstream profile.
 
-The protocol accepts `transparent-shard-v12`, `/v2` routes, and the
+The protocol accepts `transparent-shard-v12` and `transparent-shard-v13`, `/v2` routes, and the
 `decoupled-2k-8k` and `decoupled-32k-32k` geometries. `PirTable::name()`
 returns the wire table name, `directory` or `pages-<j>` for child 0 through 31.
 `PirTable::kind()` returns the parameter kind, `directory` or `pages`.

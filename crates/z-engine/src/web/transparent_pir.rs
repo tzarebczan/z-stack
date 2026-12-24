@@ -4563,6 +4563,47 @@ mod retirement_tests {
         assert_eq!(restored.transparent_pir_status()["confirmedZat"], "150000");
         assert_eq!(restored.history(20).len(), 1);
     }
+    /// A republished schema restarts acquisition from genesis. The wallet must
+    /// keep showing what it had until the new pass completes, across a reopen.
+    #[test]
+    fn restarted_acquisition_keeps_balance_and_history_until_complete() {
+        let mut w = wallet();
+        let c = checkpoint(&mut w, vec![receive()]);
+        w.apply_transparent_pir_checkpoint(&serde_json::to_string(&c).unwrap())
+            .unwrap();
+        w.acknowledge_transparent_pir_checkpoint(&c.checkpoint_id)
+            .unwrap();
+        let mut partial = checkpoint(&mut w, vec![]);
+        partial.checkpoint_id = "de".repeat(32);
+        partial.previous_checkpoint_id = Some(c.checkpoint_id);
+        partial.rewind_to = Some(TransparentPirAnchor {
+            height: 0,
+            hash: Network::Regtest.genesis_hash().into(),
+        });
+        partial.covered_through = 0;
+        partial.coverage.clear();
+        partial.complete = false;
+        w.apply_transparent_pir_checkpoint(&serde_json::to_string(&partial).unwrap())
+            .unwrap();
+        w.acknowledge_transparent_pir_checkpoint(&partial.checkpoint_id)
+            .unwrap();
+        let mut w = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+        assert_eq!(w.utxos.len(), 1);
+        assert_eq!(w.utxos[0].value_zat, 150000);
+        assert_eq!(w.history(20).len(), 1);
+        assert_eq!(w.transparent_pir_status()["completion"], "incomplete");
+
+        let mut complete = checkpoint(&mut w, vec![receive()]);
+        complete.checkpoint_id = "ef".repeat(32);
+        complete.previous_checkpoint_id = Some(partial.checkpoint_id);
+        w.apply_transparent_pir_checkpoint(&serde_json::to_string(&complete).unwrap())
+            .unwrap();
+        w.acknowledge_transparent_pir_checkpoint(&complete.checkpoint_id)
+            .unwrap();
+        assert_eq!(w.transparent_pir_status()["confirmedZat"], "150000");
+        assert_eq!(w.utxos.len(), 1);
+        assert_eq!(w.history(20).len(), 1);
+    }
     #[test]
     fn transparent_pir_canonical_rewind_can_resume_partial_and_restore_received_balance() {
         let mut w = wallet();
