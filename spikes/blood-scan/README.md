@@ -39,25 +39,38 @@ Measured on 24 December 2026 on an Intel Xeon at 2.1 GHz, one core, two keys. Mi
 
 | Target | Case | Rust | Blood | Blood / Rust |
 |---|---|--:|--:|--:|
-| native, Rust as shipped | tx-2 | 66.18 | 42.89 | 0.65 |
-| native, Rust as shipped | tx-16 | 59.30 | 40.09 | 0.68 |
-| native, Rust as shipped | batch-100 | 49.92 | 40.58 | 0.81 |
-| native, Rust as shipped | batch-1024 | 65.54 | 51.66 | 0.79 |
-| native, Rust as shipped | ours-2 | 670.53 | 189.30 | 0.28 |
-| native, Rust for x86-64-v3 with assembly | tx-2 | 77.42 | 54.47 | 0.70 |
-| native, Rust for x86-64-v3 with assembly | tx-16 | 70.42 | 51.34 | 0.73 |
-| native, Rust for x86-64-v3 with assembly | batch-100 | 44.79 | 41.85 | 0.95 |
-| native, Rust for x86-64-v3 with assembly | batch-1024 | 57.18 | 51.55 | 0.90 |
-| native, Rust for x86-64-v3 with assembly | ours-2 | 623.59 | 189.84 | 0.30 |
-| WebAssembly | tx-2 | 132.40 | 116.93 | 0.89 |
-| WebAssembly | tx-16 | 150.42 | 142.99 | 0.95 |
-| WebAssembly | batch-100 | 140.86 | 133.54 | 0.95 |
-| WebAssembly | batch-1024 | 137.41 | 132.34 | 0.92 |
-| WebAssembly | ours-2 | 1569.47 | 507.87 | 0.33 |
+| native, Rust as shipped | tx-2 | 82.14 | 54.25 | 0.66 |
+| native, Rust as shipped | tx-16 | 58.95 | 40.12 | 0.68 |
+| native, Rust as shipped | batch-100 | 49.97 | 40.77 | 0.82 |
+| native, Rust as shipped | batch-1024 | 66.26 | 52.58 | 0.79 |
+| native, Rust as shipped | ours-2 | 672.20 | 189.49 | 0.28 |
+| native, Rust for x86-64-v3 with assembly | tx-2 | 77.05 | 54.24 | 0.71 |
+| native, Rust for x86-64-v3 with assembly | tx-16 | 69.88 | 51.29 | 0.73 |
+| native, Rust for x86-64-v3 with assembly | batch-100 | 54.85 | 52.10 | 0.95 |
+| native, Rust for x86-64-v3 with assembly | batch-1024 | 56.42 | 51.10 | 0.89 |
+| native, Rust for x86-64-v3 with assembly | ours-2 | 499.19 | 148.70 | 0.30 |
+| WebAssembly | tx-2 | 173.17 | 153.18 | 0.88 |
+| WebAssembly | tx-16 | 151.53 | 142.93 | 0.94 |
+| WebAssembly | batch-100 | 140.56 | 132.92 | 0.94 |
+| WebAssembly | batch-1024 | 145.78 | 132.37 | 0.91 |
+| WebAssembly | ours-2 | 1574.09 | 505.64 | 0.32 |
 | WebAssembly | bytes | 428434 | 353341 | 0.82 |
 
 Compare within a row only: this processor changes its speed by up to a third while it runs. Both sides take turns, and
 the last column is the median over the turns, which takes out most of that but not all.
+
+The `blood-parity` workflow measured these ratios to the shipping Rust on GitHub's machines on the same day, all at
+parity or better:
+
+| Machine | tx-2 | tx-16 | batch-100 | batch-1024 | ours-2 |
+|---|--:|--:|--:|--:|--:|
+| x86-64 server, native | 0.67 | 0.69 | 0.79 | 0.77 | 0.28 |
+| ARM server, native | 1.00 | 1.01 | 0.94 | 0.90 | 0.39 |
+| Mac with Apple silicon, native | 0.94 | 0.99 | 0.97 | 0.94 | 0.37 |
+| ARM server, WebAssembly | 0.87 | 0.91 | 0.92 | 0.89 | 0.35 |
+
+One miss is known: on a busy AMD Ryzen 9 5950X, `batch-100` took 8% longer than the Rust build with assembly, which no
+wallet ships. It took 17% less time than the Rust that ships.
 
 z-engine scans the outputs of one transaction at a time, as in `tx-2` and `tx-16`, on the web and in its selective
 native scan. `scan_cached_blocks`, which it uses near the tip, gathers 100 outputs first. These are payments between

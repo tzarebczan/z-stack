@@ -229,23 +229,22 @@ fn bench(blood: &Blood) {
         assert_eq!(results, wanted, "{name}");
 
         let mut other = results.clone();
-        // No byte of it is right, so that a scan which skips one shows.
+        // No byte of it is right, so that a scan which skips one shows. Writing and
+        // comparing it is timed on both sides, and takes less than a thousandth of a scan.
         let wrong: Vec<u8> = wanted.iter().map(|byte| !byte).collect();
         let mut rust = |rounds| {
-            results.copy_from_slice(&wrong);
-            let seconds = time(rounds, &mut || {
+            time(rounds, &mut || {
+                results.copy_from_slice(&wrong);
                 assert_eq!(call(rust_scan, black_box(&fixture), &mut results), found);
-            });
-            assert_eq!(results, wanted, "{name}: Rust while timed");
-            seconds
+                assert!(results == wanted, "{name}: Rust while timed");
+            })
         };
         let mut port = |rounds| {
-            other.copy_from_slice(&wrong);
-            let seconds = time(rounds, &mut || {
+            time(rounds, &mut || {
+                other.copy_from_slice(&wrong);
                 assert_eq!(blood.scan(black_box(&fixture), &mut other), found);
-            });
-            assert_eq!(other, wanted, "{name}: Blood while timed");
-            seconds
+                assert!(other == wanted, "{name}: Blood while timed");
+            })
         };
         let rounds = ((0.05 / rust(1)) as usize).max(1);
         // In turn, and the ratio is taken for each turn, so that a slow spell on the machine hits both.

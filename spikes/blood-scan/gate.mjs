@@ -44,14 +44,22 @@ const rows = (table) =>
 
 /** The compiler flags in scripts/build-wasm.mjs. */
 function shippedFlags() {
-  const flags = [...readFileSync(join(root, "../../scripts/build-wasm.mjs"), "utf8").matchAll(/^ +"-C", "(.+)",$/gm)].map(([, flag]) => `-C ${flag}`);
+  const list = /^const rustflags = wasmRustFlags\(root, (\[[^\]]+\])\);$/m.exec(readFileSync(join(root, "../../scripts/build-wasm.mjs"), "utf8"))?.[1];
+  // JSON, but for the last comma. Anything else that is written there stops the gate.
+  const flags = JSON.parse(list.replace(/,\s*\]$/, "]"));
   // Without this one, field multiplications take twice as long.
-  if (!flags.includes("-C no-vectorize-slp")) throw new Error("the flags in scripts/build-wasm.mjs were not found");
+  if (!flags.includes("no-vectorize-slp")) throw new Error("scripts/build-wasm.mjs has other flags than the gate expects");
   return flags;
 }
 
-const profile = (path) => /^\[profile\.release\]\n(?:.+\n?)*/m.exec(readFileSync(path, "utf8"))?.[0].trim();
-if (profile(join(rust, "Cargo.toml")) !== profile(join(root, "../../Cargo.toml"))) throw new Error("rust/Cargo.toml has another release profile than z-engine");
+/** Every setting for release builds in a Cargo.toml, those for single packages included. */
+const profile = (path) =>
+  readFileSync(path, "utf8")
+    .split(/^(?=\[)/m)
+    .filter((table) => table.startsWith("[profile.release"))
+    .map((table) => table.replace(/#.*$/gm, "").replace(/\s*\n\s*/g, "\n").trim())
+    .join("\n");
+if (profile(join(rust, "Cargo.toml")) !== profile(join(root, "../../Cargo.toml"))) throw new Error("rust/Cargo.toml has other release settings than z-engine");
 
 rmSync(join(build, "fixtures"), { recursive: true, force: true });
 mkdirSync(build, { recursive: true });
@@ -71,7 +79,7 @@ if (x64) await cargo(assembly ? ["--features", "asm"] : [], "rust-fastest", { RU
 if (!native) {
   await run("blood", ["build", ".", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", join(build, "blood.wasm")], { cwd: join(root, "blood") });
   // Without names, of which the Blood module has none, so that the sizes compare.
-  await cargo(["--lib", "--target", "wasm32-unknown-unknown"], "rust-wasm", { RUSTFLAGS: [...shippedFlags(), "-C strip=symbols"].join(" ") });
+  await cargo(["--lib", "--target", "wasm32-unknown-unknown"], "rust-wasm", { RUSTFLAGS: [...shippedFlags(), "-C", "strip=symbols"].join(" ") });
 }
 
 console.log("Comparing results...");

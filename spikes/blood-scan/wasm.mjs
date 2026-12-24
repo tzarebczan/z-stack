@@ -30,20 +30,19 @@ function load(path, prefix) {
       // No byte of it is right, so that a scan which skips one shows. Refused arguments must leave the
       // results as rust/src/bin/parity/native.rs fills them.
       const before = found === MALFORMED ? results : results.map((byte) => ~byte);
-      /** Scans that many times and returns the milliseconds for one, after comparing the results. */
+      /** Scans that many times and returns the milliseconds for one. Comparing the results adds next to nothing. */
       return (rounds) => {
-        memory().set(before, r);
         const start = performance.now();
         for (let i = 0; i < rounds; i++) {
+          memory().set(before, r);
           if (exports[`${prefix}_scan`](pool, k, keys.length, o, outputs.length, r, results.length) >>> 0 !== found) {
             throw new Error(`${name}: ${prefix} in WebAssembly does not return ${found}`);
           }
+          if (Buffer.compare(memory().subarray(r, r + results.length), results) !== 0) {
+            throw new Error(`${name}: ${prefix} in WebAssembly differs from native Rust`);
+          }
         }
-        const milliseconds = (performance.now() - start) / rounds;
-        if (Buffer.compare(memory().slice(r, r + results.length), results) !== 0) {
-          throw new Error(`${name}: ${prefix} in WebAssembly differs from native Rust`);
-        }
-        return milliseconds;
+        return (performance.now() - start) / rounds;
       };
     },
   };
