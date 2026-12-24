@@ -7,6 +7,7 @@ on:
       - ".github/workflows/aleo-native.yml"
       - "crates/aleo-prover/**"
       - "native/aleo/**"
+      - "packages/aleo/src/*prover*"
       - "scripts/build-aleo-native.mjs"
       - "vendor/snarkvm/**"
   pull_request:
@@ -44,6 +45,8 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: crates/aleo-prover
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - run: node scripts/build-aleo-native.mjs test-page
       - run: node scripts/build-aleo-native.mjs android --emulator
       - name: Let the emulator use KVM
         run: |
@@ -80,6 +83,8 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: crates/aleo-prover
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - run: node scripts/build-aleo-native.mjs test-page
       - run: node scripts/build-aleo-native.mjs ios --mac
       - name: Prove a transfer on this Mac
         working-directory: native/aleo/ios

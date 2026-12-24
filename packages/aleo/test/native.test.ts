@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { AleoError, createAleoNativeProver, type AleoNativePort, type AleoNativeRequest } from "../src/index";
+import { AleoError, createAleoNativeProver, findAleoNativeApp, type AleoNativePort, type AleoNativeRequest } from "../src/index";
 
 type Call = AleoNativeRequest & { id?: number };
 
@@ -26,6 +26,19 @@ class FakeApp implements AleoNativePort {
 const setup = { threads: 8, gpu: false };
 
 describe("a prover in a native app", () => {
+  it("is found only in an app that speaks its language", () => {
+    const aleoNativeProver = new FakeApp(() => undefined);
+    const aleoNativeProverInfo = { protocol: 1, threads: 6, lowMemory: false };
+    assert.equal(findAleoNativeApp({}), null);
+    assert.equal(findAleoNativeApp({ aleoNativeProver }), null);
+    const app = findAleoNativeApp({ aleoNativeProver, aleoNativeProverInfo });
+    assert.deepEqual(app, { port: aleoNativeProver, threads: 6, obstacle: null });
+    const small = findAleoNativeApp({ aleoNativeProver, aleoNativeProverInfo: { ...aleoNativeProverInfo, lowMemory: true } });
+    assert.equal(small!.obstacle, "low_memory");
+    const newer = { ...aleoNativeProverInfo, protocol: 2 };
+    assert.equal(findAleoNativeApp({ aleoNativeProver, aleoNativeProverInfo: newer }), null);
+  });
+
   it("passes calls to the app and its answers back", async () => {
     const quote = { executionId: "au1", microcredits: 4021, commitments: ["1field"] };
     const app = new FakeApp(({ call }) => ({

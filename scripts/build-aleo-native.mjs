@@ -4,12 +4,15 @@
  *
  *   node scripts/build-aleo-native.mjs android [--emulator]
  *   node scripts/build-aleo-native.mjs ios [--mac]
+ *   node scripts/build-aleo-native.mjs test-page
  *
  * Android needs the NDK, in ANDROID_NDK_HOME or below ANDROID_HOME, and iOS needs a Mac with Xcode. Phones have arm64
- * processors. `--emulator` adds the library for x86-64 emulators, and `--mac` the one for `swift test`.
+ * processors. `--emulator` adds the library for x86-64 emulators, and `--mac` the one for `swift test`. The tests need
+ * `test-page`: a transfer to prove, and the page's side of the bridge.
  */
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -80,16 +83,36 @@ function ios(mac) {
   const out = join(root, "native", "aleo", "ios", "build", "AleoProverFFI.xcframework");
   rmSync(out, { recursive: true, force: true });
   run("xcodebuild", ["-create-xcframework", ...libraries, "-output", out]);
+}
+
+function testPage() {
+  const require = createRequire(import.meta.url);
+  // It comes with tsx.
+  const { buildSync } = require(require.resolve("esbuild", { paths: [require.resolve("tsx")] }));
+  const page = join(root, "native", "aleo", "test-page");
+  mkdirSync(page, { recursive: true });
+  buildSync({
+    entryPoints: [join(root, "packages", "aleo", "src", "native-prover.ts")],
+    outfile: join(page, "prover.js"),
+    bundle: true,
+    format: "iife",
+    globalName: "aleo",
+    // Only the browser's own prover looks for its worker.
+    define: { "import.meta.url": "location.href" },
+  });
+  cpSync(join(crate, "tests", "fixtures", "transfer.json"), join(page, "transfer.json"));
   // Swift packages take resources only from their own directory.
-  const resources = join(root, "native", "aleo", "ios", "Tests", "AleoProverTests", "Resources");
-  mkdirSync(resources, { recursive: true });
-  cpSync(join(crate, "tests", "fixtures", "transfer.json"), join(resources, "transfer.json"));
+  cpSync(page, join(root, "native", "aleo", "ios", "Tests", "AleoProverTests", "Resources"), { recursive: true });
 }
 
 const [platform, ...options] = process.argv.slice(2);
+if (platform === "test-page") {
+  testPage();
+  process.exit();
+}
 const extra = { android: "--emulator", ios: "--mac" }[platform];
 if (!extra || options.some((option) => option !== extra)) {
-  console.error("usage: node scripts/build-aleo-native.mjs android [--emulator] | ios [--mac]");
+  console.error("usage: node scripts/build-aleo-native.mjs android [--emulator] | ios [--mac] | test-page");
   process.exit(2);
 }
 ({ android, ios })[platform](options.length > 0);

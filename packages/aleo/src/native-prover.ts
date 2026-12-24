@@ -10,10 +10,32 @@ export interface AleoNativePort {
   onmessage: ((event: { data: string }) => void) | null;
 }
 
-export interface AleoNativeProverOptions {
-  port: AleoNativePort;
-  /** Threads to prove with, which the app knows better than the page. */
-  threads: number;
+/** An app that proves for this page. */
+export interface AleoNativeApp {
+  readonly port: AleoNativePort;
+  /** Threads that it proves with. */
+  readonly threads: number;
+  /** Why this device cannot prove, or `null` if it can. */
+  readonly obstacle: "low_memory" | null;
+}
+
+/** The messages that this version understands. An app that speaks another one is not used. */
+const PROTOCOL = 1;
+
+/**
+ * The app around this page, if it has a prover: a web view with the `AleoWebBridge` of `native/aleo`. Only the page itself
+ * has one, not the frames in it.
+ */
+export function findAleoNativeApp(scope: object = globalThis): AleoNativeApp | null {
+  const { aleoNativeProver: port, aleoNativeProverInfo: info } = scope as {
+    aleoNativeProver?: AleoNativePort;
+    aleoNativeProverInfo?: { protocol: number; threads: number; lowMemory: boolean };
+  };
+  if (!port || info?.protocol !== PROTOCOL) return null;
+  return { port, threads: info.threads, obstacle: info.lowMemory ? "low_memory" : null };
+}
+
+export interface AleoNativeProverOptions extends Pick<AleoNativeApp, "port" | "threads"> {
   /** See `AleoLocalProverOptions`. */
   idleMs?: number;
 }

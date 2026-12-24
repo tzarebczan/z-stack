@@ -23,9 +23,10 @@ export type {
   AleoLocalProverOptions,
   AleoProverCallOptions,
 } from "./local-prover";
-export { createAleoNativeProver } from "./native-prover";
+export { createAleoNativeProver, findAleoNativeApp } from "./native-prover";
 export type {
   AleoNativeAnswer,
+  AleoNativeApp,
   AleoNativePort,
   AleoNativeProverOptions,
   AleoNativeRequest,

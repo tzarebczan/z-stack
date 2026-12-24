@@ -4,6 +4,7 @@ import java.io.Closeable
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import org.json.JSONException
 import org.json.JSONObject
 
 /**
@@ -35,11 +36,16 @@ class AleoProverHost(
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "aleo-prover") }
     private var session: Session? = null
 
+    /** Ignores what is not a message of `createAleoNativeProver`. */
     @Synchronized
     fun receive(message: String) {
         if (worker.isShutdown) return
-        val call = JSONObject(message)
-        val id = call.getString("session")
+        val call = try {
+            JSONObject(message).apply { getString("call") }
+        } catch (_: JSONException) {
+            return
+        }
+        val id = call.optString("session")
         val current = session
         if (call.getString("call") == "close") {
             if (current?.id == id) end()
@@ -75,7 +81,7 @@ class AleoProverHost(
 
     private fun answer(session: Session, call: JSONObject) {
         if (session.cancelled) return
-        val answer = JSONObject().put("session", session.id).put("id", call.getInt("id"))
+        val answer = JSONObject().put("session", session.id).put("id", call.optInt("id"))
         onActive(true)
         try {
             answer.put("result", run(session, call))
@@ -125,7 +131,7 @@ class AleoProverHost(
 
     private fun report(session: Session, call: JSONObject, progress: JSONObject) {
         if (session.cancelled) return
-        reply(JSONObject().put("session", session.id).put("id", call.getInt("id")).put("progress", progress).toString())
+        reply(JSONObject().put("session", session.id).put("id", call.optInt("id")).put("progress", progress).toString())
     }
 
     companion object {
