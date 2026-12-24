@@ -79,6 +79,28 @@ native scan. `scan_cached_blocks`, which it uses near the tip, gathers 100 outpu
 strangers; in `ours-2` each of the two keys gets one. What a scanner does with blocks and trees is left out on both
 sides.
 
+### On real blocks
+
+`blocks.mjs` scans four ranges of 2,000 mainnet blocks: Orchard's first, some of 2024, the change to Ironwood, and
+recent ones. They hold 49,341 outputs, counted against the size of the note commitment trees after each block. The
+wallet is made up on the spot, so nothing in the blocks is for it, and neither side finds anything. Then 1,231 payments
+to it are hidden between the real outputs. Both sides find exactly those, with the same bytes, history and balances.
+That holds on all three machines, natively and in WebAssembly.
+
+Time next to the Rust that ships, with the four keys of two accounts, over the four ranges:
+
+| Machine | One transaction at a time | Gathered to 100 outputs |
+|---|--:|--:|
+| x86-64 server, native | 0.62 to 0.66 | 0.70 to 0.72 |
+| ARM server, native | 0.94 to 0.96 | 0.86 to 0.89 |
+| Mac with Apple silicon, native | 0.83 to 0.96 | 0.83 to 1.01 |
+| x86-64 server, WebAssembly | 0.85 to 0.88 | 0.82 to 0.85 |
+| ARM server, WebAssembly | 0.82 to 0.86 | 0.85 to 0.88 |
+
+This is the scan only. What a wallet does with it afterwards, such as finding spent notes, is not part of the port.
+
+### Which Rust
+
 Which Rust to compare with matters:
 
 - **ARM**: z-engine gets the crates' assembly field there, through `halo2-proofs`, and so does the comparison.
