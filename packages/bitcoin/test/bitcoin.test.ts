@@ -328,7 +328,7 @@ describe("broadcasts", () => {
     const { chain, account, scanner } = setup;
     chain.fund(account.address(0, 0).script, 50_000n);
     const payment = prepareBitcoinPayment({ account, snapshot: await scanner.scan(), recipient: RECIPIENT, amount: 20_000n, feeRate: 2 });
-    const { tx } = await sign(payment, setup);
+    const { tx, hex } = await sign(payment, setup);
     const snapshot = await scanner.scan({ pending: [{ tx }] });
     assert.equal(snapshot.total, 30_000n - payment.fee);
     assert.equal(snapshot.activity[0]!.direction, "out");
@@ -336,7 +336,9 @@ describe("broadcasts", () => {
     // Its change can be spent at once.
     const next = prepareBitcoinPayment({ account, snapshot, recipient: RECIPIENT, amount: 5_000n, feeRate: 2 });
     assert.equal(next.inputs[0]!.txid, tx.txid);
-    assert.deepEqual(snapshot.replaced, []);
+    assert.deepEqual([snapshot.unlisted, snapshot.replaced], [[tx.txid], []]);
+    await chain.source.broadcast(hex);
+    assert.deepEqual((await scanner.scan({ pending: [{ tx }] })).unlisted, []);
   });
 
   it("requires a secure API address", () => {
@@ -369,15 +371,15 @@ describe("fee bumps", () => {
     verifySignatures(replacement.hex, bump);
 
     // The server may go on listing the old one for a while.
-    const pending = [{ tx: replacement.tx, replaces: signed.txid }];
+    const pending = [{ tx: replacement.tx, replaces: [signed.txid] }];
     const before = await scanner.scan({ pending });
     assert.equal(before.total, 20_000n - bump.fee);
-    assert.deepEqual(before.replaced, []);
+    assert.deepEqual([before.unlisted, before.replaced], [[replacement.txid], []]);
     assert.ok(!before.transactions.has(signed.txid));
     // If the old one confirms after all, the replacement is final history.
     chain.confirm(signed.txid);
     const after = await scanner.scan({ pending });
-    assert.deepEqual(after.replaced, [replacement.txid]);
+    assert.deepEqual([after.unlisted, after.replaced], [[], [replacement.txid]]);
     assert.equal(after.total, 20_000n - setup.payment.fee);
   });
 

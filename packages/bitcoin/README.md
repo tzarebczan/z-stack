@@ -72,7 +72,7 @@ await source.broadcast(signed.hex);
   payment may have gone out. Broadcast the same bytes again. Never build a new payment to replace an uncertain one,
   since the network could then accept both.
 - Pass saved transactions to `scan({ pending })` until they confirm. The balance is then right even while a server
-  does not list them. `snapshot.replaced` names those that can no longer confirm.
+  does not list them. Broadcast those in `snapshot.unlisted` again. Those in `snapshot.replaced` can no longer confirm.
 
 Errors are `BitcoinError`, with a stable `code` and a message that can be shown to users.
 
@@ -87,7 +87,7 @@ if (canBumpBitcoinFee(account, snapshot, txid)) {
 
 The replacement pays the same recipient the same amount. The higher fee comes out of the change, or from another
 confirmed coin if the change is too small. Both spend the same coins, so only one can confirm. While it is pending,
-pass `{ tx: replacement.tx, replaces: txid }` to `scan` in place of the original.
+pass `{ tx: replacement.tx, replaces: [txid] }` to `scan` in place of the original.
 
 ## Test networks
 

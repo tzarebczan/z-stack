@@ -50,6 +50,8 @@ export interface BitcoinSnapshot {
   /** The next address nobody has paid yet. */
   readonly receive: BitcoinAddress;
   readonly change: BitcoinAddress;
+  /** IDs of `pending` transactions that the server does not list. Broadcast those again. */
+  readonly unlisted: readonly string[];
   /** IDs of `pending` transactions that can no longer confirm: a confirmed one spent the same coins. */
   readonly replaced: readonly string[];
 }
@@ -57,8 +59,8 @@ export interface BitcoinSnapshot {
 /** A transaction this wallet submitted, which the server may not list yet. */
 export interface PendingBitcoinTx {
   readonly tx: BitcoinTx;
-  /** The transaction whose fee this one raises. It counts as gone even while the server still lists it. */
-  readonly replaces?: string;
+  /** The transactions whose fee this one raises. They count as gone even while the server still lists one. */
+  readonly replaces?: readonly string[];
 }
 
 export interface BitcoinScanOptions {
@@ -195,9 +197,11 @@ function coinsOf(account: BitcoinAccount, transactions: ReadonlyMap<string, Bitc
 }
 
 /** Adds submitted transactions that the server does not list, unless others spent their coins. */
-function addPending(transactions: Map<string, BitcoinTx>, pending: readonly PendingBitcoinTx[]): string[] {
-  for (const { tx, replaces } of pending) {
-    if (replaces && !transactions.has(tx.txid) && !transactions.get(replaces)?.block) transactions.delete(replaces);
+function addPending(transactions: Map<string, BitcoinTx>, pending: readonly PendingBitcoinTx[]) {
+  const missing = pending.filter(({ tx }) => !transactions.has(tx.txid));
+  for (const { replaces = [] } of missing) {
+    if (replaces.some((txid) => transactions.get(txid)?.block)) continue;
+    for (const txid of replaces) transactions.delete(txid);
   }
   const spentBy = new Map<string, BitcoinTx>();
   const add = (tx: BitcoinTx) => {
@@ -205,16 +209,19 @@ function addPending(transactions: Map<string, BitcoinTx>, pending: readonly Pend
     for (const input of tx.inputs) spentBy.set(outpoint(input.txid, input.vout), tx);
   };
   for (const tx of [...transactions.values()]) add(tx);
+  const unlisted: string[] = [];
   const replaced: string[] = [];
-  for (const { tx } of pending) {
-    if (transactions.has(tx.txid)) continue;
+  for (const { tx } of missing) {
     const conflicts = tx.inputs.flatMap((input) => spentBy.get(outpoint(input.txid, input.vout)) ?? []);
     // A payment built on a replaced one can never confirm either.
     const orphaned = tx.inputs.some((input) => replaced.includes(input.txid));
     if (orphaned || conflicts.some((other) => other.block)) replaced.push(tx.txid);
-    else if (conflicts.length === 0) add(tx);
+    else {
+      unlisted.push(tx.txid);
+      if (conflicts.length === 0) add(tx);
+    }
   }
-  return replaced;
+  return { unlisted, replaced };
 }
 
 function summarize(
@@ -224,7 +231,7 @@ function summarize(
   tip: number,
 ): BitcoinSnapshot {
   const transactions = transactionsOf(scripts);
-  const replaced = addPending(transactions, pending);
+  const missing = addPending(transactions, pending);
 
   const coins = coinsOf(account, transactions, tip);
   // Unconfirmed coins count as the wallet's own only if everything they descend from is, too.
@@ -259,7 +266,7 @@ function summarize(
     transactions,
     receive: firstUnused(0),
     change: firstUnused(1),
-    replaced,
+    ...missing,
   };
 }
 
