@@ -33,7 +33,6 @@ use crate::{
 use snarkvm_fields::PrimeField;
 use snarkvm_utilities::{cfg_into_iter, timing_span};
 
-use itertools::Itertools;
 use rand::Rng;
 use std::collections::BTreeMap;
 
@@ -98,14 +97,15 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
                 });
             }
         }
-        let mut batches =
-            job_pool.execute_all().into_iter().map(|w_poly| prover::WitnessPoly(w_poly)).collect::<Vec<_>>();
-        assert_eq!(batches.len(), state.total_instances);
+        let mut results = job_pool.execute_all();
+        assert_eq!(results.len(), state.total_instances);
 
         let mut circuit_specific_batches = BTreeMap::new();
         for (circuit, state) in state.circuit_specific_states.iter_mut() {
-            let batches = batches.drain(0..state.batch_size).collect_vec();
+            let (batches, z_evals): (Vec<_>, Vec<_>) =
+                results.drain(0..state.batch_size).map(|(w_poly, z_evals)| (prover::WitnessPoly(w_poly), z_evals)).unzip();
             circuit_specific_batches.insert(circuit.id, batches);
+            state.z_evals = Some(z_evals);
         }
         let mask_poly = SM::ZK.then(|| Self::calculate_mask_poly(state.max_variable_domain, rng));
         let oracles = prover::FirstOracles { batches: circuit_specific_batches, mask_poly };
@@ -142,7 +142,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         LabeledPolynomial::new("mask_poly".to_string(), mask_poly, None, None)
     }
 
-    // Compute the shifted witness \overline{w}(X)
+    // Compute the shifted witness \overline{w}(X) and keep the evaluations of \widetilde{z} on C_i.
     fn calculate_w(
         label: String,
         private_variables: Vec<F>,
@@ -151,7 +151,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         variable_domain: EvaluationDomain<F>,
         input_domain: EvaluationDomain<F>,
         ifft_precomputation: &IFFTPrecomputation<F>,
-    ) -> Witness<F> {
+    ) -> (Witness<F>, Vec<F>) {
         let mut w_extended = private_variables;
         let ratio = variable_domain.size() / input_domain.size();
         // Padding the witness w to the size of C_i
@@ -160,7 +160,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         let w_poly_time = timing_span!("Computing w polynomial").entered();
         // Interleaving the padded witness with the instance gives the evaluations of
         // \widetilde{z}.
-        let z_evals = cfg_into_iter!(0..variable_domain.size())
+        let z_evals: Vec<F> = cfg_into_iter!(0..variable_domain.size())
             .map(|k| match k % ratio {
                 0 => public_variables[k / ratio],
                 _ => w_extended[k - (k / ratio) - 1],
@@ -169,8 +169,8 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
 
         // Interpolating \widetilde{z} and dividing by the vanishing polynomial over
         // input_domain. The remainder is \widetilde{x}.
-        let z_poly =
-            EvaluationsOnDomain::from_vec_and_domain(z_evals, variable_domain).interpolate_with_pc(ifft_precomputation);
+        let z_poly = EvaluationsOnDomain::from_vec_and_domain(z_evals.clone(), variable_domain)
+            .interpolate_with_pc(ifft_precomputation);
         // The division only fails on an empty domain, and `input_domain` holds the
         // public variable `one`.
         let (w_poly, remainder) = z_poly.divide_by_vanishing_poly(input_domain).unwrap();
@@ -180,7 +180,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
 
         assert!(w_poly.degree() < variable_domain.size() - input_domain.size());
         drop(w_poly_time);
-        LabeledPolynomial::new(label, w_poly, None, Self::zk_bound())
+        (LabeledPolynomial::new(label, w_poly, None, Self::zk_bound()), z_evals)
     }
 }
 
