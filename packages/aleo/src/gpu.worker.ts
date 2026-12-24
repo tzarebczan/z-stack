@@ -24,6 +24,7 @@ interface GpuEncoder {
     dispatchWorkgroups(count: number): void;
     end(): void;
   };
+  clearBuffer(buffer: GpuBuffer, offset?: number, size?: number): void;
   copyBufferToBuffer(from: GpuBuffer, fromOffset: number, to: GpuBuffer, toOffset: number, size: number): void;
   finish(): object;
 }
@@ -56,20 +57,27 @@ export interface GpuStart {
 
 /** Words of the control block, as `accel/src/gpu.rs` lays them out. */
 const STATE = 0;
-const BASES_ID = 1;
-const BASES = 2;
-const BASES_BYTES = 3;
-const INDEX = 4;
-const INDEX_BYTES = 5;
-const TASKS = 6;
-const TASK_COUNT = 7;
-const SUMS = 8;
-const MICROSECONDS = 9;
-const WORDS = 10;
+const BASES_SLOT = 1;
+const BASES_ID = 2;
+const BASES = 3;
+const BASES_BYTES = 4;
+const BASE_OFFSET = 5;
+const INDEX = 6;
+const INDEX_BYTES = 7;
+const TASKS = 8;
+const TASK_COUNT = 9;
+const BUCKET_SLOTS = 10;
+const CHUNKS = 11;
+const MERGE_COUNT = 12;
+const CHUNK_COUNT = 13;
+const PARTIALS = 14;
+const MICROSECONDS = 15;
+const WORDS = 16;
 
 const REQUESTED = 1;
 const DONE = 2;
 const FAILED = 3;
+const COLLISION = 4;
 
 const MAP_READ = 1;
 const COPY_SRC = 4;
@@ -95,13 +103,14 @@ const waitAsync = (
 
 class Gpu {
   private readonly buffers = new Map<string, GpuBuffer>();
-  /** Which points the buffer for them holds. */
-  private basesId = 0;
+  /** Which points each base slot holds. */
+  private readonly basesIds = new Map<number, number>();
   private sharedUploads = true;
 
   private constructor(
     private readonly device: GpuDevice,
-    private readonly pipeline: GpuPipeline,
+    private readonly bucketPipeline: GpuPipeline,
+    private readonly reducePipeline: GpuPipeline,
   ) {}
 
   static async open(): Promise<Gpu | null> {
@@ -110,27 +119,29 @@ class Gpu {
     const { maxStorageBufferBindingSize, maxBufferSize } = adapter.limits;
     const device = await adapter.requestDevice({ requiredLimits: { maxStorageBufferBindingSize, maxBufferSize } });
     const module = device.createShaderModule({ code: bucketShader() });
-    const pipeline = await device.createComputePipelineAsync({
-      layout: "auto",
-      compute: { module, entryPoint: "main" },
-    });
-    return new Gpu(device, pipeline);
+    const [bucketPipeline, reducePipeline] = await Promise.all([
+      device.createComputePipelineAsync({ layout: "auto", compute: { module, entryPoint: "main" } }),
+      device.createComputePipelineAsync({ layout: "auto", compute: { module, entryPoint: "reduce_main" } }),
+    ]);
+    return new Gpu(device, bucketPipeline, reducePipeline);
   }
 
   /** A buffer that is at least this large, kept for the next request. */
   private buffer(name: string, size: number, usage: number): GpuBuffer {
+    const actual = Math.max(4, size);
     const old = this.buffers.get(name);
-    if (old && old.size >= size) return old;
+    if (old && old.size >= actual) return old;
     old?.destroy();
     const { maxBufferSize, maxStorageBufferBindingSize } = this.device.limits;
-    if (size > Math.min(maxBufferSize, maxStorageBufferBindingSize)) throw new Error("Too large for this GPU");
-    const created = this.device.createBuffer({ size, usage });
+    if (actual > Math.min(maxBufferSize, maxStorageBufferBindingSize)) throw new Error("Too large for this GPU");
+    const created = this.device.createBuffer({ size: actual, usage });
     this.buffers.set(name, created);
     return created;
   }
 
   private upload(name: string, bytes: Uint8Array): GpuBuffer {
     const buffer = this.buffer(name, bytes.length, STORAGE | COPY_DST);
+    if (bytes.length === 0) return buffer;
     if (this.sharedUploads) {
       try {
         this.device.queue.writeBuffer(buffer, 0, bytes);
@@ -144,51 +155,125 @@ class Gpu {
     return buffer;
   }
 
-  async run(memory: ArrayBufferLike, control: Int32Array): Promise<void> {
+  async run(memory: ArrayBufferLike, control: Int32Array): Promise<number> {
     const at = (word: number) => control[word]! >>> 0;
     const bytes = (word: number, length: number) => new Uint8Array(memory, at(word), length);
-    const count = at(TASK_COUNT);
-    const size = count * SUM_WORDS * 4;
+    const slot = at(BASES_SLOT);
+    const basesId = at(BASES_ID);
+    const baseOffset = at(BASE_OFFSET);
+    const taskCount = at(TASK_COUNT);
+    const bucketSlots = at(BUCKET_SLOTS);
+    const mergeCount = at(MERGE_COUNT);
+    const chunkCount = at(CHUNK_COUNT);
+    const totalChunks = mergeCount + chunkCount;
+    const bucketBytes = bucketSlots * SUM_WORDS * 4;
+    const partialBytes = chunkCount * 2 * SUM_WORDS * 4;
     const { device } = this;
 
-    const known = this.basesId === at(BASES_ID) ? this.buffers.get("bases") : undefined;
-    const bases = known ?? this.upload("bases", bytes(BASES, at(BASES_BYTES)));
-    this.basesId = at(BASES_ID);
+    const slotName = `bases_${slot}`;
+    let bases = this.basesIds.get(slot) === basesId ? this.buffers.get(slotName) : undefined;
+    if (!bases) {
+      const basesBytes = at(BASES_BYTES);
+      if (basesBytes === 0) throw new Error("Missing cached bases");
+      bases = this.upload(slotName, bytes(BASES, basesBytes));
+      this.basesIds.set(slot, basesId);
+    }
     const index = this.upload("index", bytes(INDEX, at(INDEX_BYTES)));
-    const tasks = this.upload("tasks", bytes(TASKS, count * 8));
-    const sums = this.buffer("sums", size, STORAGE | COPY_SRC);
+    const tasks = this.upload("tasks", bytes(TASKS, taskCount * 16));
+    const buckets = this.buffer("buckets", bucketBytes, STORAGE | COPY_DST);
     const range = this.buffer("range", 16, UNIFORM | COPY_DST);
-    const result = this.buffer("result", size, MAP_READ | COPY_DST);
-    const group = device.createBindGroup({
-      layout: this.pipeline.getBindGroupLayout(0),
-      entries: [bases, index, tasks, sums, range].map((buffer, binding) => ({ binding, resource: { buffer } })),
+    const status = this.buffer("status", 4, STORAGE | COPY_SRC | COPY_DST);
+    const chunks = this.upload("chunks", bytes(CHUNKS, totalChunks * 16));
+    const partials = this.buffer("partials", partialBytes, STORAGE | COPY_SRC);
+    const mergeRange = this.buffer("merge_range", 16, UNIFORM | COPY_DST);
+    const reduceRange = this.buffer("reduce_range", 16, UNIFORM | COPY_DST);
+    const result = this.buffer("result", partialBytes + 4, MAP_READ | COPY_DST);
+
+    const bucketGroup = device.createBindGroup({
+      layout: this.bucketPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: bases } },
+        { binding: 1, resource: { buffer: index } },
+        { binding: 2, resource: { buffer: tasks } },
+        { binding: 3, resource: { buffer: buckets } },
+        { binding: 4, resource: { buffer: range } },
+        { binding: 5, resource: { buffer: status } },
+      ],
+    });
+
+    const mergeGroup =
+      mergeCount > 0
+        ? device.createBindGroup({
+            layout: this.reducePipeline.getBindGroupLayout(0),
+            entries: [
+              { binding: 3, resource: { buffer: buckets } },
+              { binding: 6, resource: { buffer: chunks } },
+              { binding: 7, resource: { buffer: partials } },
+              { binding: 8, resource: { buffer: mergeRange } },
+            ],
+          })
+        : undefined;
+
+    const reduceGroup = device.createBindGroup({
+      layout: this.reducePipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 3, resource: { buffer: buckets } },
+        { binding: 6, resource: { buffer: chunks } },
+        { binding: 7, resource: { buffer: partials } },
+        { binding: 8, resource: { buffer: reduceRange } },
+      ],
     });
 
     // Tasks come longest first.
-    const lengths = new Uint32Array(memory, at(TASKS), count * 2);
-    for (let first = 0; first < count; ) {
-      const most = Math.max(1, Math.floor(ADDITIONS / WORKGROUP / lengths[first * 2 + 1]!));
-      const groups = Math.min(most, Math.ceil((count - first) / WORKGROUP));
-      const end = Math.min(count, first + groups * WORKGROUP);
-      device.queue.writeBuffer(range, 0, new Uint32Array([first, end]));
+    const taskWords = new Uint32Array(memory, at(TASKS), taskCount * 4);
+    for (let first = 0; first < taskCount; ) {
+      const most = Math.max(1, Math.floor(ADDITIONS / WORKGROUP / taskWords[first * 4 + 1]!));
+      const groups = Math.min(most, Math.ceil((taskCount - first) / WORKGROUP));
+      const end = Math.min(taskCount, first + groups * WORKGROUP);
+      device.queue.writeBuffer(range, 0, new Uint32Array([first, end, baseOffset, 0]));
       const encoder = device.createCommandEncoder();
+      if (first === 0) {
+        encoder.clearBuffer(buckets, 0, bucketBytes);
+        encoder.clearBuffer(status, 0, 4);
+      }
       const pass = encoder.beginComputePass();
-      pass.setPipeline(this.pipeline);
-      pass.setBindGroup(0, group);
+      pass.setPipeline(this.bucketPipeline);
+      pass.setBindGroup(0, bucketGroup);
       pass.dispatchWorkgroups(groups);
       pass.end();
-      if (end === count) encoder.copyBufferToBuffer(sums, 0, result, 0, size);
+      if (end === taskCount) {
+        if (mergeCount > 0) {
+          device.queue.writeBuffer(mergeRange, 0, new Uint32Array([0, mergeCount, 1, 0]));
+          const mpass = encoder.beginComputePass();
+          mpass.setPipeline(this.reducePipeline);
+          mpass.setBindGroup(0, mergeGroup!);
+          mpass.dispatchWorkgroups(Math.ceil(mergeCount / WORKGROUP));
+          mpass.end();
+        }
+        device.queue.writeBuffer(reduceRange, 0, new Uint32Array([mergeCount, totalChunks, 0, 0]));
+        const rpass = encoder.beginComputePass();
+        rpass.setPipeline(this.reducePipeline);
+        rpass.setBindGroup(0, reduceGroup);
+        rpass.dispatchWorkgroups(Math.ceil(chunkCount / WORKGROUP));
+        rpass.end();
+        encoder.copyBufferToBuffer(partials, 0, result, 0, partialBytes);
+        encoder.copyBufferToBuffer(status, 0, result, partialBytes, 4);
+      }
       device.queue.submit([encoder.finish()]);
       first = end;
     }
+
     await Promise.race([
-      result.mapAsync(MAP_READ, 0, size),
+      result.mapAsync(MAP_READ, 0, partialBytes + 4),
       device.lost.then(() => {
         throw new Error("The GPU was lost");
       }),
     ]);
-    bytes(SUMS, size).set(new Uint8Array(result.getMappedRange(0, size)));
+    const mapped = result.getMappedRange(0, partialBytes + 4);
+    const collided = new Uint32Array(mapped, partialBytes, 1)[0] !== 0;
+    if (!collided) bytes(PARTIALS, partialBytes).set(new Uint8Array(mapped, 0, partialBytes));
     result.unmap();
+    return collided ? COLLISION : DONE;
   }
 }
 
@@ -202,9 +287,9 @@ async function serve(gpu: Gpu, { memory, control }: GpuStart): Promise<never> {
       continue;
     }
     const start = performance.now();
-    let outcome = DONE;
+    let outcome = FAILED;
     try {
-      await gpu.run(memory.buffer, words);
+      outcome = await gpu.run(memory.buffer, words);
     } catch {
       outcome = FAILED;
     }

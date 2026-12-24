@@ -3,51 +3,73 @@
 //! WebGPU answers with promises, for which no thread here can wait. So another worker, `gpu.worker.ts`, holds the device
 //! and shares this memory: a request goes into [`Control`], and the thread that made it sleeps until its state changes.
 //!
-//! The GPU adds points into partial buckets for some windows while the threads work on the others. How many follows from
-//! how long both took the last time, per size. A GPU that is too slow to help ends up with none.
+//! The GPU accumulates buckets and reduces each window into chunked `(running_sum, triangle_sum)` pairs while the CPU
+//! threads work on the remaining windows. How many follows from how long both took the last time, per size.
 use crate::{
     P64, geq,
     kernel::Kernel,
-    msm::{EMPTY, NEG, Pt, invert, raw, store},
+    msm::{NEG, invert, raw},
 };
 use core::{
     arch::wasm32::{memory_atomic_notify, memory_atomic_wait32},
-    mem::size_of_val,
+    mem::{size_of, size_of_val},
     sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering},
 };
 use rayon::prelude::*;
-use snarkvm_curves::{AffineCurve, bls12_377::G1Affine};
-use std::sync::{Arc, Mutex, MutexGuard};
+use snarkvm_curves::{
+    AffineCurve, ProjectiveCurve,
+    bls12_377::{Fq, G1Affine, G1Projective},
+};
+use snarkvm_fields::{Fp384, Zero};
+use snarkvm_utilities::BigInteger384;
+use std::sync::{Mutex, MutexGuard};
 
 const IDLE: i32 = 0;
 const REQUESTED: i32 = 1;
 const DONE: i32 = 2;
+const COLLISION: i32 = 4;
 
-/// What `gpu.worker.ts` reads: the state, then addresses and sizes, then the time a request took in microseconds.
+/// Number of base-point buffers kept resident in GPU VRAM (e.g. unshifted powers + shifted slices).
+const BASE_SLOTS: usize = 4;
+/// Maximum bucket-reduction chunks per window; readback is at most `2 * MAX_CHUNKS` points per window.
+const MAX_CHUNKS: usize = 512;
+
+/// What `gpu.worker.ts` reads: the state, base cache slot/offset, addresses and sizes, then microseconds elapsed.
 #[repr(C)]
 pub struct Control {
     state: AtomicI32,
-    /// Changes with the points at `bases`, so that the same ones are not uploaded again.
+    bases_slot: AtomicI32,
     bases_id: AtomicI32,
     bases: AtomicI32,
     bases_bytes: AtomicI32,
+    base_offset: AtomicI32,
     index: AtomicI32,
     index_bytes: AtomicI32,
     tasks: AtomicI32,
     task_count: AtomicI32,
-    sums: AtomicI32,
+    bucket_slots: AtomicI32,
+    chunks: AtomicI32,
+    merge_count: AtomicI32,
+    chunk_count: AtomicI32,
+    partials: AtomicI32,
     microseconds: AtomicI32,
 }
 static CONTROL: Control = Control {
     state: AtomicI32::new(IDLE),
+    bases_slot: AtomicI32::new(0),
     bases_id: AtomicI32::new(0),
     bases: AtomicI32::new(0),
     bases_bytes: AtomicI32::new(0),
+    base_offset: AtomicI32::new(0),
     index: AtomicI32::new(0),
     index_bytes: AtomicI32::new(0),
     tasks: AtomicI32::new(0),
     task_count: AtomicI32::new(0),
-    sums: AtomicI32::new(0),
+    bucket_slots: AtomicI32::new(0),
+    chunks: AtomicI32::new(0),
+    merge_count: AtomicI32::new(0),
+    chunk_count: AtomicI32::new(0),
+    partials: AtomicI32::new(0),
     microseconds: AtomicI32::new(0),
 };
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -83,7 +105,8 @@ pub fn enable(share: f64, always: bool) {
 
 pub fn disable() {
     ENABLED.store(false, Ordering::Relaxed);
-    *KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    let mut cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache.slots = [const { None }; BASE_SLOTS];
 }
 
 /// How many windows the GPU has done so far.
@@ -130,131 +153,265 @@ struct Packed {
     y: [u64; 6],
 }
 
-/// The points of the last request. Sums mostly run over the same part of the setup, or a shorter one with the same start.
-///
-/// They count as the same if they are in the same place and a sample of them is equal. Nothing here edits points in place,
-/// so others only take that place all at once. Should a sum ever be wrong for it, the prover's own check of the proof fails.
-struct Kept {
+/// Metadata for a base-point range resident in one VRAM slot. The packed bytes are NOT retained in WASM memory.
+struct Slot {
     from: usize,
-    /// Some of them, to tell whether other points have taken their place in memory.
+    len: usize,
     samples: Vec<(usize, G1Affine)>,
-    packed: Arc<Vec<Packed>>,
     id: i32,
+    last_used: u64,
 }
-static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+struct Cache {
+    slots: [Option<Slot>; BASE_SLOTS],
+    tick: u64,
+}
+static CACHE: Mutex<Cache> = Mutex::new(Cache { slots: [const { None }; BASE_SLOTS], tick: 0 });
 static NEXT_ID: AtomicI32 = AtomicI32::new(1);
 
-/// The points in the shader's form, and what `Control::bases_id` says of them.
-fn pack(bases: &[G1Affine]) -> (Arc<Vec<Packed>>, i32) {
+/// Finds a cached VRAM slot containing `bases` (possibly at a non-zero offset), or packs `bases` for upload.
+fn resolve_bases(bases: &[G1Affine]) -> (Option<Vec<Packed>>, usize, i32, u32) {
     const SAMPLES: usize = 64;
-    let mut kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache.tick += 1;
+    let tick = cache.tick;
     let from = bases.as_ptr() as usize;
-    if let Some(kept) = &*kept {
-        let same = |(i, point): &(usize, G1Affine)| bases.get(*i).is_none_or(|base| base == point);
-        if kept.from == from && kept.packed.len() >= bases.len() && kept.samples.iter().all(same) {
-            return (kept.packed.clone(), kept.id);
+    let len = bases.len();
+    let stride = size_of::<G1Affine>();
+
+    for (slot_idx, entry) in cache.slots.iter_mut().enumerate() {
+        if let Some(slot) = entry
+            && from >= slot.from
+            && (from - slot.from) % stride == 0
+        {
+            let offset = (from - slot.from) / stride;
+            if offset + len <= slot.len {
+                let mut checked = 0usize;
+                let mut ok = true;
+                for &(idx, ref pt) in &slot.samples {
+                    if idx >= offset && idx < offset + len {
+                        if bases[idx - offset] != *pt {
+                            ok = false;
+                            break;
+                        }
+                        checked += 1;
+                    }
+                }
+                if ok && checked >= 2 {
+                    slot.last_used = tick;
+                    return (None, slot_idx, slot.id, offset as u32);
+                }
+            }
         }
     }
-    *kept = None;
+
+    // Reuse an overlapping slot, an empty slot, or the least-recently-used slot.
+    let end_addr = from + len * stride;
+    let slot_idx = cache
+        .slots
+        .iter()
+        .position(|s| {
+            s.as_ref().is_some_and(|s| {
+                let s_end = s.from + s.len * stride;
+                from < s_end && s.from < end_addr
+            })
+        })
+        .or_else(|| cache.slots.iter().position(Option::is_none))
+        .unwrap_or_else(|| {
+            cache
+                .slots
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, s)| s.as_ref().map_or(0, |s| s.last_used))
+                .map(|(i, _)| i)
+                .unwrap()
+        });
+
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let packed: Vec<_> = bases
+    let packed: Vec<Packed> = bases
         .par_iter()
         .with_min_len(1024)
         .map(|p| [p.to_x_coordinate(), p.to_y_coordinate()].map(|v| (0..6).fold(raw(&v), |v, _| double(v))))
         .map(|[x, y]| Packed { x, y })
         .collect();
-    let packed = Arc::new(packed);
-    let step = bases.len().div_ceil(SAMPLES);
-    let samples = (0..bases.len()).step_by(step).map(|i| (i, bases[i])).collect();
-    *kept = Some(Kept { from, samples, packed: packed.clone(), id });
-    (packed, id)
+    let step = len.div_ceil(SAMPLES).max(1);
+    let mut samples: Vec<(usize, G1Affine)> = (0..len).step_by(step).map(|i| (i, bases[i])).collect();
+    if samples.last().is_none_or(|&(i, _)| i != len - 1) {
+        samples.push((len - 1, bases[len - 1]));
+    }
+    cache.slots[slot_idx] = Some(Slot { from, len, samples, id, last_used: tick });
+    (Some(packed), slot_idx, id, 0)
 }
 
 /// X, Y, ZZ and ZZZ, with x = X / ZZ and y = Y / ZZZ, in Montgomery form with a radix of 2^390.
 type Sum = [[u64; 6]; 4];
 
-/// The GPU's part of a multiplication: all that it reads and writes, which stays put until it is done.
+struct WindowSpec {
+    chunk_start: usize,
+    chunks: usize,
+    chunk_len: usize,
+}
+
+/// The GPU's part of a multiplication: buffers stay pinned until the worker finishes, then drop.
 pub struct Request {
     turn: Turn,
-    bases: Arc<Vec<Packed>>,
-    index: Vec<u32>,
-    /// Where in `index` each task starts, and its length.
-    tasks: Vec<[u32; 2]>,
-    sums: Vec<Sum>,
-    /// Per window: which sums make up its buckets in order, and how many each bucket has.
-    parts: Vec<(Vec<u32>, Vec<u32>)>,
+    submitted: bool,
+    _bases: Option<Vec<Packed>>,
+    _index: Vec<u32>,
+    _tasks: Vec<[u32; 4]>,
+    /// Merge entries `(first_spill, count, dest, 0)` followed by reduce entries `(bucket_start, len, 0, 0)`.
+    _chunks: Vec<[u32; 4]>,
+    partials: Vec<Sum>,
+    windows: Vec<WindowSpec>,
 }
 
 /// Has the GPU start on `windows`, each given as indices sorted by bucket and the size of each bucket.
 pub fn request(turn: Turn, bases: &[G1Affine], windows: &[(Vec<u32>, Vec<u32>)]) -> Request {
-    let (bases, id) = pack(bases);
-    let index = windows.iter().flat_map(|(index, _)| index).copied().collect();
+    let total_points: usize = windows.iter().map(|(idx, _)| idx.len()).sum();
+    if total_points == 0 {
+        return Request {
+            turn,
+            submitted: false,
+            _bases: None,
+            _index: Vec::new(),
+            _tasks: Vec::new(),
+            _chunks: Vec::new(),
+            partials: Vec::new(),
+            windows: windows.iter().map(|_| WindowSpec { chunk_start: 0, chunks: 0, chunk_len: 1 }).collect(),
+        };
+    }
 
-    // The longest tasks first: neighbours run in lockstep, so they should take equally long.
-    let mut of_length = [0u32; LONGEST + 1];
+    let (packed, slot, id, base_offset) = resolve_bases(bases);
+    let mut index = Vec::with_capacity(total_points);
+    for (idx, _) in windows {
+        index.extend_from_slice(idx);
+    }
+
     let split = |count: u32| {
         let count = count as usize;
         (0..count.div_ceil(LONGEST)).map(move |i| LONGEST.min(count - i * LONGEST))
     };
-    for &count in windows.iter().flat_map(|(_, counts)| counts) {
-        split(count).for_each(|length| of_length[length] += 1);
+
+    // Count Pass 1 tasks by length so we can sort longest-first to avoid warp divergence.
+    let mut of_length = [0u32; LONGEST + 1];
+    let mut total_buckets = 0usize;
+    let mut spill_slots = 0usize;
+    for (_, counts) in windows {
+        total_buckets += counts.len();
+        for &count in counts {
+            if count == 0 {
+                continue;
+            }
+            let parts = (count as usize).div_ceil(LONGEST);
+            if parts > 1 {
+                spill_slots += parts;
+            }
+            for length in split(count) {
+                of_length[length] += 1;
+            }
+        }
     }
     let mut next = [0u32; LONGEST + 1];
-    let mut total = 0;
+    let mut total_tasks = 0u32;
     for length in (1..=LONGEST).rev() {
-        next[length] = total;
-        total += of_length[length];
+        next[length] = total_tasks;
+        total_tasks += of_length[length];
     }
-    let mut tasks = vec![[0; 2]; total as usize];
-    let mut from = 0;
-    let parts = windows
-        .iter()
-        .map(|(_, counts)| {
-            let mut order = vec![];
-            let sizes = counts
-                .iter()
-                .map(|&count| {
-                    let before = order.len();
-                    for length in split(count) {
-                        let id = next[length];
-                        next[length] += 1;
-                        tasks[id as usize] = [from, length as u32];
-                        from += length as u32;
-                        order.push(id);
-                    }
-                    (order.len() - before) as u32
-                })
-                .collect();
-            (order, sizes)
-        })
-        .collect();
 
-    let request = Request { turn, bases, index, sums: vec![Sum::default(); tasks.len()], tasks, parts };
+    let mut tasks = vec![[0u32; 4]; total_tasks as usize];
+    let mut merges: Vec<[u32; 4]> = Vec::new();
+    let mut reduce_chunks: Vec<[u32; 4]> = Vec::new();
+    let mut specs = Vec::with_capacity(windows.len());
+
+    let mut from = 0u32;
+    let mut bucket_base = 0u32;
+    let mut next_spill = total_buckets as u32;
+    for (_, counts) in windows {
+        let m = counts.len();
+        for (local_b, &count) in counts.iter().enumerate() {
+            if count == 0 {
+                continue;
+            }
+            let global_b = bucket_base + local_b as u32;
+            let parts = (count as usize).div_ceil(LONGEST);
+            if parts == 1 {
+                let len = count as usize;
+                let tid = next[len];
+                next[len] += 1;
+                tasks[tid as usize] = [from, count, global_b, 0];
+                from += count;
+            } else {
+                let first_spill = next_spill;
+                for len in split(count) {
+                    let tid = next[len];
+                    next[len] += 1;
+                    tasks[tid as usize] = [from, len as u32, next_spill, 0];
+                    from += len as u32;
+                    next_spill += 1;
+                }
+                merges.push([first_spill, parts as u32, global_b, 0]);
+            }
+        }
+        let chunk_start = reduce_chunks.len();
+        let num_chunks = if m == 0 { 0 } else { m.min(MAX_CHUNKS) };
+        let chunk_len = if num_chunks == 0 { 1 } else { m / num_chunks };
+        for g in 0..num_chunks {
+            reduce_chunks.push([bucket_base + (g * chunk_len) as u32, chunk_len as u32, 0, 0]);
+        }
+        specs.push(WindowSpec { chunk_start, chunks: num_chunks, chunk_len });
+        bucket_base += m as u32;
+    }
+
+    let merge_count = merges.len();
+    let chunk_count = reduce_chunks.len();
+    merges.extend_from_slice(&reduce_chunks);
+    let chunks = merges;
+
+    let bucket_slots = total_buckets + spill_slots;
+    let partials = vec![Sum::default(); chunk_count * 2];
+    let request = Request {
+        turn,
+        submitted: true,
+        _bases: packed,
+        _index: index,
+        _tasks: tasks,
+        _chunks: chunks,
+        partials,
+        windows: specs,
+    };
+
     let address = |at: *const u8| at as usize as i32;
+    CONTROL.bases_slot.store(slot as i32, Ordering::Relaxed);
     CONTROL.bases_id.store(id, Ordering::Relaxed);
-    CONTROL.bases.store(address(request.bases.as_ptr().cast()), Ordering::Relaxed);
-    CONTROL.bases_bytes.store(size_of_val(&request.bases[..]) as i32, Ordering::Relaxed);
-    CONTROL.index.store(address(request.index.as_ptr().cast()), Ordering::Relaxed);
-    CONTROL.index_bytes.store(size_of_val(&request.index[..]) as i32, Ordering::Relaxed);
-    CONTROL.tasks.store(address(request.tasks.as_ptr().cast()), Ordering::Relaxed);
-    CONTROL.task_count.store(request.tasks.len() as i32, Ordering::Relaxed);
-    CONTROL.sums.store(address(request.sums.as_ptr().cast()), Ordering::Relaxed);
+    if let Some(ref packed) = request._bases {
+        CONTROL.bases.store(address(packed.as_ptr().cast()), Ordering::Relaxed);
+        CONTROL.bases_bytes.store(size_of_val(&packed[..]) as i32, Ordering::Relaxed);
+    } else {
+        CONTROL.bases.store(0, Ordering::Relaxed);
+        CONTROL.bases_bytes.store(0, Ordering::Relaxed);
+    }
+    CONTROL.base_offset.store(base_offset as i32, Ordering::Relaxed);
+    CONTROL.index.store(address(request._index.as_ptr().cast()), Ordering::Relaxed);
+    CONTROL.index_bytes.store(size_of_val(&request._index[..]) as i32, Ordering::Relaxed);
+    CONTROL.tasks.store(address(request._tasks.as_ptr().cast()), Ordering::Relaxed);
+    CONTROL.task_count.store(request._tasks.len() as i32, Ordering::Relaxed);
+    CONTROL.bucket_slots.store(bucket_slots as i32, Ordering::Relaxed);
+    CONTROL.chunks.store(address(request._chunks.as_ptr().cast()), Ordering::Relaxed);
+    CONTROL.merge_count.store(merge_count as i32, Ordering::Relaxed);
+    CONTROL.chunk_count.store(chunk_count as i32, Ordering::Relaxed);
+    CONTROL.partials.store(address(request.partials.as_ptr().cast()), Ordering::Relaxed);
     CONTROL.state.store(REQUESTED, Ordering::Release);
     unsafe { memory_atomic_notify(CONTROL.state.as_ptr(), 1) };
     request
 }
 
-/// What the GPU summed: points, and per window which of them make up its buckets.
-pub struct Sums {
-    pub points: Vec<Pt>,
-    pub windows: Vec<(Vec<u32>, Vec<u32>)>,
-}
-
 impl Request {
-    /// Waits for the sums, or returns `None` if the threads have to add these up. A GPU that failed is not used again.
+    /// Waits for the GPU's reduced window sums, or returns `None` if the CPU threads must handle these windows.
     ///
     /// `own_ms` is how long the threads took for their windows, from which the next split follows.
-    pub fn finish<K: Kernel>(mut self, own_ms: f64) -> Option<Sums> {
+    pub fn finish<K: Kernel>(mut self, own_ms: f64) -> Option<Vec<G1Projective>> {
+        if !self.submitted {
+            return Some(vec![G1Projective::zero(); self.windows.len()]);
+        }
         loop {
             let state = CONTROL.state.load(Ordering::Acquire);
             if state == REQUESTED {
@@ -268,6 +425,9 @@ impl Request {
                 continue;
             }
             CONTROL.state.store(IDLE, Ordering::Release);
+            if state == COLLISION {
+                return None;
+            }
             if state != DONE {
                 disable();
                 return None;
@@ -281,18 +441,47 @@ impl Request {
             let (gpu_rate, own_rate) = (self.turn.windows as f64 / gpu_ms.max(1.0), own as f64 / own_ms.max(1.0));
             *share = (*share + gpu_rate / (gpu_rate + own_rate)) / 2.0;
         }
-        let Some(points) = to_affine::<K>(&self.sums) else {
-            // Two points with the same x coordinate met. The threads can handle that.
-            return None;
-        };
+        let affine = partials_to_affine::<K>(&self.partials)?;
+        let sums: Vec<G1Projective> = self
+            .windows
+            .par_iter()
+            .map(|spec| {
+                if spec.chunks == 0 {
+                    return G1Projective::zero();
+                }
+                let mut sum_tri = G1Projective::zero();
+                let mut suffix_run = G1Projective::zero();
+                let mut weighted_run = G1Projective::zero();
+                for g in (0..spec.chunks).rev() {
+                    let base = 2 * (spec.chunk_start + g);
+                    if let Some(t) = affine[base + 1] {
+                        sum_tri.add_assign_mixed(&t);
+                    }
+                    if g > 0 {
+                        if let Some(r) = affine[base] {
+                            suffix_run.add_assign_mixed(&r);
+                        }
+                        weighted_run += suffix_run;
+                    }
+                }
+                for _ in 0..spec.chunk_len.trailing_zeros() {
+                    weighted_run.double_in_place();
+                }
+                sum_tri + weighted_run
+            })
+            .collect();
         WINDOWS.fetch_add(self.turn.windows, Ordering::Relaxed);
-        Some(Sums { points, windows: self.parts })
+        Some(sums)
     }
 }
 
 /// The factor for the way back: `FROM` does so from a radix of 2^384.
 fn from_gpu<K: Kernel>() -> [u64; 6] {
     (0..6).fold(K::FROM, |v, _| halve(v))
+}
+
+fn fq(v: [u64; 6]) -> Fq {
+    Fp384(BigInteger384(v), core::marker::PhantomData)
 }
 
 /// Subtracts the modulus if that is possible.
@@ -330,18 +519,28 @@ fn halve(v: [u64; 6]) -> [u64; 6] {
     core::array::from_fn(|i| even[i] >> 1 | if i < 5 { even[i + 1] << 63 } else { 0 })
 }
 
-/// Divides by the Zs, sharing one inversion per batch. `None` if one is zero.
-fn to_affine<K: Kernel>(sums: &[Sum]) -> Option<Vec<Pt>> {
+/// Converts partial XYZZ sums to affine points. Entries with all-zero `zzz` represent the identity (`None`).
+/// Returns `None` overall if a non-zero `zzz` is zero modulo p.
+fn partials_to_affine<K: Kernel>(sums: &[Sum]) -> Option<Vec<Option<G1Affine>>> {
+    let mut out = vec![None; sums.len()];
+    let nonzero: Vec<usize> = sums
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| (s[3] != [0; 6]).then_some(i))
+        .collect();
+    if nonzero.is_empty() {
+        return Some(out);
+    }
     let factor = from_gpu::<K>();
-    // The shader leaves values of up to 8 p.
     let reduced = |v: &[u64; 6]| (0..8).fold(*v, |v, _| reduce_once(v));
-    sums.par_chunks(1024)
-        .map(|sums| {
+    let converted: Option<Vec<Vec<(usize, G1Affine)>>> = nonzero
+        .par_chunks(512)
+        .map(|indices| {
             let from = K::unpack(&factor, &factor);
+            let to = K::unpack(&K::TO, &K::TO);
             let load = |a: &[u64; 6], b: &[u64; 6]| K::mul(&K::unpack(&reduced(a), &reduced(b)), &from);
-            // Two sums per vector; an odd one is done twice.
-            let pair = |i: usize| (&sums[2 * i], &sums[(2 * i + 1).min(sums.len() - 1)]);
-            let half = sums.len().div_ceil(2);
+            let pair = |i: usize| (&sums[indices[2 * i]], &sums[indices[(2 * i + 1).min(indices.len() - 1)]]);
+            let half = indices.len().div_ceil(2);
             let mut acc = K::unpack(&K::ONE, &K::ONE);
             let mut prefix = Vec::with_capacity(half);
             let mut cubes = Vec::with_capacity(half);
@@ -353,24 +552,33 @@ fn to_affine<K: Kernel>(sums: &[Sum]) -> Option<Vec<Pt>> {
                 cubes.push(zzz);
             }
             let mut inverse = invert::<K>(&acc)?;
-            let mut out = vec![EMPTY; sums.len()];
+            let mut chunk_out = Vec::with_capacity(indices.len());
             for i in (0..half).rev() {
                 let (a, b) = pair(i);
-                // 1 / ZZZ, and (ZZ / ZZZ)^2 = 1 / ZZ.
                 let cube = K::mul(&prefix[i], &inverse);
                 inverse = K::mul(&cubes[i], &inverse);
                 let square = K::sqr(&K::mul(&load(&a[2], &b[2]), &cube));
-                let (x, y) = (K::mul(&load(&a[0], &b[0]), &square), K::mul(&load(&a[1], &b[1]), &cube));
-                let [first, second] = store::<K>(&x, &y);
-                out[2 * i] = first;
-                if let Some(slot) = out.get_mut(2 * i + 1) {
-                    *slot = second;
+                let x = K::mul(&load(&a[0], &b[0]), &square);
+                let y = K::mul(&load(&a[1], &b[1]), &cube);
+                let [x0, x1] = K::pack(&K::mul(&x, &to));
+                let [y0, y1] = K::pack(&K::mul(&y, &to));
+                chunk_out.push((indices[2 * i], G1Affine::from_coordinates_unchecked((fq(x0), fq(y0), false))));
+                if 2 * i + 1 < indices.len() {
+                    chunk_out.push((
+                        indices[2 * i + 1],
+                        G1Affine::from_coordinates_unchecked((fq(x1), fq(y1), false)),
+                    ));
                 }
             }
-            Some(out)
+            Some(chunk_out)
         })
-        .collect::<Option<Vec<_>>>()
-        .map(|chunks| chunks.concat())
+        .collect();
+    for chunk in converted? {
+        for (i, pt) in chunk {
+            out[i] = Some(pt);
+        }
+    }
+    Some(out)
 }
 
 const _: () = assert!(NEG == 1 << 31, "The shader takes the sign from the top bit");
