@@ -24,6 +24,7 @@ import {
   BASE_SEPOLIA,
   createBaseWallet,
   freezeBaseNetwork,
+  signUsdcAuthorization,
   deriveBaseAccount,
   deriveBaseAddress,
   BaseSubmissionUnknownError,
@@ -373,4 +374,20 @@ test("malformed signer bytes are a transaction mismatch, not an unlock failure",
   await expect(w.sendPayment(r, options)).rejects.toMatchObject({ code: "transaction_mismatch" });
   expect(options.reserveSubmission).not.toHaveBeenCalled();
   expect(fixture.rpc.sendRawTransaction).not.toHaveBeenCalled();
+});
+
+test("a payment authorization never outlives the moment its payer needs it by", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const sign = (validBefore?: number) =>
+    signUsdcAuthorization({
+      network: BASE_SEPOLIA,
+      account: owner,
+      recipient,
+      amount: 1n,
+      validBefore,
+      assertCurrent: guard.assertCurrent,
+    });
+  expect((await sign(now + 90)).validBefore).toBe(String(now + 90));
+  expect(Number((await sign(now + 9_000)).validBefore)).toBeLessThanOrEqual(now + 305);
+  await expect(sign(now - 1)).rejects.toThrow("expired");
 });

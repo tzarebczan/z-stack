@@ -49,6 +49,32 @@ const signed = await signPreparedSolanaSwap(prepared, {
 // Persist a spending reservation before handing signed bytes to a submitter.
 ```
 
+Plain transfers of SOL, USDC and CYPH are paid for by the sender.
+`reviewSolanaTransfer` reads the fee, any rent for opening the recipient's token
+account and the spendable balance. It refuses addresses that are not wallets, such
+as token accounts and programs. `checkSolanaTransfer` simulates an unsigned copy, so
+a transfer that would fail is never signed. `buildSolanaTransfer` signs. Whoever holds
+the signed bytes can broadcast them, so save them before they leave the device, and
+follow the signature with `getSolanaTransferOutcome` whatever the broadcast call
+reports. Only `expired` means that the transfer did not and cannot land. `unresolved`
+means that it can no longer land, but that the node could not show whether it did.
+Proving `expired` reads about 155 blocks. Pass one `Map` as the third argument on every
+look, so that a scan cut short by a rate limit continues instead of starting over.
+
+```ts
+const review = await reviewSolanaTransfer({ rpc, sender: address, recipient, asset: 'usdc' });
+const order = { recipient, asset: 'usdc', amountAtomic: '1500000', openRecipientAccount: review.accountRentLamports !== '0' };
+await checkSolanaTransfer({ rpc, sender: address, ...order });
+const signed = await withSolanaSigner(freshlyUnlockedPhrase, signer => buildSolanaTransfer({ rpc, signer, ...order }));
+// Persist everything in `signed`, then broadcast signed.transaction.
+const outcome = await getSolanaTransferOutcome(rpc, signed);
+```
+
+`getSolanaSpendable` reads what a wallet can send now. Tokens in other accounts than
+the associated one, or in a frozen account, are not included, while
+`createSolanaWallet().getBalances` counts every account. A server that broadcasts for
+its users can call `readSolanaTransfer` to refuse anything but these transfers.
+
 `SOLANA_USDC` and `SOLANA_CYPH` pin mint, token program and decimals. CYPH uses
 Token2022 and has issuer-controlled extensions, including a permanent delegate.
 This package does not make token holdings private. Balances expose exact atomic
