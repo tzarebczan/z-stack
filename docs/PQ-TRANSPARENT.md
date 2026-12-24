@@ -115,3 +115,8 @@ On zakurad 1.10.1 + zingod 1.3.0, NU6.3@150/NU7@170/NU8@200, at tip ~226:
   (`spendable_zat: 50000000`).
 - Spend: PQ coin → legacy t-address, broadcast, mined; PQ balance drained to
   0 with change accounting consistent with the spent-key rule.
+
+The web wallet has its own run, `scripts/sdk-pq-regtest.mjs` (setup in its header).
+On 2026-12-24, zakurad 1.10.2 + zingod 1.3.0, same schedule: a PQ coin was received,
+found, spent with change and followed through a reorg. The run fails on any address
+lookup or transaction read by ID made after the receiver was derived.
