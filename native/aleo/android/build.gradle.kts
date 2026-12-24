@@ -11,9 +11,9 @@ android {
         consumerProguardFiles("consumer-rules.pro")
     }
     // `node scripts/build-aleo-native.mjs android` writes them.
-    sourceSets["main"].jniLibs.directories.add("jniLibs")
+    sourceSets { getByName("main").jniLibs.directories.add("jniLibs") }
     // `node scripts/build-aleo-native.mjs test-page` writes it.
-    sourceSets["androidTest"].assets.directories.add("../test-page")
+    sourceSets { getByName("androidTest").assets.directories.add("../test-page") }
 }
 
 dependencies {

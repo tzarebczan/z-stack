@@ -25,7 +25,7 @@ class AleoWebBridgeTest {
     private var bridge: AleoWebBridge? = null
     private lateinit var webView: WebView
 
-    private inner class Test {
+    private inner class PageResults {
         @JavascriptInterface
         fun done(result: String) = results.put(result)
     }
@@ -51,7 +51,7 @@ class AleoWebBridgeTest {
             webView = WebView(instrumentation.targetContext)
             webView.settings.javaScriptEnabled = true
             webView.webViewClient = Client(script)
-            webView.addJavascriptInterface(Test(), "test")
+            webView.addJavascriptInterface(PageResults(), "test")
             bridge = AleoWebBridge.create(webView, "https://wallet.test", MIRROR)
             assertNotNull("This web view is too old", bridge)
             webView.loadUrl("$origin/")
