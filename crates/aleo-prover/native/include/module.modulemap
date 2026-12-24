@@ -1,0 +1,4 @@
+module AleoProverFFI {
+    header "aleo_prover.h"
+    export *
+}

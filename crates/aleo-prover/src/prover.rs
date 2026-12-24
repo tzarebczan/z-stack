@@ -159,7 +159,9 @@ impl Prover {
 
     /// Builds the proving key that shows spent records exist, ahead of the first proof that spends one.
     pub fn prepare_inclusion(&mut self) -> Result<()> {
-        self.inclusion_key(&sample_inclusion()?.to_circuit_assignment::<A>()?)?;
+        if self.inclusion.is_none() {
+            self.inclusion_key(&sample_inclusion()?.to_circuit_assignment::<A>()?)?;
+        }
         Ok(())
     }
 

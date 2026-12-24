@@ -672,6 +672,8 @@ impl<F: FftField> EvaluationDomain<F> {
         ord: FFTOrder,
         pre_comp: &FFTPrecomputation<F>,
     ) {
+        // [z-stack]
+        crate::interrupt::check();
         // [z-stack] In the vectorized transforms, every order is the natural one. See `is_vectorized`.
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         if is_vectorized::<T, F>(x_s.len()) {
@@ -718,6 +720,8 @@ impl<F: FftField> EvaluationDomain<F> {
         ord: FFTOrder,
         pre_comp: &IFFTPrecomputation<F>,
     ) {
+        // [z-stack]
+        crate::interrupt::check();
         // [z-stack] As above.
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         if is_vectorized::<T, F>(x_s.len()) {
