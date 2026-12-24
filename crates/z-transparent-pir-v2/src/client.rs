@@ -135,7 +135,7 @@ impl TableClient {
         served: &NativeScheme,
         served_dithered: Option<&NativeScheme>,
     ) -> Result<Self, ClientError> {
-        if !transparent_shard::manifest::supported_schema(schema) {
+        if !crate::schema::supported(schema) {
             return Err(ClientError::Session("unsupported schema".into()));
         }
         let kind = table.kind();

@@ -454,10 +454,10 @@ pub async fn sync_into<S: WalletStore>(
     limits: &WorkLimits,
     target_anchor: &Anchor,
 ) -> Result<SyncReport, SyncError> {
-    if !transparent_shard::manifest::supported_schema(&geometry.schema) {
+    if !crate::schema::supported(&geometry.schema) {
         return Err(SyncError::Schema {
             served: geometry.schema.clone(),
-            expected: transparent_shard::SCHEMA,
+            expected: "transparent-shard-v12 or v13",
         });
     }
     map.check_shape()
@@ -1869,10 +1869,10 @@ fn verify_manifest(
     if manifest.digest() != entry.manifest_digest {
         return Err(mismatch("digest"));
     }
-    if !transparent_shard::manifest::supported_schema(&manifest.schema) {
+    if !crate::schema::supported(&manifest.schema) {
         return Err(SyncError::Schema {
             served: manifest.schema.clone(),
-            expected: transparent_shard::SCHEMA,
+            expected: "transparent-shard-v12 or v13",
         });
     }
     if manifest.layout != transparent_shard::ManifestLayout::current() {
@@ -2395,7 +2395,7 @@ fn entry_in(
     let mut found: Option<(u64, DirectoryEntry)> = None;
     for (row, reply) in replies {
         for raw in reply {
-            let decoded = transparent_shard::records::decode_directory_row(raw, children)
+            let decoded = crate::schema::decode_directory_row(&manifest.schema, raw, children)
                 .map_err(|error| SyncError::Content(format!("shard {shard_id}: {error}")))?;
             for candidate in decoded {
                 // The row is selected by a hash of the raw script. The tag
@@ -3262,9 +3262,10 @@ impl Walker<'_> {
         // not depend on which scripts share a row.
         let mut found = None;
         for raw in answers {
-            let decoded = transparent_shard::page_row::decode_page_row(raw).map_err(|error| {
-                SyncError::Content(format!("shard {shard_id} page shard {child}: {error}"))
-            })?;
+            let decoded =
+                crate::schema::decode_page_row(&self.manifest.schema, raw).map_err(|error| {
+                    SyncError::Content(format!("shard {shard_id} page shard {child}: {error}"))
+                })?;
             for candidate in decoded {
                 if candidate.tag != wanted || candidate.ordinal != ordinal {
                     continue;

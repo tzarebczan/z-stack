@@ -59,6 +59,20 @@ impl MemoryStore {
     pub fn new() -> Self {
         Self::default()
     }
+    /// Starts acquisition again under a republished lineage. Every manifest
+    /// digest changed with the schema, so no saved coverage names a v13 shard.
+    /// Scripts, their floors and the content-failure caps stay.
+    pub(crate) fn restart_under(&mut self, identity: &SetIdentity) {
+        let old = std::mem::take(&mut self.state);
+        self.state = State {
+            identity: Some(identity.clone()),
+            scripts: old.scripts,
+            failures: old.failures,
+            next_pending: old.next_pending,
+            commits: old.commits + 1,
+            ..State::default()
+        };
+    }
     pub(crate) fn set_event_limit(&mut self, limit: usize) {
         self.event_limit = Some(limit);
     }

@@ -13,7 +13,7 @@ import type { PrivateEnhanceRequest, PrivateEnhanceTransport } from "./private-e
 import type { PrivateTransparentTransport } from "./private-transparent";
 
 export type EnhancePirProtocol = "v7-q48";
-export type TransparentPirProtocol = "transparent-shard-v12";
+export type TransparentPirProtocol = "transparent-shard-v12" | "transparent-shard-v13";
 
 /** Unified optional PIR bundle attached to a wallet or `BlockTransport`. */
 export interface PirBackends {
@@ -161,7 +161,7 @@ export function createHopEnhancePirTransport(opts: {
 }
 
 /**
- * Create a hop-backed Transparent v12 PIR transport targeting any `transparent-shard-v12`
+ * Create a hop-backed Transparent PIR transport targeting any `transparent-shard-v12` or `transparent-shard-v13`
  * server (e.g., Valar `https://transparent-pir.valargroup.dev` or self-hosted) through
  * any `NetworkHop` (OHTTP, Nym+OHTTP, Tor+OHTTP, or local loopback).
  *
