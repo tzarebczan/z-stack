@@ -10,6 +10,7 @@ export { proveSolanaNotIncluded } from './settlement';
 export type { SolanaNonInclusionProof } from './settlement';
 
 export { reviewSolanaTransfer, buildSolanaTransfer, checkSolanaTransfer, getSolanaTransferOutcome, getSolanaSpendable, readSolanaTransfer, solanaTransferFeeLamports, SOLANA_ACCOUNT_RENT_LAMPORTS } from './transfer';
+export type { SolanaBlockSignatures } from './settlement';
 export type { SolanaTransferAsset, SolanaTransferOrder, SolanaTransferReview, SignedSolanaTransfer, SolanaTransferOutcome } from './transfer';
 export { SOLANA_PRIVACY_RING_PROGRAM, getSolanaRingAssetSupport, verifySolanaRingDeposit } from './privacy-ring';
 export type { SolanaRingDepositExpectation, SolanaRingRead } from './privacy-ring';

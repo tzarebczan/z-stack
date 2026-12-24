@@ -58,6 +58,8 @@ the signed bytes can broadcast them, so save them before they leave the device, 
 follow the signature with `getSolanaTransferOutcome` whatever the broadcast call
 reports. Only `expired` means that the transfer did not and cannot land. `unresolved`
 means that it can no longer land, but that the node could not show whether it did.
+Proving `expired` reads about 155 blocks. Pass one `Map` as the third argument on every
+look, so that a scan cut short by a rate limit continues instead of starting over.
 
 ```ts
 const review = await reviewSolanaTransfer({ rpc, sender: address, recipient, asset: 'usdc' });

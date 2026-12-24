@@ -13,7 +13,7 @@ import { ComputeBudgetProgram, PublicKey, SystemInstruction, SystemProgram, Tran
 import { ASSOCIATED_TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, decodeTransferCheckedInstruction, getAssociatedTokenAddressSync, unpackAccount } from '@solana/spl-token';
 import { AtomicAmountSchema, SOLANA_CYPH, SOLANA_USDC, SolanaAddressSchema, type SolanaToken } from './tokens';
 import { verifySolanaSignature } from './account';
-import { inspectSolanaAbsence } from './settlement';
+import { inspectSolanaAbsence, type SolanaBlockSignatures } from './settlement';
 import type { SolanaRpc } from './wallet';
 
 export type SolanaTransferAsset = 'sol' | 'usdc' | 'cyph';
@@ -57,6 +57,13 @@ function tokenAccounts(token: SolanaToken, from: PublicKey, to: PublicKey) {
   const account = (owner: PublicKey) => getAssociatedTokenAddressSync(mint, owner, false, program, ASSOCIATED_TOKEN_PROGRAM_ID);
   return { mint, program, source: account(from), destination: account(to) };
 }
+type AccountInfo = Awaited<ReturnType<SolanaRpc['getMultipleAccountsInfo']>>[number];
+/** An address keeps its token account's address, but the account can be handed to someone else. */
+function requireRecipientAccount(token: SolanaToken, { destination, program }: ReturnType<typeof tokenAccounts>, to: PublicKey, info: NonNullable<AccountInfo>): void {
+  const account = unpackAccount(destination, info, program);
+  if (!account.owner.equals(to) || account.mint.toBase58() !== token.mint) throw new Error(`The ${token.symbol} account of this address belongs to someone else. Ask for another address.`);
+  if (!account.isInitialized || account.isFrozen) throw new Error(`The ${token.symbol} account of this address cannot receive payments.`);
+}
 
 /** Reads the cost and the spendable balance. Signs and sends nothing. */
 export async function reviewSolanaTransfer(options: {
@@ -74,9 +81,10 @@ export async function reviewSolanaTransfer(options: {
     return Object.freeze({ feeLamports: fee.toString(), accountRentLamports: '0', senderLamports: lamports.toString(), spendable: (lamports > fee ? lamports - fee : 0n).toString() });
   }
   const token = TOKENS[options.asset];
-  const { program, source, destination } = tokenAccounts(token, from, to);
+  const accounts = tokenAccounts(token, from, to), { program, source, destination } = accounts;
   const [sender, recipient, sourceInfo, destinationInfo] = await options.rpc.getMultipleAccountsInfo([from, to, source, destination], 'confirmed');
   requireWallet(recipient);
+  if (destinationInfo) requireRecipientAccount(token, accounts, to, destinationInfo);
   const held = sourceInfo ? unpackAccount(source, sourceInfo, program) : null;
   if (held && (!held.owner.equals(from) || held.mint.toBase58() !== token.mint)) throw new Error('The token account does not belong to this wallet.');
   // The recipient's account needs as much room as the sender's: token extensions add to it.
@@ -145,7 +153,14 @@ function transferMessage(sender: string, order: SolanaTransferOrder, blockhash: 
  * Runs a transfer against current state and throws a readable reason when it would fail. The
  * transaction it shows the node is unsigned, so the node cannot send it.
  */
-export async function checkSolanaTransfer(options: SolanaTransferOrder & { rpc: Pick<SolanaRpc, 'getLatestBlockhashAndContext' | 'simulateTransaction'>; sender: string }): Promise<void> {
+export async function checkSolanaTransfer(options: SolanaTransferOrder & { rpc: Pick<SolanaRpc, 'getLatestBlockhashAndContext' | 'simulateTransaction' | 'getMultipleAccountsInfo'>; sender: string }): Promise<void> {
+  // Opening the account names its owner on-chain. Without that step, only this looks.
+  if (options.asset !== 'sol' && !options.openRecipientAccount) {
+    const { from, to } = parties(options.sender, options.recipient), token = TOKENS[options.asset], accounts = tokenAccounts(token, from, to);
+    const [info] = await options.rpc.getMultipleAccountsInfo([accounts.destination], 'confirmed');
+    if (!info) throw new Error('The recipient\'s account was closed. Review this payment again.');
+    requireRecipientAccount(token, accounts, to, info);
+  }
   const latest = await options.rpc.getLatestBlockhashAndContext('confirmed');
   const transaction = new VersionedTransaction(transferMessage(options.sender, options, latest.value.blockhash));
   const { value } = await options.rpc.simulateTransaction(transaction, { sigVerify: false, commitment: 'confirmed' });
@@ -181,8 +196,10 @@ export async function buildSolanaTransfer(options: SolanaTransferOrder & { rpc: 
 }
 
 /**
- * Accepts only what `buildSolanaTransfer` makes: one signed, sender-paid transfer of a supported
- * asset. A server that broadcasts for its users can call this so it does not relay anything else.
+ * Accepts only the shape `buildSolanaTransfer` makes: one signed, sender-paid transfer of a
+ * supported asset. A server that broadcasts for its users can call this so it does not relay
+ * anything else. A token transfer that opens no account names only the token account it pays, not
+ * that account's owner, so the wallet that builds it is what checks the owner.
  */
 export function readSolanaTransfer(transaction: string): { sender: string; asset: SolanaTransferAsset; amountAtomic: string; signature: string } {
   const refuse = () => new Error('This is not a supported Solana transfer.');
@@ -197,6 +214,7 @@ export function readSolanaTransfer(transaction: string): { sender: string; asset
     let asset: SolanaTransferAsset, amount: bigint, expected: TransactionInstruction[];
     if (move.programId.equals(SystemProgram.programId)) {
       const { toPubkey, lamports } = SystemInstruction.decodeTransfer(move);
+      parties(from.toBase58(), toPubkey.toBase58());
       asset = 'sol'; amount = BigInt(lamports);
       expected = [SystemProgram.transfer({ fromPubkey: from, toPubkey, lamports: amount })];
     } else {
@@ -205,6 +223,7 @@ export function readSolanaTransfer(transaction: string): { sender: string; asset
       if (!found) throw refuse();
       asset = found; amount = data.amount;
       const token = TOKENS[found], open = instructions.length === 4 ? instructions[2]?.keys[2]?.pubkey : undefined;
+      if (open) parties(from.toBase58(), open.toBase58());
       const { source, program } = tokenAccounts(token, from, from), destination = open ? tokenAccounts(token, from, open).destination : keys.destination.pubkey;
       expected = [
         ...(open ? [createAssociatedTokenAccountIdempotentInstruction(from, destination, open, mint, program, ASSOCIATED_TOKEN_PROGRAM_ID)] : []),
@@ -217,29 +236,32 @@ export function readSolanaTransfer(transaction: string): { sender: string; asset
   } catch { throw refuse(); }
 }
 
+/** A blockhash is good for 150 blocks, so the block after its last valid height is among these. */
+const VALIDITY_BLOCKS = 155;
 /** `unresolved`: it can no longer land, but the node could not show whether it did. */
 export type SolanaTransferOutcome = 'pending' | 'confirmed' | 'failed' | 'expired' | 'unresolved';
 
 /**
  * What became of a transfer that may have been broadcast. `expired` means every finalized block
  * it could have landed in was read and it is in none of them, so its funds can be spent again.
- * A node that cannot show all of them leaves an expired transfer `unresolved`.
+ * A node that cannot show all of them leaves an expired transfer `unresolved`. Reading them takes
+ * some 160 requests: pass the same `blocks` again to continue a scan that a rate limit cut short.
  */
 export async function getSolanaTransferOutcome(
   rpc: Pick<SolanaRpc, 'getSignatureStatuses' | 'getBlockHeight' | 'isBlockhashValid' | 'getFirstAvailableBlock' | 'getTransaction' | 'getBlocks' | 'getBlock' | 'getBlockSignatures'>,
   transfer: Pick<SignedSolanaTransfer, 'signature' | 'blockhash' | 'slot' | 'lastValidBlockHeight'>,
+  blocks?: Map<number, SolanaBlockSignatures>,
 ): Promise<SolanaTransferOutcome> {
   const status = (await rpc.getSignatureStatuses([transfer.signature], { searchTransactionHistory: true })).value[0];
-  if (status) {
-    if (status.confirmationStatus !== 'confirmed' && status.confirmationStatus !== 'finalized') return 'pending';
-    return status.err ? 'failed' : 'confirmed';
-  }
+  if (status?.confirmationStatus === 'confirmed' || status?.confirmationStatus === 'finalized') return status.err ? 'failed' : 'confirmed';
   if (await rpc.getBlockHeight('finalized') <= transfer.lastValidBlockHeight) return 'pending';
   const validity = await rpc.isBlockhashValid(transfer.blockhash, { commitment: 'finalized' });
   if (validity.value !== false || validity.context.slot <= transfer.slot) return 'pending';
+  // It can no longer land. From here on a node without history leaves it unresolved, not pending.
   // Status lookups can miss what the transaction history still has.
-  const receipt = await rpc.getTransaction(transfer.signature, { commitment: 'finalized', maxSupportedTransactionVersion: 0 });
+  const receipt = await rpc.getTransaction(transfer.signature, { commitment: 'finalized', maxSupportedTransactionVersion: 0 }).catch(() => undefined);
+  if (receipt === undefined) return 'unresolved';
   if (receipt) return !receipt.meta || receipt.transaction.signatures[0] !== transfer.signature ? 'unresolved' : receipt.meta.err ? 'failed' : 'confirmed';
-  const absence = await inspectSolanaAbsence({ rpc, signature: transfer.signature, blockhash: transfer.blockhash, fromSlot: transfer.slot, expiryBlockHeight: transfer.lastValidBlockHeight });
+  const absence = await inspectSolanaAbsence({ rpc, signature: transfer.signature, fromSlot: transfer.slot, expiryBlockHeight: transfer.lastValidBlockHeight, validitySlot: validity.context.slot, maxBlocks: VALIDITY_BLOCKS, blocks });
   return absence ? 'expired' : 'unresolved';
 }
