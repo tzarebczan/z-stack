@@ -2,8 +2,8 @@
  * Plain wallet-to-wallet transfers of SOL and the supported tokens, paid for by the sender.
  *
  * `reviewSolanaTransfer` reads what a transfer will cost, `buildSolanaTransfer` signs it,
- * and `checkSolanaTransfer` runs it against current chain state without sending it. The
- * caller owns broadcasting and must record the signature first: a signed transfer may
+ * `checkSolanaTransfer` runs it against current chain state without sending it, and
+ * `getSolanaTransferOutcome` follows it afterwards. The caller owns broadcasting and must record the signature first: a signed transfer may
  * land until its blockhash expires, whatever the broadcast call reports.
  */
 import { Buffer } from 'buffer';
@@ -90,6 +90,9 @@ export type SignedSolanaTransfer = {
   readonly transaction: string;
   /** Known before broadcast, so the transfer can be followed even if the broadcast call fails. */
   readonly signature: string;
+  readonly blockhash: string;
+  /** The slot the blockhash was read at. The transfer cannot be in an earlier block. */
+  readonly slot: number;
   readonly lastValidBlockHeight: number;
 };
 
@@ -121,7 +124,7 @@ export async function buildSolanaTransfer(options: {
   transaction.sign([options.signer]);
   const signature = transaction.signatures[0];
   if (!signature) throw new Error('The transfer was not signed.');
-  return Object.freeze({ transaction: Buffer.from(transaction.serialize()).toString('base64'), signature: bs58.encode(signature), lastValidBlockHeight: latest.value.lastValidBlockHeight });
+  return Object.freeze({ transaction: Buffer.from(transaction.serialize()).toString('base64'), signature: bs58.encode(signature), blockhash: latest.value.blockhash, slot: latest.context.slot, lastValidBlockHeight: latest.value.lastValidBlockHeight });
 }
 
 /** Runs a signed transfer against current state. Throws a readable reason when it would fail. */
@@ -135,4 +138,36 @@ export async function checkSolanaTransfer(rpc: Pick<SolanaRpc, 'simulateTransact
   if (/insufficient funds/i.test(reason)) throw new Error('Not enough balance for this amount.');
   if (/frozen/i.test(reason)) throw new Error('This token account is frozen by its issuer.');
   throw new Error('Solana would reject this transfer. Nothing was sent.');
+}
+
+export type SolanaTransferOutcome = 'pending' | 'confirmed' | 'failed' | 'expired';
+
+/**
+ * What became of a transfer that may have been broadcast. `expired` means it did not land
+ * and no longer can, so its funds can be spent again. Anything short of that evidence, such
+ * as a node that is behind or has pruned the blocks in question, stays `pending`.
+ */
+export async function getSolanaTransferOutcome(
+  rpc: Pick<SolanaRpc, 'getSignatureStatuses' | 'getBlockHeight' | 'isBlockhashValid' | 'getFirstAvailableBlock' | 'getTransaction'>,
+  transfer: Pick<SignedSolanaTransfer, 'signature' | 'blockhash' | 'slot' | 'lastValidBlockHeight'>,
+): Promise<SolanaTransferOutcome> {
+  const status = async () => {
+    const { context, value } = await rpc.getSignatureStatuses([transfer.signature], { searchTransactionHistory: true });
+    const found = value[0];
+    if (!found) return { slot: context.slot, outcome: null };
+    const settled = found.confirmationStatus === 'confirmed' || found.confirmationStatus === 'finalized';
+    return { slot: context.slot, outcome: !settled ? 'pending' as const : found.err ? 'failed' as const : 'confirmed' as const };
+  };
+  const first = await status();
+  if (first.outcome) return first.outcome;
+  if (await rpc.getBlockHeight('finalized') <= transfer.lastValidBlockHeight) return 'pending';
+  const validity = await rpc.isBlockhashValid(transfer.blockhash, { commitment: 'finalized' });
+  if (validity.value !== false || validity.context.slot <= transfer.slot) return 'pending';
+  if (await rpc.getFirstAvailableBlock() > transfer.slot) return 'pending';
+  // Ask again now that the blockhash is dead, and only believe a node that has seen as much.
+  const last = await status();
+  if (last.outcome) return last.outcome;
+  if (last.slot < validity.context.slot) return 'pending';
+  const receipt = await rpc.getTransaction(transfer.signature, { commitment: 'finalized', maxSupportedTransactionVersion: 0 });
+  return receipt ? 'pending' : 'expired';
 }

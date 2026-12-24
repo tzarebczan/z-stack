@@ -9,8 +9,8 @@ export type { JupiterIntent, PreparedSolanaSwap } from './jupiter';
 export { proveSolanaNotIncluded } from './settlement';
 export type { SolanaNonInclusionProof } from './settlement';
 
-export { reviewSolanaTransfer, buildSolanaTransfer, checkSolanaTransfer, solanaTransferFeeLamports, SOLANA_ACCOUNT_RENT_LAMPORTS } from './transfer';
-export type { SolanaTransferAsset, SolanaTransferReview, SignedSolanaTransfer } from './transfer';
+export { reviewSolanaTransfer, buildSolanaTransfer, checkSolanaTransfer, getSolanaTransferOutcome, solanaTransferFeeLamports, SOLANA_ACCOUNT_RENT_LAMPORTS } from './transfer';
+export type { SolanaTransferAsset, SolanaTransferReview, SignedSolanaTransfer, SolanaTransferOutcome } from './transfer';
 export { SOLANA_PRIVACY_RING_PROGRAM, getSolanaRingAssetSupport, verifySolanaRingDeposit } from './privacy-ring';
 export type { SolanaRingDepositExpectation, SolanaRingRead } from './privacy-ring';
 

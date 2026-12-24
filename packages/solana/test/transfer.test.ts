@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'buffer';
 import { Keypair, PublicKey, SystemProgram, VersionedTransaction, ComputeBudgetProgram } from '@solana/web3.js';
 import { ACCOUNT_SIZE, ASSOCIATED_TOKEN_PROGRAM_ID, AccountLayout, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from '@solana/spl-token';
-import { SOLANA_USDC, buildSolanaTransfer, checkSolanaTransfer, reviewSolanaTransfer, solanaTransferFeeLamports, verifySolanaSignature } from '../src/index';
+import { SOLANA_USDC, buildSolanaTransfer, checkSolanaTransfer, getSolanaTransferOutcome, reviewSolanaTransfer, solanaTransferFeeLamports, verifySolanaSignature } from '../src/index';
 
 const BLOCKHASH = '11111111111111111111111111111111';
 const latest = { getLatestBlockhashAndContext: async () => ({ context: { slot: 1 }, value: { blockhash: BLOCKHASH, lastValidBlockHeight: 500 } }) };
@@ -57,7 +57,7 @@ test('a signed token transfer moves exactly the amount, from the sender, to the 
   assert.equal(tx.message.header.numRequiredSignatures, 1);
   assert.ok(keys[0]?.equals(signer.publicKey));
   assert.ok(verifySolanaSignature(signer.publicKey.toBase58(), tx.message.serialize(), signed.signature));
-  assert.equal(signed.lastValidBlockHeight, 500);
+  assert.deepEqual([signed.blockhash, signed.slot, signed.lastValidBlockHeight], [BLOCKHASH, 1, 500]);
   const programs = tx.message.compiledInstructions.map(ix => keys[ix.programIdIndex]?.toBase58());
   assert.deepEqual(programs, [ComputeBudgetProgram.programId, ComputeBudgetProgram.programId, ASSOCIATED_TOKEN_PROGRAM_ID, TOKEN_PROGRAM_ID].map(String));
   const move = tx.message.compiledInstructions[3];
@@ -88,4 +88,32 @@ test('a transfer that would fail is reported in plain words', async () => {
   await assert.rejects(check('InsufficientFundsForFee'), /network fee/);
   await assert.rejects(check({ InstructionError: [3, { Custom: 1 }] }, ['Program log: Error: insufficient funds']), /Not enough balance/);
   await assert.rejects(check({ InstructionError: [0, 'x'] }), /Nothing was sent/);
+});
+
+test('a missing transfer counts as expired only with evidence that it can no longer land', async () => {
+  const transfer = { signature: '1'.repeat(64), blockhash: BLOCKHASH, slot: 1_000, lastValidBlockHeight: 500 };
+  type Status = { err: unknown; confirmationStatus: string } | null;
+  const rpc = (over: { statuses?: Status[]; statusSlot?: number; height?: number; valid?: boolean; slot?: number; oldest?: number; receipt?: unknown } = {}) => {
+    const statuses = [...(over.statuses ?? [])];
+    return {
+      getSignatureStatuses: async () => ({ context: { slot: over.statusSlot ?? 1_400 }, value: [statuses.shift() ?? null] }),
+      getBlockHeight: async () => over.height ?? 501,
+      isBlockhashValid: async () => ({ context: { slot: over.slot ?? 1_400 }, value: over.valid ?? false }),
+      getFirstAvailableBlock: async () => over.oldest ?? 0,
+      getTransaction: async () => over.receipt ?? null,
+    } as never;
+  };
+  const outcome = (over?: Parameters<typeof rpc>[0]) => getSolanaTransferOutcome(rpc(over), transfer);
+  assert.equal(await outcome(), 'expired');
+  assert.equal(await outcome({ height: 500 }), 'pending');
+  assert.equal(await outcome({ valid: true }), 'pending');
+  assert.equal(await outcome({ slot: 1_000 }), 'pending');
+  assert.equal(await outcome({ statusSlot: 1_399 }), 'pending');
+  assert.equal(await outcome({ oldest: 1_001 }), 'pending');
+  assert.equal(await outcome({ receipt: {} }), 'pending');
+  assert.equal(await outcome({ statuses: [{ err: null, confirmationStatus: 'confirmed' }] }), 'confirmed');
+  assert.equal(await outcome({ statuses: [{ err: { InstructionError: [3, 'x'] }, confirmationStatus: 'finalized' }] }), 'failed');
+  assert.equal(await outcome({ statuses: [{ err: 'x', confirmationStatus: 'processed' }] }), 'pending');
+  // It landed between the two looks.
+  assert.equal(await outcome({ statuses: [null, { err: null, confirmationStatus: 'finalized' }] }), 'confirmed');
 });

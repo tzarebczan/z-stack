@@ -55,14 +55,16 @@ account and the spendable balance. It refuses addresses that are not wallets, su
 as token accounts and programs. `buildSolanaTransfer` signs, and
 `checkSolanaTransfer` simulates the signed bytes so a transfer that would fail is
 never sent. The signature is known before broadcast: save it first, and follow it
-with `getSolanaTransactionStatus` whatever the broadcast call reports.
+with `getSolanaTransferOutcome` whatever the broadcast call reports. Only `expired`
+means that the transfer did not and cannot land.
 
 ```ts
 const review = await reviewSolanaTransfer({ rpc, sender: address, recipient, asset: 'usdc' });
 const signed = await withSolanaSigner(freshlyUnlockedPhrase, signer =>
   buildSolanaTransfer({ rpc, signer, recipient, asset: 'usdc', amountAtomic: '1500000' }));
 await checkSolanaTransfer(rpc, signed);
-// Persist signed.signature and signed.lastValidBlockHeight, then broadcast signed.transaction.
+// Persist everything in `signed`, then broadcast signed.transaction.
+const outcome = await getSolanaTransferOutcome(rpc, signed);
 ```
 
 `SOLANA_USDC` and `SOLANA_CYPH` pin mint, token program and decimals. CYPH uses
