@@ -89,7 +89,7 @@ try {
   for (const build of builds) {
     const result = await page.evaluate(
       async ({ build, fixture, proofs, threads }) => {
-        const { aleoLocalProvingObstacle, createAleoLocalProver } = await import("/package/index.js");
+        const { aleoLocalProvingObstacle, createAleoLocalProver } = await import("/package/local-prover.js");
         const obstacle = aleoLocalProvingObstacle();
         if (obstacle) throw new Error(obstacle);
         const prover = createAleoLocalProver({

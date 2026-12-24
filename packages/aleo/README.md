@@ -41,7 +41,7 @@ await executeUsdcxTransfer({ ...transfer, local: { prover, feePayer: { kind: "se
 
 - **Files.** `pnpm build:aleo-prover` writes `packages/aleo/prover-assets`. Serve that directory from the page's own
   origin as `assetsUrl`; it is about 24 MB (12 MB compressed), and nothing loads before the first use. The first proof also
-  fetches 141 MB of public setup files, whose hashes the prover checks and which the browser then caches.
+  fetches 91 MB of public setup files, whose hashes the prover checks and which the browser then caches.
 - **Page.** The CSP has to allow `'wasm-unsafe-eval'` and workers from the page's own origin. Threads need cross-origin
   isolation: `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. Safari does not know
   `credentialless`, the milder value of the latter. Without isolation, as in many embedded pages, a proof runs on one

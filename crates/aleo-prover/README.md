@@ -16,7 +16,7 @@ from [`vendor/snarkvm`](../../vendor/snarkvm/README.md).
 ## How it gets fast enough
 
 - **Keys are rebuilt, not downloaded.** Published proving keys for one private transfer, its inclusion proof and its fee
-  are about 505 MB. A key is a function of the circuit and the universal setup, so the prover fetches 141 MB of setup
+  are about 505 MB. A key is a function of the circuit and the universal setup, so the prover fetches 91 MB of setup
   once, checks its hashes, and derives every key from it. With the function's verifying key at hand, deriving one skips
   its most expensive part.
 - **Vectorized arithmetic.** With relaxed SIMD (`relaxed` build), field elements are 52-bit limbs in doubles multiplied

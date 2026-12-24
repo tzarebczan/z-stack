@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Fetches the setup files that proving a USDCx transfer needs (about 141 MB), for the native test and local servers.
+ * Fetches the setup files that proving a USDCx transfer needs (about 91 MB), for the native test and local servers.
  *
  *   node scripts/fetch-aleo-setup.mjs [directory]
  *
@@ -16,7 +16,6 @@ const FILES = [
   "powers-of-beta-17.usrs.7c27308",
   "powers-of-beta-18.usrs.7a12bcb",
   "powers-of-beta-19.usrs.e535d44",
-  "powers-of-beta-20.usrs.3daad5e",
   "shifted-powers-of-beta-17.usrs.2025178",
   "shifted-powers-of-beta-18.usrs.9a1859e",
   "shifted-powers-of-beta-19.usrs.662e343",
