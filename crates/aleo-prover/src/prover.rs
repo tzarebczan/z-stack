@@ -4,6 +4,7 @@ use serde::Serialize;
 use snarkvm_algorithms::snark::varuna::{CircuitVerifyingKey, VarunaHidingMode, known_keys};
 use snarkvm_circuit::{AleoV0, Assignment};
 use snarkvm_console::{
+    account::PrivateKey,
     network::{ConsensusVersion, MainnetV0, Network, prelude::*, varuna_version_from_consensus},
     program::{
         Identifier, InputID, Locator, Plaintext, ProgramID, Record, StatePath, TRANSACTION_DEPTH, TRANSITION_DEPTH,
@@ -163,6 +164,21 @@ impl Prover {
             self.inclusion_key(&sample_inclusion()?.to_circuit_assignment::<A>()?)?;
         }
         Ok(())
+    }
+
+    /// Signs a call, without proving it.
+    pub fn authorize(
+        &self,
+        private_key: &str,
+        program: &str,
+        function: &str,
+        inputs: &[String],
+        rng: &mut impl CryptoRng,
+    ) -> Result<Authorization<N>> {
+        // Its own error could quote the key.
+        let private_key = PrivateKey::<N>::from_str(private_key).ok().context("The private key is malformed")?;
+        let (program, function) = (ProgramID::<N>::from_str(program)?, Identifier::<N>::from_str(function)?);
+        Ok(self.process.authorize::<A, _>(&private_key, program, function, inputs.iter(), rng)?)
     }
 
     /// What it takes to prove `authorization` and pay for it at `height`.

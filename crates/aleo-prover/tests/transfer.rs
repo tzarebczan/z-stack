@@ -1,7 +1,7 @@
 //! Proves the fixture natively. Needs the setup files that `scripts/fetch-aleo-setup.mjs` caches, and skips without them.
 
 use aleo_prover::{Ledger, MAX_EXPONENT, N, Prover, SetupFile};
-use snarkvm_console::{account::PrivateKey, network::prelude::*, program::StatePath};
+use snarkvm_console::{account::PrivateKey, network::prelude::*, program::StatePath, types::Field};
 use snarkvm_synthesizer_process::Authorization;
 use std::{path::PathBuf, time::Instant};
 
@@ -102,4 +102,44 @@ fn proves_a_sponsored_private_transfer() {
         assert_eq!(*fee.base_amount().unwrap(), microcredits);
         assert_eq!(fee.payer().unwrap().to_string(), aleo_fee_signer::address(&key).unwrap());
     }
+}
+
+/// As for a transfer whose sender pays the fee.
+#[test]
+fn proves_what_it_signed() {
+    let mut prover = Prover::new().unwrap();
+    if !add_setup(&prover, prover.missing_setup_files(16).unwrap()) {
+        return;
+    }
+    let program = "program signed_test.aleo;
+function twice:
+    input r0 as u64.private;
+    add r0 r0 into r1;
+    output r1 as u64.private;
+constructor:
+    assert.eq true true;
+";
+    prover.add_program(program, 1).unwrap();
+
+    let rng = &mut TestRng::default();
+    let key = PrivateKey::<N>::new(rng).unwrap().to_string();
+    let call = prover.authorize(&key, "signed_test.aleo", "twice", &["5u64".into()], rng).unwrap();
+    let height = 22_000_000;
+    let quote = prover.quote(&call, height).unwrap();
+    let inputs = [format!("{}u64", quote.microcredits), "0u64".into(), quote.execution_id.clone()];
+    let fee = prover.authorize(&key, "credits.aleo", "fee_public", &inputs, rng).unwrap();
+    // They reach the prover as text.
+    let [call, fee] = [call, fee].map(|signed| Authorization::from_str(&signed.to_string()).unwrap());
+    let state_root = Some(Field::<N>::one().into());
+    let ledger = Ledger { height, state_root, paths: vec![] };
+    let transaction = prover.prove(call, Some(fee), &ledger, rng).unwrap();
+    let fee = transaction.fee_transition().unwrap();
+    assert_eq!(fee.deployment_or_execution_id().unwrap().to_string(), quote.execution_id);
+    assert_eq!(*fee.base_amount().unwrap(), quote.microcredits);
+    assert_eq!(fee.payer().unwrap().to_string(), aleo_fee_signer::address(&key).unwrap());
+
+    // No part of a key gets into an error.
+    let wrong = &key[..key.len() - 1];
+    let error = prover.authorize(wrong, "signed_test.aleo", "twice", &["5u64".into()], rng).unwrap_err();
+    assert_eq!(format!("{error:#}"), "The private key is malformed");
 }
