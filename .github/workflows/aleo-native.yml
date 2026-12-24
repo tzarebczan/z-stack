@@ -1,0 +1,94 @@
+name: aleo-native
+# The Aleo prover for Android and iOS apps, proving on an emulator and a simulator.
+on:
+  push:
+    branches: [main, "claude/project-thread-o2234g"]
+    paths: &paths
+      - ".github/workflows/aleo-native.yml"
+      - "crates/aleo-prover/**"
+      - "native/aleo/**"
+      - "scripts/build-aleo-native.mjs"
+      - "vendor/snarkvm/**"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.3"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98"
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: crates/aleo-prover
+      - run: node scripts/build-aleo-native.mjs android --emulator
+      - name: Let the emulator use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Prove a transfer on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          cores: 4
+          ram-size: 6144M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          working-directory: native/aleo/android
+          script: adb logcat -c && ./gradlew --no-daemon connectedDebugAndroidTest; result=$?; adb logcat -d -s AleoProver:I AndroidRuntime:E lowmemorykiller:I; exit $result
+
+  ios:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.3"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98"
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: crates/aleo-prover
+      - run: node scripts/build-aleo-native.mjs ios --mac
+      - name: Prove a transfer on this Mac
+        working-directory: native/aleo/ios
+        run: swift test
+      - name: Prove a transfer on a simulator
+        working-directory: native/aleo/ios
+        run: |
+          device=$(xcrun simctl list devices available --json | node -e '
+            const { devices } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+            const phones = Object.entries(devices).filter(([runtime]) => runtime.includes("iOS")).flatMap(([, list]) => list);
+            console.log(phones.filter(({ name }) => name.startsWith("iPhone")).at(-1).udid);')
+          xcodebuild test -scheme AleoProver -destination "id=$device"

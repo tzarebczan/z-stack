@@ -166,7 +166,7 @@ impl<F: PrimeField, SM: SNARKMode> Circuit<F, SM> {
         self.b_arith.row_col = None;
         self.c_arith.row_col = None;
         // [z-stack] Where memory is short, drop all of them. The one round that reads them computes them again.
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
         for arith in [&mut self.a_arith, &mut self.b_arith, &mut self.c_arith] {
             for evals in [&mut arith.row, &mut arith.col, &mut arith.row_col_val] {
                 evals.evaluations = Vec::new();

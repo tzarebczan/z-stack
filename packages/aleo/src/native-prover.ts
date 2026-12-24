@@ -1,0 +1,97 @@
+import { createAleoLocalProver, type AleoLocalProver } from "./local-prover";
+import type { ProverCall, ProverMessage } from "./prover-protocol";
+
+/**
+ * How a page talks to the native app around it. This is the object that Android's `WebViewCompat.addWebMessageListener`
+ * adds to a page. On iOS the app adds one like it.
+ */
+export interface AleoNativePort {
+  postMessage(message: string): void;
+  onmessage: ((event: { data: string }) => void) | null;
+}
+
+export interface AleoNativeProverOptions {
+  port: AleoNativePort;
+  /** Threads to prove with, which the app knows better than the page. */
+  threads: number;
+  /** See `AleoLocalProverOptions`. */
+  idleMs?: number;
+}
+
+/** What the page sends. A new session ends the one before it, so that a page that was reloaded leaves nothing behind. */
+export type AleoNativeRequest = { readonly session: string } & (
+  | ({ readonly id: number } & ProverCall)
+  /** Stops what is running and frees the prover's memory. */
+  | { readonly call: "close" }
+);
+
+/** What the app answers, in the shape that the browser's prover does. */
+export type AleoNativeAnswer = { readonly session: string } & ProverMessage;
+
+type Listener = (message: ProverMessage) => void;
+const listeners = new WeakMap<AleoNativePort, Map<string, Listener>>();
+
+function listen(port: AleoNativePort): Map<string, Listener> {
+  const known = listeners.get(port);
+  if (known) return known;
+  const sessions = new Map<string, Listener>();
+  listeners.set(port, sessions);
+  port.onmessage = ({ data }) => {
+    const { session, ...message } = JSON.parse(data) as AleoNativeAnswer;
+    sessions.get(session)?.(message as ProverMessage);
+  };
+  return sessions;
+}
+
+/** As much of a `Worker` as a prover's session uses, with the app on the other side. */
+class NativeWorker implements Pick<Worker, "postMessage" | "terminate" | "onmessage" | "onerror"> {
+  onmessage: Worker["onmessage"] = null;
+  onerror: Worker["onerror"] = null;
+  readonly #session = crypto.randomUUID();
+  readonly #sessions: Map<string, Listener>;
+  /** The calls whose result needs more than JSON has. */
+  readonly #quotes = new Set<number>();
+
+  constructor(private readonly port: AleoNativePort) {
+    this.#sessions = listen(port);
+    this.#sessions.set(this.#session, (message) => this.#receive(message));
+  }
+
+  postMessage(message: { id: number } & ProverCall): void {
+    if (message.call === "quote") this.#quotes.add(message.id);
+    this.#send({ session: this.#session, ...message });
+  }
+
+  terminate(): void {
+    if (this.#sessions.delete(this.#session)) this.#send({ session: this.#session, call: "close" });
+  }
+
+  #send(request: AleoNativeRequest): void {
+    this.port.postMessage(JSON.stringify(request));
+  }
+
+  #receive(message: ProverMessage): void {
+    let data = message;
+    if ("result" in message && this.#quotes.delete(message.id)) {
+      const quote = message.result as { microcredits: number };
+      data = { id: message.id, result: { ...quote, microcredits: BigInt(quote.microcredits) } };
+    }
+    this.onmessage?.call(this as never, { data } as MessageEvent<ProverMessage>);
+  }
+}
+
+/**
+ * Creates a prover that runs in the native app around this page, with `crates/aleo-prover/native`. The app downloads and
+ * keeps the setup files. Nothing is loaded before the first call.
+ */
+export function createAleoNativeProver({ port, threads, idleMs }: AleoNativeProverOptions): AleoLocalProver {
+  return createAleoLocalProver({
+    // The app has its own.
+    assetsUrl: "",
+    setupUrl: "",
+    threads,
+    idleMs,
+    gpu: "off",
+    createWorker: () => new NativeWorker(port) as unknown as Worker,
+  });
+}

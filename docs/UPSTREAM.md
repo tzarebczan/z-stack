@@ -180,7 +180,8 @@ Zakura crates. Baseline: published 5.1.0 archives from `ProvableHQ/snarkVM` at
 | `snarkvm-algorithms` | `msm/variable_base`, `fft/{domain,mod,wasm32}.rs` | hands large multi-scalar multiplications and transforms to `aleo-accel` on wasm32 |
 | `snarkvm-algorithms` | `fft/{domain,polynomial/multiplier}.rs`, `ahp/{matrices,indexer,prover}` | scales inverse transforms, multiplies pointwise and evaluates matrices in parallel, and skips assignments that only the first Varuna version needs |
 | `snarkvm-algorithms` | `snark/varuna/{known_keys,varuna,mod}.rs`, `ahp/indexer/circuit_info.rs` | derives a proving key from the setup and a known verifying key, which it checks the circuit against; without the matrix evaluations that only the missing key's commitments need |
-| `snarkvm-algorithms` | `large_jobs.rs`, `polycommit/sonic_pc`, `ahp/{matrices,indexer,prover}` | computes large polynomials when needed and runs large jobs in turn on wasm32, for memory |
+| `snarkvm-algorithms` | `large_jobs.rs`, `polycommit/sonic_pc`, `ahp/{matrices,indexer,prover}` | computes large polynomials when needed and runs large jobs in turn on wasm32 and with the `low-memory` feature, which the library for phones turns on |
+| `snarkvm-algorithms` | `interrupt.rs`, `msm/variable_base`, `fft/domain.rs` | ends a proof that was cancelled, in apps |
 
 Changes that affect results only through speed or memory are gated on wasm32 where a native build has no use for them.
 None alters the transcript, the randomness that hides a witness, or verification. `accel/check` compares the arithmetic

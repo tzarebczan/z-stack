@@ -36,6 +36,7 @@ pub mod errors;
 pub use errors::*;
 
 // [z-stack]
+pub mod interrupt;
 mod large_jobs;
 pub(crate) use large_jobs::LargeJobs;
 
