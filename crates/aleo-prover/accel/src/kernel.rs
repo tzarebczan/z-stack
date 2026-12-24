@@ -7,6 +7,7 @@ use core::arch::wasm32::*;
 /// is reduced; anything stored goes through `norm` first.
 pub trait Kernel: Copy + Send + Sync + 'static {
     type V: Copy;
+    const CHOICE: crate::Choice;
     const FROM: [u64; 6];
     const TO: [u64; 6];
     const ONE: [u64; 6];
@@ -17,6 +18,11 @@ pub trait Kernel: Copy + Send + Sync + 'static {
     fn negate(a: &Self::V, first: bool, second: bool) -> Self::V;
     fn norm(a: &Self::V) -> Self::V;
     fn unpack(a: &[u64; 6], b: &[u64; 6]) -> Self::V;
+    /// Converts two snarkVM Montgomery elements (radix 2^384) into this kernel's Montgomery form.
+    #[inline(always)]
+    fn load_mont(a: &[u64; 6], b: &[u64; 6]) -> Self::V {
+        Self::mul(&Self::unpack(a, b), &Self::unpack(&Self::FROM, &Self::FROM))
+    }
     fn pack(a: &Self::V) -> [[u64; 6]; 2];
     fn load(a: &[u64; 8], b: &[u64; 8]) -> Self::V;
     fn store(v: &Self::V, a: &mut [u64; 8], b: &mut [u64; 8]);
@@ -28,6 +34,7 @@ pub struct Fma;
 #[cfg(target_feature = "relaxed-simd")]
 impl Kernel for Fma {
     type V = crate::fma::fq::Fe;
+    const CHOICE: crate::Choice = crate::Choice::Fma;
     const FROM: [u64; 6] = crate::FMA_FROM;
     const TO: [u64; 6] = crate::FMA_TO;
     const ONE: [u64; 6] = crate::FMA_ONE;
@@ -92,6 +99,7 @@ impl Kernel for Fma {
 pub struct Int;
 impl Kernel for Int {
     type V = crate::int::fq::Fe;
+    const CHOICE: crate::Choice = crate::Choice::Int;
     const FROM: [u64; 6] = crate::INT_FROM;
     const TO: [u64; 6] = crate::INT_TO;
     const ONE: [u64; 6] = crate::INT_ONE;
@@ -125,6 +133,10 @@ impl Kernel for Int {
     #[inline(always)]
     fn unpack(a: &[u64; 6], b: &[u64; 6]) -> Self::V {
         crate::int::fq::unpack(a, b)
+    }
+    #[inline(always)]
+    fn load_mont(a: &[u64; 6], b: &[u64; 6]) -> Self::V {
+        crate::int::fq::load_mont(a, b)
     }
     fn pack(a: &Self::V) -> [[u64; 6]; 2] {
         crate::int::fq::pack(a)
@@ -263,7 +275,7 @@ impl FrKernel for Int {
     type V = crate::int::fr::Fe;
     /// Pairs of limbs.
     type Twiddle = [u64; 5];
-    const RADIX: [u64; 4] = [11107424793237499321, 18294607622994632331, 1082692962718734763, 930192600983835128];
+    const RADIX: [u64; 4] = [14271625744160390730, 10833523287745625656, 10053175722441760176, 1063007997285703222];
     #[inline(always)]
     fn add(a: &Self::V, b: &Self::V) -> Self::V {
         crate::int::fr::add(a, b)

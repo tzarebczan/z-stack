@@ -112,6 +112,7 @@ impl AleoProver {
     pub fn add_setup_file(&self, name: &str, bytes: &[u8]) -> Result<(), JsError> {
         #[cfg(target_feature = "atomics")]
         aleo_accel::gpu::forget_points();
+        aleo_accel::msm::forget_bases();
         self.0.add_setup_file(name, bytes).map_err(js)
     }
 
@@ -152,6 +153,7 @@ impl AleoProver {
         }
         // They were a copy.
         aleo_accel::gpu::forget_points();
+        aleo_accel::msm::forget_bases();
         Ok(aleo_accel::gpu::enabled())
     }
 
