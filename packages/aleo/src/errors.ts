@@ -17,6 +17,9 @@ const messages = {
   submission_unknown:
     "The transfer may already have been submitted. Check your balance and explorer before retrying.",
   scanner_failed: "Could not scan private USDCx records from the scanner service.",
+  not_submitted: "Nothing was sent. Check your connection and try again.",
+  record_pending:
+    "Part of your private USDCx is still confirming from an earlier transfer. Try again in a minute.",
   sdk_unavailable: "The Aleo SDK runtime (@provablehq/sdk) could not be loaded.",
   broadcast_failed: "The Aleo transaction could not be submitted.",
 } as const;

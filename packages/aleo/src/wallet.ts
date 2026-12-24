@@ -52,6 +52,8 @@ export interface AleoWallet {
     syncTimeoutMs?: number;
     onRegistered?: (uuid: string) => void;
     onScanProgress?: (progress: AleoScanProgress) => void;
+    /** Receives the public balance as soon as it is read, even if the private scan later fails. */
+    onPublicBalance?: (publicUsdcx: bigint) => void;
     signal?: AbortSignal;
   }): Promise<UsdcxBalance>;
   /** Executes a private, public, shield, or unshield USDCx transfer via delegated proving. */
@@ -61,6 +63,8 @@ export interface AleoWallet {
     amount: bigint;
     useFeeMaster?: boolean;
     records?: readonly AleoUsdcxTokenRecord[];
+    excludeRecordKeys?: readonly string[];
+    onRecordSelected?: (recordKey: string) => void;
     signal?: AbortSignal;
     beforeSubmit?: () => void | Promise<void>;
     onScannerRegistered?: (uuid: string) => void;
@@ -90,6 +94,17 @@ export interface AleoWallet {
     transactionId: string,
     signal?: AbortSignal,
   ): Promise<AleoTransactionStatus>;
+}
+
+function reportPublicBalance(
+  callback: ((publicUsdcx: bigint) => void) | undefined,
+  value: bigint,
+): void {
+  try {
+    callback?.(value);
+  } catch {
+    // A display callback must never fail a balance read.
+  }
 }
 
 /**
@@ -158,7 +173,10 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
       return withDerivedAccount(async (account, sdk) => {
         const publicPromise = rpc
           .getPublicUsdcxBalance(account.address, opts.signal)
-          .then((value) => ({ ok: true as const, value }))
+          .then((value) => {
+            reportPublicBalance(opts.onPublicBalance, value);
+            return { ok: true as const, value };
+          })
           .catch((error) => ({ ok: false as const, error }));
 
         if (!cachedScanner || cachedScanner.viewKey !== account.viewKey) {
@@ -175,15 +193,17 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
           opts.onRegistered(cachedScanner.instance.getUuid()!);
         }
 
-        const records = await cachedScanner.instance.findUnspentUsdcxRecords(
-          network.usdcxProgram,
-          {
-            waitForSync: opts.waitForSync ?? true,
-            syncTimeoutMs: opts.syncTimeoutMs,
-            signal: opts.signal,
-            onScanProgress: opts.onScanProgress,
-          },
-        );
+        const scanning = cachedScanner.instance.findUnspentUsdcxRecords(network.usdcxProgram, {
+          waitForSync: opts.waitForSync ?? true,
+          syncTimeoutMs: opts.syncTimeoutMs,
+          signal: opts.signal,
+          onScanProgress: opts.onScanProgress,
+        });
+        // Let the public read finish (and report) before a scan failure propagates.
+        const records = await scanning.catch(async (error) => {
+          await publicPromise;
+          throw error;
+        });
         const publicResult = await publicPromise;
         if (!publicResult.ok) throw publicResult.error;
         const publicUsdcx = publicResult.value;
@@ -211,9 +231,12 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
           amount: params.amount,
           useFeeMaster: params.useFeeMaster,
           records: params.records,
+          excludeRecordKeys: params.excludeRecordKeys,
+          onRecordSelected: params.onRecordSelected,
           signal: params.signal,
           beforeSubmit: params.beforeSubmit,
           onScannerRegistered: params.onScannerRegistered,
+          proverFetch: options.fetch,
           onProgress: params.onProgress,
         }),
       );
@@ -231,6 +254,7 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
           useFeeMaster: params.useFeeMaster,
           signal: params.signal,
           beforeSubmit: params.beforeSubmit,
+          proverFetch: options.fetch,
           onProgress: params.onProgress,
         }),
       );
@@ -247,6 +271,7 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
           useFeeMaster: params.useFeeMaster,
           signal: params.signal,
           beforeSubmit: params.beforeSubmit,
+          proverFetch: options.fetch,
           onProgress: params.onProgress,
         }),
       );
@@ -280,13 +305,18 @@ export async function scanUsdcxBalanceWithViewKey(options: {
   syncTimeoutMs?: number;
   onRegistered?: (uuid: string) => void;
   onScanProgress?: (progress: AleoScanProgress) => void;
+  /** Receives the public balance as soon as it is read, even if the private scan later fails. */
+  onPublicBalance?: (publicUsdcx: bigint) => void;
   signal?: AbortSignal;
 }): Promise<UsdcxBalance> {
   const network = freezeAleoNetwork(options.network ?? ALEO_MAINNET);
   const rpc = new AleoRpcClient({ network, fetch: options.fetch });
   const publicPromise = rpc
     .getPublicUsdcxBalance(options.address, options.signal)
-    .then((value) => ({ ok: true as const, value }))
+    .then((value) => {
+      reportPublicBalance(options.onPublicBalance, value);
+      return { ok: true as const, value };
+    })
     .catch((error) => ({ ok: false as const, error }));
 
   const scanner = new AleoRecordScanner({
@@ -295,12 +325,18 @@ export async function scanUsdcxBalanceWithViewKey(options: {
     viewKey: options.viewKey,
     onRegistered: options.onRegistered,
   });
-  const records = await scanner.findUnspentUsdcxRecords(network.usdcxProgram, {
-    waitForSync: options.waitForSync ?? true,
-    syncTimeoutMs: options.syncTimeoutMs,
-    signal: options.signal,
-    onScanProgress: options.onScanProgress,
-  });
+  // Let the public read finish (and report) before a scan failure propagates.
+  const records = await scanner
+    .findUnspentUsdcxRecords(network.usdcxProgram, {
+      waitForSync: options.waitForSync ?? true,
+      syncTimeoutMs: options.syncTimeoutMs,
+      signal: options.signal,
+      onScanProgress: options.onScanProgress,
+    })
+    .catch(async (error) => {
+      await publicPromise;
+      throw error;
+    });
 
   const publicResult = await publicPromise;
   if (!publicResult.ok) throw publicResult.error;

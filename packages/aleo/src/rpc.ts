@@ -61,16 +61,43 @@ export function parseUsdcx(input: string): bigint {
   return micro;
 }
 
+const READ_RETRIES = 2;
+const READ_RETRY_BASE_MS = 250;
+const RETRYABLE_READ_STATUSES = new Set([429, 502, 503, 504]);
+
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new AleoError("cancelled"));
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new AleoError("cancelled"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 async function fetchJsonOrNull<T>(
   url: string,
   fetchFn: FetchLike,
   signal?: AbortSignal,
 ): Promise<T | null> {
-  const res = await fetchFn(url, {
-    method: "GET",
-    headers: { Accept: "application/json" },
-    signal,
-  });
+  // Reads are idempotent, so a throttled or briefly unavailable endpoint is retried
+  // a bounded number of times instead of failing a send that needs several lookups.
+  let res: Response;
+  for (let attempt = 0; ; attempt++) {
+    res = await fetchFn(url, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      signal,
+    });
+    if (attempt >= READ_RETRIES || !RETRYABLE_READ_STATUSES.has(res.status)) break;
+    await res.body?.cancel().catch(() => undefined);
+    await abortableDelay(READ_RETRY_BASE_MS * 2 ** attempt, signal);
+  }
   if (res.status === 404) return null;
   if (!res.ok) {
     throw new AleoError("rpc_unavailable", undefined, `HTTP ${res.status}`);

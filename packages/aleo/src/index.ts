@@ -1,5 +1,6 @@
 export {
   ALEO_MAINNET,
+  ALEO_MAINNET_EXPLORER_TX_URL,
   ALEO_MAINNET_USDCX_START_BLOCK,
   ALEO_TESTNET,
   EMPTY_FREEZELIST_ROOT,
@@ -51,6 +52,7 @@ export {
   parseUsdcxTokenPlaintext,
   revokeAleoScannerUuid,
   selectUsdcxRecord,
+  usdcxRecordKey,
 } from "./scanner";
 export type { AleoOwnedRecord, AleoScanProgress, AleoUsdcxTokenRecord } from "./scanner";
 
@@ -72,6 +74,7 @@ export type {
 } from "./sdk";
 
 export {
+  ALEO_PROXY_NOT_FORWARDED_HEADER,
   executeUsdcxTransfer,
   generateFreezelistProof,
   joinUsdcxRecords,

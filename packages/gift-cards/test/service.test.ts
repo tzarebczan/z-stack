@@ -14,6 +14,7 @@ function fixture(acceptedEndpoints?: readonly string[]) {
   let exactClaim: GiftTransaction | null | undefined;
   let ackLost = false;
   let failure: object | null = null, claimId = txid, fundingId = funding;
+  let early: Error | null = null;
   const store: GiftStore = {
     async get(id) { return records.get(id) ?? null; }, async list() { return [...records.values()]; },
     async save(record, expected) {
@@ -26,6 +27,7 @@ function fixture(acceptedEndpoints?: readonly string[]) {
     assert.equal(amount, "0.01000000");
     assert.equal(options.minConfirmations, 6, "every actual claim must select six-confirmed inputs");
     assert.equal(options.maxFeeZat, "10000");
+    if (early) throw early;
     await options.beforeSubmit?.({ txid: claimId }, new AbortController().signal);
     sends++;
     if (failure) throw Object.assign(new Error("synthetic submission outcome"), failure);
@@ -34,7 +36,7 @@ function fixture(acceptedEndpoints?: readonly string[]) {
   };
   const reopen = () => createGiftCards({ network: "regtest", shareEndpoint: endpoint, acceptedEndpoints, store,
     source: { async tip() { queries++; return 100; }, async estimateFee() { queries++; return { feeZat: fee }; },
-      async send(_to, amount, options) { assert.equal(options.minConfirmations, undefined); assert.equal(amount, "0.01010000"); await options.beforeSubmit?.({ txid: fundingId }, new AbortController().signal); sends++; if (failure) throw Object.assign(new Error("synthetic submission outcome"), failure); if (ackLost) throw Object.assign(new Error("lost acknowledgement"), { txid: fundingId }); return { txid: fundingId }; } },
+      async send(_to, amount, options) { assert.equal(options.minConfirmations, undefined); assert.equal(amount, "0.01010000"); if (early) throw early; await options.beforeSubmit?.({ txid: fundingId }, new AbortController().signal); sends++; if (failure) throw Object.assign(new Error("synthetic submission outcome"), failure); if (ackLost) throw Object.assign(new Error("lost acknowledgement"), { txid: fundingId }); return { txid: fundingId }; } },
     backend: { async create() { return { entropy: card.entropy, address: "giftUA", fingerprint }; },
       async derive() { return { entropy: card.entropy, address: "giftUA", fingerprint }; },
       async open() { return { async getWallet() { throw new Error("unused"); }, async sync() { queries++; return { network: "regtest", unifiedAddress: "giftUA", birthdayHeight: 10, scannedHeight: height, ...(matureAvailable !== undefined ? { matureAvailableZat: matureAvailable } : {}),
@@ -47,7 +49,7 @@ function fixture(acceptedEndpoints?: readonly string[]) {
     setMatureAvailable: (v: number | undefined) => { matureAvailable = v; }, setExactClaim: (v: GiftTransaction | null) => { exactClaim = v; },
     setHeight: (v: number) => { height = v; }, setAvailable: (v: number) => { available = v; }, setHistory: (v: GiftTransaction[]) => { history = v; },
     loseAck: () => { ackLost = true; }, failRevision: (v: number) => { failSave = v; },
-    setFailure: (v: object | null) => { failure = v; }, setClaimTxid: (v: string) => { claimId = v; }, setFundingTxid: (v: string) => { fundingId = v; } };
+    setFailure: (v: object | null) => { failure = v; }, failBeforeSubmit: (v: Error | null) => { early = v; }, setClaimTxid: (v: string) => { claimId = v; }, setFundingTxid: (v: string) => { fundingId = v; } };
 }
 test("import is offline and metadata cannot select another account namespace", async () => {
   const f = fixture(), link = encodeGiftLink(card, endpoint), saved = await f.gifts.import(link);
@@ -85,12 +87,53 @@ test("redemption keeps exact face value, durable txid, maturity and fee boundari
   await assert.rejects(f.gifts.redeem(record.id, { destination: "otherUA", maxFeeZat: review.feeZat }), hasCode("unresolved"));
   assert.equal(f.stats().sends, 1); assert.ok(f.stats().closes >= 5);
 });
-test("journal quota failure before submission sends no bytes", async () => {
+test("journal quota failure before submission sends no bytes and is recoverable", async () => {
   const f = fixture(), saved = await f.gifts.import(encodeGiftLink(card, endpoint));
-  f.failRevision(3); // funded r1, intent r2, transaction correlation r3
-  await assert.rejects(f.gifts.redeem(saved.id, { destination: "recipientUA", maxFeeZat: 10_000n }), hasCode("unresolved"));
+  f.failRevision(3); // funded r1, intent r2, transaction correlation r3 (and the release, also r3)
+  await assert.rejects(f.gifts.redeem(saved.id, { destination: "recipientUA", maxFeeZat: 10_000n }), hasCode("storage"));
   assert.equal(f.stats().sends, 0);
   assert.equal(f.records.get(saved.id)?.phase, "redeeming");
+  assert.equal(f.records.get(saved.id)?.claimTxid, undefined);
+  // Storage recovers: checking the card releases the intent that never reserved a txid.
+  f.failRevision(-1);
+  assert.equal((await f.gifts.inspect(saved.id)).record.phase, "funded");
+  const done = await f.gifts.redeem(saved.id, { destination: "recipientUA", maxFeeZat: 10_000n });
+  assert.equal(done.phase, "redeeming"); assert.equal(done.claimTxid, txid);
+  assert.equal(f.stats().sends, 1);
+});
+test("a claim or funding that fails before anything is sent stays retryable", async () => {
+  const f = fixture(), saved = await f.gifts.import(encodeGiftLink(card, endpoint));
+  f.failBeforeSubmit(new Error("prover crashed"));
+  await assert.rejects(f.gifts.redeem(saved.id, { destination: "recipientUA", maxFeeZat: 10_000n }), hasCode("not_sent"));
+  assert.equal(f.stats().sends, 0);
+  assert.equal(f.records.get(saved.id)?.phase, "funded");
+  f.failBeforeSubmit(null);
+  assert.equal((await f.gifts.redeem(saved.id, { destination: "recipientUA", maxFeeZat: 10_000n })).claimTxid, txid);
+
+  const g = fixture(), review = await g.gifts.prepare({ amountZat: card.amountZat });
+  g.failBeforeSubmit(new Error("offline"));
+  await assert.rejects(g.gifts.fund(review.record.id, { maxFeeZat: review.feeZat }), hasCode("not_sent"));
+  assert.equal(g.records.get(review.record.id)?.phase, "draft");
+  assert.equal(g.stats().sends, 0);
+  g.failBeforeSubmit(null);
+  assert.equal((await g.gifts.fund(review.record.id, { maxFeeZat: review.feeZat })).fundingTxid, funding);
+});
+test("an interrupted funding intent is released only when no payment is arriving", async () => {
+  const f = fixture(), review = await f.gifts.prepare({ amountZat: card.amountZat });
+  const id = review.record.id, draft = f.records.get(id)!;
+  // Simulate a tab closed after the intent write and before the id reservation.
+  f.records.set(id, { ...draft, revision: draft.revision + 1, phase: "funding", feeZat: "10000" });
+  f.setAvailable(0);
+  f.setHistory([{ txid: funding, status: "pending", minedHeight: null, receivedZat: 1_010_000, spentZat: 0 }]);
+  assert.equal((await f.gifts.inspect(id)).record.phase, "funding");
+  f.setHistory([]);
+  assert.equal((await f.gifts.inspect(id)).record.phase, "draft");
+  // A reserved id is real evidence and is never released this way.
+  const g = fixture(), second = await g.gifts.prepare({ amountZat: card.amountZat });
+  g.loseAck();
+  await assert.rejects(g.gifts.fund(second.record.id, { maxFeeZat: second.feeZat }), hasCode("unresolved"));
+  g.setAvailable(0); g.setHistory([]);
+  assert.equal((await g.gifts.inspect(second.record.id)).record.phase, "funding");
 });
 test("inspection needs positive mined evidence and downgrades reorged redemption", async () => {
   const f = fixture(), saved = await f.gifts.import(encodeGiftLink(card, endpoint));

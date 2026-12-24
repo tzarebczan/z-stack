@@ -6,6 +6,16 @@ export type BrowserGiftOptions = {
   network: GiftNetwork; server: string | BlockTransport; namespace: string;
   regtestNu63Height?: number; regtestNu7Height?: number; wasmBasePath?: string;
   deepSync?: boolean; lightServerGraceMs?: number;
+  /**
+   * Prefix for the per-gift viewing database name, so the application can scope it to a
+   * profile and find it again when the wallet is reset. Defaults to no prefix.
+   */
+  databasePrefix?: string;
+  /**
+   * Encrypts the per-gift viewing database at rest (AES-GCM 256 CryptoKey or 32 bytes).
+   * Without it the database holds the gift's viewing key in the clear.
+   */
+  storageKey?: Uint8Array | CryptoKey;
   onProgress?: (progress: { stage: string; percent?: number }) => void;
 };
 export type WorkerConfiguration = Omit<BrowserGiftOptions, "onProgress" | "server"> & { server: string | GiftTransportDescriptor };
