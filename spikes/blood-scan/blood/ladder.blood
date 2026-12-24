@@ -1,0 +1,169 @@
+/// Multiplies many points by one scalar.
+namespace zscan
+
+/// The multiples of n points that the digits stand for. Column `8 * e + orbit` of `xs` holds the x of
+/// ORBITS[orbit] times w^e for every point, and column `orbit` of `ys` its y, which does not depend on e.
+struct Windows { n: u64, xs: Vec<Fp>, ys: Vec<Fp> }
+
+/// From this many points on, affine steps that share an inversion beat Jacobian ones.
+const MIN_AFFINE_POINTS: u64 = 32
+
+/// Fills new vectors. It is not a point.
+const AFFINE_ZERO: Affine = Affine { x: FP_ZERO, y: FP_ZERO }
+
+fn Windows.set(mut w: Windows, orbit: u64, i: u64, p: Affine) {
+    let zx = p.x.mul(FP_ZETA)
+    w.xs[orbit * w.n + i] = p.x
+    w.xs[(8 + orbit) * w.n + i] = zx
+    w.xs[(16 + orbit) * w.n + i] = p.x.add(zx).neg()
+    w.ys[orbit * w.n + i] = p.y
+}
+
+fn Windows.new(points: [Affine]) -> Windows {
+    let n = points.len()
+    let w = Windows { n, xs: Vec.filled(24 * n, FP_ZERO), ys: Vec.filled(8 * n, FP_ZERO) }
+    let inverses = Vec.filled(n, FP_ZERO)
+    let scratch = Vec.filled(n, FP_ZERO)
+    let sums = Vec.filled(n, AFFINE_ZERO)
+
+    // Written as numbers with w^3 = 1, where p = 1 and e = w. None of the sums below is of equal or
+    // opposite points, because the group order is a large prime.
+    for i in 0..n { inverses[i] = points[i].endo().x.sub(points[i].x) }
+    invert_all(mut inverses, mut scratch)
+    for i in 0..n {
+        let p = points[i]
+        w.set(0, i, p)
+        sums[i] = p.chord(p.endo().neg(), inverses[i])
+        w.set(1, i, sums[i])
+    }
+
+    for i in 0..n { inverses[i] = sums[i].endo().x.sub(sums[i].x) }
+    invert_all(mut inverses, mut scratch)
+    for i in 0..n {
+        // (1 - w)^2 = -3w, so its endomorphism is -3w^2 and the next one -3.
+        let d = sums[i]
+        sums[i] = d.chord(d.endo().neg(), inverses[i]).endo()
+        w.set(4, i, sums[i].endo().neg())
+    }
+
+    for i in 0..n { inverses[i] = sums[i].endo().x.sub(points[i].endo().x) }
+    invert_all(mut inverses, mut scratch)
+    for i in 0..n {
+        let e = points[i].endo()
+        let minus_3 = sums[i].endo()
+        w.set(5, i, e.chord(minus_3, inverses[i]).neg())
+        w.set(3, i, e.chord(minus_3.neg(), inverses[i]).endo().neg())
+    }
+
+    for i in 0..n { inverses[i] = sums[i].x.sub(points[i].endo().x) }
+    invert_all(mut inverses, mut scratch)
+    for i in 0..n {
+        let e = points[i].endo()
+        w.set(2, i, e.chord(sums[i].neg(), inverses[i]).endo())
+        sums[i] = e.chord(sums[i], inverses[i])
+        w.set(6, i, sums[i].endo().endo())
+    }
+
+    for i in 0..n { inverses[i] = sums[i].x.sub(points[i].endo().x) }
+    invert_all(mut inverses, mut scratch)
+    for i in 0..n { w.set(7, i, points[i].endo().chord(sums[i], inverses[i]).endo().endo()) }
+    w
+}
+
+/// Where a nonzero code finds its multiples: the columns of `xs` and `ys`, and whether to negate y.
+fn code_columns(code: u8) -> (u64, u64, bool) {
+    let c = code.to_u64() - 1
+    let orbit = c / 6
+    let unit = c % 6;
+    (8 * (unit / 2) + orbit, orbit, unit % 2 == 1)
+}
+
+/// `k` times each point. `k` must not be zero.
+fn Windows.multiply(w: Windows, k: Digits) -> Vec<Affine> requires k.len > 0 {
+    if w.n < MIN_AFFINE_POINTS || !k.affine_safe { return w.multiply_jacobian(k) }
+    w.multiply_affine(k)
+}
+
+fn Windows.multiply_jacobian(w: Windows, k: Digits) -> Vec<Affine> {
+    let n = w.n
+    let points = Vec.filled(n, IDENTITY)
+    let inverses = Vec.filled(n, FP_ZERO)
+    let scratch = Vec.filled(n, FP_ZERO)
+    for i in 0..n {
+        let p = IDENTITY
+        let at = k.len
+        while at > 0 {
+            at -= 1
+            if at + 1 < k.len { p = p.double() }
+            if k.codes[at] != 0 {
+                let (cx, cy, negate) = code_columns(k.codes[at])
+                let y = w.ys[cy * n + i]
+                p = p.add_affine(Affine { x: w.xs[cx * n + i], y: if negate { y.neg() } else { y } })
+            }
+        }
+        points[i] = p
+        inverses[i] = p.z
+    }
+    invert_all(mut inverses, mut scratch)
+    let r = Vec.with_capacity(n)
+    for i in 0..n { r.push(points[i].scale(inverses[i])) }
+    r
+}
+
+fn Windows.multiply_affine(w: Windows, k: Digits) -> Vec<Affine> {
+    let n = w.n
+    let r: Vec<Affine> = Vec.filled(n, AFFINE_ZERO)
+    let inverses = Vec.filled(n, FP_ZERO)
+    let scratch = Vec.filled(n, FP_ZERO)
+    let hh = Vec.filled(n, FP_ZERO)
+    let at = k.len - 1
+    let (cx, cy, negate) = code_columns(k.codes[at])
+    for i in 0..n {
+        let y = w.ys[cy * n + i]
+        r[i] = Affine { x: w.xs[cx * n + i], y: if negate { y.neg() } else { y } }
+    }
+    while at > 0 {
+        at -= 1
+        if k.codes[at] == 0 {
+            for i in 0..n { inverses[i] = r[i].y.double() }
+            invert_all(mut inverses, mut scratch)
+            for i in 0..n {
+                let p = r[i]
+                let xx = p.x.square()
+                let slope = xx.double().add(xx).mul(inverses[i])
+                let x = slope.square().sub(p.x.double())
+                r[i] = Affine { x, y: slope.mul(p.x.sub(x)).sub(p.y) }
+            }
+            continue
+        }
+        // 2P + D in one step, with one inversion, for P = (x, y) and D = (u, v).
+        let (cx, cy, negate) = code_columns(k.codes[at])
+        let us = w.xs[cx * n..cx * n + n]
+        let vs = w.ys[cy * n..cy * n + n]
+        for i in 0..n {
+            let p = r[i]
+            let v = if negate { vs[i].neg() } else { vs[i] }
+            hh[i] = us[i].sub(p.x).square()
+            inverses[i] = hh[i].mul(p.x.double().add(us[i])).sub(v.sub(p.y).square())
+        }
+        invert_all(mut inverses, mut scratch)
+        for i in 0..n {
+            let p = r[i]
+            let v = if negate { vs[i].neg() } else { vs[i] }
+            let a = p.y.mul(inverses[i])
+            let b = a.mul(us[i].sub(p.x))
+            let c = b.mul(hh[i])
+            let slope = c.sub(v.sub(p.y))
+            let x = us[i].add(b.mul(slope).double().double())
+            let y = FP_ONE.add(a.mul(slope).double().double()).mul(slope.add(c)).add(p.y).neg()
+            r[i] = Affine { x, y }
+        }
+    }
+    r
+}
+
+/// `k * p`; `.None` for the identity.
+fn Affine.multiply(p: Affine, k: Fq) -> Option<Affine> {
+    if k == FQ_ZERO { return .None }
+    .Some(Windows.new([p]).multiply(k.digits())[0])
+}

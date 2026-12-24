@@ -1,0 +1,44 @@
+# The Rust side of the parity check: the same crates, versions and field patches
+# that z-engine ships, behind the ABI that the Blood port exports.
+[package]
+name = "scan-parity"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Features as z-wasm resolves them. `circuit` only adds the prover, which no scan reaches.
+orchard = { version = "=7.0.1-rc.3", package = "zakura-orchard", default-features = false, features = ["backend-halo2", "wallet", "zip32-addresses", "std"] }
+zcash_note_encryption = { version = "=7.0.1-rc.3", package = "zakura-note-encryption" }
+
+# Only here for the feature below.
+pasta_curves = { version = "=7.0.1-rc.3", package = "zakura-pasta-curves", optional = true }
+
+[features]
+# The assembly field that the crates offer and z-engine leaves off, for a comparison with the fastest Rust.
+asm = ["dep:pasta_curves", "pasta_curves/aarch64-asm", "pasta_curves/x86_64-asm"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The feature only adds a constructor, with which the fixtures seal outputs that no wallet would send.
+zcash_note_encryption = { version = "=7.0.1-rc.3", package = "zakura-note-encryption", features = ["pre-zip-212"] }
+blake2b_simd = "1"
+libloading = "0.8"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[patch.crates-io]
+zakura-pasta-curves = { path = "../../../vendor/zakura/zakura-pasta-curves" }
+zakura-bls12-381 = { path = "../../../vendor/zakura/zakura-bls12-381" }
+zakura-jubjub = { path = "../../../vendor/zakura/zakura-jubjub" }

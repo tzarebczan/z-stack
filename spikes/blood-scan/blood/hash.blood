@@ -1,0 +1,244 @@
+/// BLAKE2b with a personalization, which std.crypto does not offer, and the hash to the Pallas curve.
+namespace zscan
+
+const BLAKE2B_IV: [u64; 8] = [
+    0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+    0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
+]
+
+@inline(always)
+@overflow(wrap)
+fn mix(a: u64, b: u64, c: u64, d: u64, x: u64, y: u64) -> (u64, u64, u64, u64) {
+    let a = a + b + x
+    let d = (d ^ a).rotate_right(32)
+    let c = c + d
+    let b = (b ^ c).rotate_right(24)
+    let a = a + b + y
+    let d = (d ^ a).rotate_right(16)
+    let c = c + d
+    let b = (b ^ c).rotate_right(63);
+    (a, b, c, d)
+}
+
+/// Mixes the block `m` into the state `h`. `count` is the message length up to and including it.
+@overflow(wrap)
+fn blake2b_block(mut h: [u64; 8], m: [u64; 16], count: u64, last: bool) {
+    let iv = BLAKE2B_IV
+    let (v0, v1, v2, v3) = (h[0], h[1], h[2], h[3])
+    let (v4, v5, v6, v7) = (h[4], h[5], h[6], h[7])
+    let (v8, v9, v10, v11) = (iv[0], iv[1], iv[2], iv[3])
+    let (v12, v13, v14, v15) = (iv[4] ^ count, iv[5], if last { ~iv[6] } else { iv[6] }, iv[7])
+    let (v0, v4, v8, v12) = mix(v0, v4, v8, v12, m[0], m[1])
+    let (v1, v5, v9, v13) = mix(v1, v5, v9, v13, m[2], m[3])
+    let (v2, v6, v10, v14) = mix(v2, v6, v10, v14, m[4], m[5])
+    let (v3, v7, v11, v15) = mix(v3, v7, v11, v15, m[6], m[7])
+    let (v0, v5, v10, v15) = mix(v0, v5, v10, v15, m[8], m[9])
+    let (v1, v6, v11, v12) = mix(v1, v6, v11, v12, m[10], m[11])
+    let (v2, v7, v8, v13) = mix(v2, v7, v8, v13, m[12], m[13])
+    let (v3, v4, v9, v14) = mix(v3, v4, v9, v14, m[14], m[15])
+    let (v0, v4, v8, v12) = mix(v0, v4, v8, v12, m[14], m[10])
+    let (v1, v5, v9, v13) = mix(v1, v5, v9, v13, m[4], m[8])
+    let (v2, v6, v10, v14) = mix(v2, v6, v10, v14, m[9], m[15])
+    let (v3, v7, v11, v15) = mix(v3, v7, v11, v15, m[13], m[6])
+    let (v0, v5, v10, v15) = mix(v0, v5, v10, v15, m[1], m[12])
+    let (v1, v6, v11, v12) = mix(v1, v6, v11, v12, m[0], m[2])
+    let (v2, v7, v8, v13) = mix(v2, v7, v8, v13, m[11], m[7])
+    let (v3, v4, v9, v14) = mix(v3, v4, v9, v14, m[5], m[3])
+    let (v0, v4, v8, v12) = mix(v0, v4, v8, v12, m[11], m[8])
+    let (v1, v5, v9, v13) = mix(v1, v5, v9, v13, m[12], m[0])
+    let (v2, v6, v10, v14) = mix(v2, v6, v10, v14, m[5], m[2])
+    let (v3, v7, v11, v15) = mix(v3, v7, v11, v15, m[15], m[13])
+    let (v0, v5, v10, v15) = mix(v0, v5, v10, v15, m[10], m[14])
+    let (v1, v6, v11, v12) = mix(v1, v6, v11, v12, m[3], m[6])
+    let (v2, v7, v8, v13) = mix(v2, v7, v8, v13, m[7], m[1])
+    let (v3, v4, v9, v14) = mix(v3, v4, v9, v14, m[9], m[4])
+    let (v0, v4, v8, v12) = mix(v0, v4, v8, v12, m[7], m[9])
+    let (v1, v5, v9, v13) = mix(v1, v5, v9, v13, m[3], m[1])
+    let (v2, v6, v10, v14) = mix(v2, v6, v10, v14, m[13], m[12])
+    let (v3, v7, v11, v15) = mix(v3, v7, v11, v15, m[11], m[14])
+    let (v0, v5, v10, v15) = mix(v0, v5, v10, v15, m[2], m[6])
+    let (v1, v6, v11, v12) = mix(v1, v6, v11, v12, m[5], m[10])
+    let (v2, v7, v8, v13) = mix(v2, v7, v8, v13, m[4], m[0])
+    let (v3, v4, v9, v14) = mix(v3, v4, v9, v14, m[15], m[8])
+    let (v0, v4, v8, v12) = mix(v0, v4, v8, v12, m[9], m[0])
+    let (v1, v5, v9, v13) = mix(v1, v5, v9, v13, m[5], m[7])
+    let (v2, v6, v10, v14) = mix(v2, v6, v10, v14, m[2], m[4])
+    let (v3, v7, v11, v15) = mix(v3, v7, v11, v15, m[10], m[15])
+    let (v0, v5, v10, v15) = mix(v0, v5, v10, v15, m[14], m[1])
+    let (v1, v6, v11, v12) = mix(v1, v6, v11, v12, m[11], m[12])
+    let (v2, v7, v8, v13) = mix(v2, v7, v8, v13, m[6], m[8])
+    let (v3, v4, v9, v14) = mix(v3, v4, v9, v14, m[3], m[13])
+    let (v0, v4, v8, v12) = mix(v0, v4, v8, v12, m[2], m[12])
+    let (v1, v5, v9, v13) = mix(v1, v5, v9, v13, m[6], m[10])
+    let (v2, v6, v10, v14) = mix(v2, v6, v10, v14, m[0], m[11])
+    let (v3, v7, v11, v15) = mix(v3, v7, v11, v15, m[8], m[3])
+    let (v0, v5, v10, v15) = mix(v0, v5, v10, v15, m[4], m[13])
+    let (v1, v6, v11, v12) = mix(v1, v6, v11, v12, m[7], m[5])
+    let (v2, v7, v8, v13) = mix(v2, v7, v8, v13, m[15], m[14])
+    let (v3, v4, v9, v14) = mix(v3, v4, v9, v14, m[1], m[9])
+    let (v0, v4, v8, v12) = mix(v0, v4, v8, v12, m[12], m[5])
+    let (v1, v5, v9, v13) = mix(v1, v5, v9, v13, m[1], m[15])
+    let (v2, v6, v10, v14) = mix(v2, v6, v10, v14, m[14], m[13])
+    let (v3, v7, v11, v15) = mix(v3, v7, v11, v15, m[4], m[10])
+    let (v0, v5, v10, v15) = mix(v0, v5, v10, v15, m[0], m[7])
+    let (v1, v6, v11, v12) = mix(v1, v6, v11, v12, m[6], m[3])
+    let (v2, v7, v8, v13) = mix(v2, v7, v8, v13, m[9], m[2])
+    let (v3, v4, v9, v14) = mix(v3, v4, v9, v14, m[8], m[11])
+    let (v0, v4, v8, v12) = mix(v0, v4, v8, v12, m[13], m[11])
+    let (v1, v5, v9, v13) = mix(v1, v5, v9, v13, m[7], m[14])
+    let (v2, v6, v10, v14) = mix(v2, v6, v10, v14, m[12], m[1])
+    let (v3, v7, v11, v15) = mix(v3, v7, v11, v15, m[3], m[9])
+    let (v0, v5, v10, v15) = mix(v0, v5, v10, v15, m[5], m[0])
+    let (v1, v6, v11, v12) = mix(v1, v6, v11, v12, m[15], m[4])
+    let (v2, v7, v8, v13) = mix(v2, v7, v8, v13, m[8], m[6])
+    let (v3, v4, v9, v14) = mix(v3, v4, v9, v14, m[2], m[10])
+    let (v0, v4, v8, v12) = mix(v0, v4, v8, v12, m[6], m[15])
+    let (v1, v5, v9, v13) = mix(v1, v5, v9, v13, m[14], m[9])
+    let (v2, v6, v10, v14) = mix(v2, v6, v10, v14, m[11], m[3])
+    let (v3, v7, v11, v15) = mix(v3, v7, v11, v15, m[0], m[8])
+    let (v0, v5, v10, v15) = mix(v0, v5, v10, v15, m[12], m[2])
+    let (v1, v6, v11, v12) = mix(v1, v6, v11, v12, m[13], m[7])
+    let (v2, v7, v8, v13) = mix(v2, v7, v8, v13, m[1], m[4])
+    let (v3, v4, v9, v14) = mix(v3, v4, v9, v14, m[10], m[5])
+    let (v0, v4, v8, v12) = mix(v0, v4, v8, v12, m[10], m[2])
+    let (v1, v5, v9, v13) = mix(v1, v5, v9, v13, m[8], m[4])
+    let (v2, v6, v10, v14) = mix(v2, v6, v10, v14, m[7], m[6])
+    let (v3, v7, v11, v15) = mix(v3, v7, v11, v15, m[1], m[5])
+    let (v0, v5, v10, v15) = mix(v0, v5, v10, v15, m[15], m[11])
+    let (v1, v6, v11, v12) = mix(v1, v6, v11, v12, m[9], m[14])
+    let (v2, v7, v8, v13) = mix(v2, v7, v8, v13, m[3], m[12])
+    let (v3, v4, v9, v14) = mix(v3, v4, v9, v14, m[13], m[0])
+    let (v0, v4, v8, v12) = mix(v0, v4, v8, v12, m[0], m[1])
+    let (v1, v5, v9, v13) = mix(v1, v5, v9, v13, m[2], m[3])
+    let (v2, v6, v10, v14) = mix(v2, v6, v10, v14, m[4], m[5])
+    let (v3, v7, v11, v15) = mix(v3, v7, v11, v15, m[6], m[7])
+    let (v0, v5, v10, v15) = mix(v0, v5, v10, v15, m[8], m[9])
+    let (v1, v6, v11, v12) = mix(v1, v6, v11, v12, m[10], m[11])
+    let (v2, v7, v8, v13) = mix(v2, v7, v8, v13, m[12], m[13])
+    let (v3, v4, v9, v14) = mix(v3, v4, v9, v14, m[14], m[15])
+    let (v0, v4, v8, v12) = mix(v0, v4, v8, v12, m[14], m[10])
+    let (v1, v5, v9, v13) = mix(v1, v5, v9, v13, m[4], m[8])
+    let (v2, v6, v10, v14) = mix(v2, v6, v10, v14, m[9], m[15])
+    let (v3, v7, v11, v15) = mix(v3, v7, v11, v15, m[13], m[6])
+    let (v0, v5, v10, v15) = mix(v0, v5, v10, v15, m[1], m[12])
+    let (v1, v6, v11, v12) = mix(v1, v6, v11, v12, m[0], m[2])
+    let (v2, v7, v8, v13) = mix(v2, v7, v8, v13, m[11], m[7])
+    let (v3, v4, v9, v14) = mix(v3, v4, v9, v14, m[5], m[3])
+    h[0] = h[0] ^ v0 ^ v8
+    h[1] = h[1] ^ v1 ^ v9
+    h[2] = h[2] ^ v2 ^ v10
+    h[3] = h[3] ^ v3 ^ v11
+    h[4] = h[4] ^ v4 ^ v12
+    h[5] = h[5] ^ v5 ^ v13
+    h[6] = h[6] ^ v6 ^ v14
+    h[7] = h[7] ^ v7 ^ v15
+}
+
+/// BLAKE2b of `message`. The digest is the first `size` bytes of the result, as little-endian words.
+fn blake2b(size: u64, personal: [u8; 16], message: [u8]) -> [u64; 8] {
+    let h = BLAKE2B_IV
+    h[0] ^= 0x01010000 ^ size
+    h[6] ^= load_u64(personal, 0)
+    h[7] ^= load_u64(personal, 8)
+    let at: u64 = 0
+    loop {
+        let left = message.len() - at
+        let last = left <= 128
+        let block: [u8; 128] = [0u8; 128]
+        let used = if last { left } else { 128 }
+        for i in 0..used { block[i] = message[at + i] }
+        let m: [u64; 16] = [0u64; 16]
+        for i in 0..16 { m[i] = load_u64(block, 8 * i) }
+        blake2b_block(mut h, m, at + used, last)
+        if last { return h }
+        at += 128
+    }
+}
+
+// The curve that is three-isogenous to Pallas, y^2 = x^3 + ISO_A x + ISO_B.
+const ISO_A: Fp = Fp.from_raw(0x92bb4b0b657a014b, 0xb74134581a27a59f, 0x49be2d7258370742, 0x18354a2eb0ea8c9c)
+const ISO_B: Fp = Fp.from_raw(1265, 0, 0, 0)
+const SWU_Z: Fp = Fp.from_raw(13, 0, 0, 0).neg()
+/// The square root of SWU_Z / FP_ROOT.
+const SWU_THETA: Fp = Fp.from_raw(0xca330bcc09ac318e, 0x51f64fc4dc888857, 0x4647aef782d5cdc8, 0x0f7bdb65814179b4)
+const ISOGENY: [Fp; 13] = [
+    Fp.from_raw(0x775f6034aaaaaaab, 0x4081775473d8375b, 0xe38e38e38e38e38e, 0x0e38e38e38e38e38),
+    Fp.from_raw(0x8cf863b02814fb76, 0x0f93b82ee4b99495, 0x267c7ffa51cf412a, 0x3509afd51872d88e),
+    Fp.from_raw(0x0eb64faef37ea4f7, 0x380af066cfeb6d69, 0x98c7d7ac3d98fd13, 0x17329b9ec5253753),
+    Fp.from_raw(0xeebec06955555580, 0x8102eea8e7b06eb6, 0xc71c71c71c71c71c, 0x1c71c71c71c71c71),
+    Fp.from_raw(0xc47f2ab668bcd71f, 0x9c434ac1c96b6980, 0x5a607fcce0494a79, 0x1d572e7ddc099cff),
+    Fp.from_raw(0x2aa3af1eae5b6604, 0xb4abf9fb9a1fc81c, 0x1d13bf2a7f22b105, 0x325669becaecd5d1),
+    Fp.from_raw(0x5ad985b5e38e38e4, 0x7642b01ad461bad2, 0x4bda12f684bda12f, 0x1a12f684bda12f68),
+    Fp.from_raw(0xc67c31d8140a7dbb, 0x07c9dc17725cca4a, 0x133e3ffd28e7a095, 0x1a84d7ea8c396c47),
+    Fp.from_raw(0x02e2be87d225b234, 0x1765e924f7459378, 0x303216cce1db9ff1, 0x3fb98ff0d2ddcadd),
+    Fp.from_raw(0x93e53ab371c71c4f, 0x0ac03e8e134eb3e4, 0x7b425ed097b425ed, 0x025ed097b425ed09),
+    Fp.from_raw(0x5a28279b1d1b42ae, 0x5941a3a4a97aa1b3, 0x0790bfb3506defb6, 0x0c02c5bcca0e6b7f),
+    Fp.from_raw(0x4d90ab820b12320a, 0xd976bbfabbc5661d, 0x573b3d7f7d681310, 0x17033d3c60c68173),
+    Fp.from_raw(0x992d30ecfffffde5, 0x224698fc094cf91b, 0x0000000000000000, 0x4000000000000000),
+]
+
+/// The simplified SWU map from a field element to Pallas.
+fn map_to_curve(u: Fp) -> Point {
+    let zu2 = SWU_Z.mul(u.square())
+    let ta = zu2.square().add(zu2)
+    let num_x1 = ISO_B.mul(ta.add(FP_ONE))
+    let div = ISO_A.mul(if ta.is_zero() { SWU_Z } else { ta.neg() })
+    let div2 = div.square()
+    let div3 = div2.mul(div)
+    let num_gx1 = num_x1.square().add(ISO_A.mul(div2)).mul(num_x1).add(ISO_B.mul(div3))
+    let (square, root) = sqrt_ratio(num_gx1, div3)
+    let num_x = if square { num_x1 } else { zu2.mul(num_x1) }
+    let y = if square { root } else { SWU_THETA.mul(zu2).mul(u).mul(root) }
+    if y.is_odd() != u.is_odd() { y = y.neg() }
+    isogeny(Point { x: num_x.mul(div), y: y.mul(div3), z: div })
+}
+
+fn isogeny(p: Point) -> Point {
+    let k = ISOGENY
+    let z2 = p.z.square()
+    let z3 = z2.mul(p.z)
+    let z4 = z2.square()
+    let z6 = z3.square()
+    let num_x = k[0].mul(p.x).add(k[1].mul(z2)).mul(p.x).add(k[2].mul(z4)).mul(p.x).add(k[3].mul(z6))
+    let div_x = z2.mul(p.x).add(k[4].mul(z4)).mul(p.x).add(k[5].mul(z6))
+    let num_y = k[6].mul(p.x).add(k[7].mul(z2)).mul(p.x).add(k[8].mul(z4)).mul(p.x).add(k[9].mul(z6)).mul(p.y)
+    let div_y = p.x.add(k[10].mul(z2)).mul(p.x).add(k[11].mul(z4)).mul(p.x).add(k[12].mul(z6)).mul(z3)
+    let z = div_x.mul(div_y)
+    Point { x: num_x.mul(div_y).mul(z), y: num_y.mul(div_x).mul(z.square()), z }
+}
+
+/// `GroupHash` of the Zcash protocol, section 5.4.9.8.
+fn hash_to_curve(domain: str, message: [u8]) -> Point {
+    let none: [u8; 16] = [0u8; 16]
+    let suffix = std.bytes.Bytes.new()
+    suffix.push_str(domain)
+    suffix.push_str("-pallas_XMD:BLAKE2b_SSWU_RO_")
+    suffix.push_byte(suffix.len().to_u8())
+
+    let input = std.bytes.Bytes.zeroed(128)
+    input.push_bytes(message)
+    input.push_bytes([0u8, 128, 0])
+    input.push_bytes(suffix)
+    let b0 = blake2b(64, none, input)
+
+    let b1 = expand(b0, 1, suffix)
+    for i in 0..8 { b0[i] ^= b1[i] }
+    let b2 = expand(b0, 2, suffix)
+    map_to_curve(field_element(b1)).add(map_to_curve(field_element(b2)))
+}
+
+fn expand(previous: [u64; 8], counter: u8, suffix: [u8]) -> [u64; 8] {
+    let none: [u8; 16] = [0u8; 16]
+    let input = std.bytes.Bytes.new()
+    for w in previous { input.push_u64_le(w) }
+    input.push_byte(counter)
+    input.push_bytes(suffix)
+    blake2b(64, none, input)
+}
+
+/// The digest read as a big-endian integer, modulo p.
+fn field_element(digest: [u64; 8]) -> Fp {
+    let w: [u64; 8] = [0u64; 8]
+    for i in 0..8 { w[i] = digest[7 - i].swap_bytes() }
+    Fp.from_wide(w)
+}

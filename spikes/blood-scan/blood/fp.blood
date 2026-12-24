@@ -1,0 +1,129 @@
+/// The Pallas base field, p = 2^254 + 0x224698fc094cf91b992d30ed00000001.
+/// Elements are canonical and in Montgomery form with R = 2^256, limbs little-endian.
+namespace zscan
+
+@derive(Copy, Eq)
+pub struct Fp { a: u64, b: u64, c: u64, d: u64 }
+
+const P0: u64 = 0x992d30ed00000001
+const P1: u64 = 0x224698fc094cf91b
+const P3: u64 = 0x4000000000000000
+
+const FP_ZERO: Fp = Fp { a: 0, b: 0, c: 0, d: 0 }
+const FP_ONE: Fp = Fp { a: 0x34786d38fffffffd, b: 0x992c350be41914ad, c: 0xffffffffffffffff, d: 0x3fffffffffffffff }
+const FP_R2: Fp = Fp { a: 0x8c78ecb30000000f, b: 0xd7d30dbd8b0de0e7, c: 0x7797a99bc3c95d18, d: 0x096d41af7b9cb714 }
+const FP_R3: Fp = Fp { a: 0xf185a5993a9e10f9, b: 0xf6a68f3b6ac5b1d1, c: 0xdf8d1014353fd42c, d: 0x2ae309222d2d9910 }
+/// The cube root of unity behind the endomorphism (x, y) -> (zeta x, y).
+const FP_ZETA: Fp = Fp.from_raw(0x1dad5ebdfdfe4ab9, 0x1d1f8bd237ad3149, 0x2caad5dc57aab1b0, 0x12ccca834acdba71)
+const FP_FIVE: Fp = Fp.from_raw(5, 0, 0, 0)
+
+/// The element whose canonical little-endian limbs are given.
+fn Fp.from_raw(a: u64, b: u64, c: u64, d: u64) -> Fp {
+    Fp { a, b, c, d }.mul(FP_R2)
+}
+
+/// Reads a canonical element; `.None` if the bytes encode p or more.
+fn Fp.from_bytes(bytes: [u8]) -> Option<Fp> requires bytes.len == 32 {
+    let x = Fp { a: load_u64(bytes, 0), b: load_u64(bytes, 8), c: load_u64(bytes, 16), d: load_u64(bytes, 24) }
+    if !x.is_reduced() { return .None }
+    .Some(x.mul(FP_R2))
+}
+
+/// The 64 little-endian bytes in `w`, modulo p.
+fn Fp.from_wide(w: [u64; 8]) -> Fp {
+    // Montgomery multiplication only needs its second operand reduced.
+    let lo = Fp { a: w[0], b: w[1], c: w[2], d: w[3] }
+    let hi = Fp { a: w[4], b: w[5], c: w[6], d: w[7] }
+    lo.mul(FP_R2).add(hi.mul(FP_R3))
+}
+
+/// The canonical little-endian limbs.
+@inline(always)
+fn Fp.to_raw(x: Fp) -> Fp {
+    x.mul(Fp { a: 1, b: 0, c: 0, d: 0 })
+}
+
+fn Fp.is_odd(x: Fp) -> bool {
+    x.to_raw().a & 1 == 1
+}
+
+@inline(always)
+fn Fp.is_zero(x: Fp) -> bool {
+    x.a | x.b | x.c | x.d == 0
+}
+
+fn Fp.is_reduced(x: Fp) -> bool {
+    let (_, k) = std.u64.sub_borrow(x.a, P0, 0)
+    let (_, k) = std.u64.sub_borrow(x.b, P1, k)
+    let (_, k) = std.u64.sub_borrow(x.c, 0, k)
+    let (_, k) = std.u64.sub_borrow(x.d, P3, k)
+    k == 1
+}
+
+/// `x - p` if `x >= p`, else `x`. `x` must be below `2p`.
+@inline(always)
+@overflow(wrap)
+fn fp_canonical(a: u64, b: u64, c: u64, d: u64) -> Fp {
+    let (ra, k) = std.u64.sub_borrow(a, P0, 0)
+    let (rb, k) = std.u64.sub_borrow(b, P1, k)
+    let (rc, k) = std.u64.sub_borrow(c, 0, k)
+    let (rd, k) = std.u64.sub_borrow(d, P3, k)
+    let keep = 0 - k
+    Fp { a: ra ^ (keep & (ra ^ a)), b: rb ^ (keep & (rb ^ b)), c: rc ^ (keep & (rc ^ c)), d: rd ^ (keep & (rd ^ d)) }
+}
+
+@inline(always)
+@overflow(wrap)
+fn Fp.add(x: Fp, y: Fp) -> Fp {
+    let (a, k) = std.u64.add_carry(x.a, y.a, 0)
+    let (b, k) = std.u64.add_carry(x.b, y.b, k)
+    let (c, k) = std.u64.add_carry(x.c, y.c, k)
+    fp_canonical(a, b, c, x.d + y.d + k)
+}
+
+@inline(always)
+fn Fp.double(x: Fp) -> Fp {
+    x.add(x)
+}
+
+@inline(always)
+@overflow(wrap)
+fn Fp.sub(x: Fp, y: Fp) -> Fp {
+    let (a, k) = std.u64.sub_borrow(x.a, y.a, 0)
+    let (b, k) = std.u64.sub_borrow(x.b, y.b, k)
+    let (c, k) = std.u64.sub_borrow(x.c, y.c, k)
+    let (d, k) = std.u64.sub_borrow(x.d, y.d, k)
+    let under = 0 - k
+    let (a, k) = std.u64.add_carry(a, P0 & under, 0)
+    let (b, k) = std.u64.add_carry(b, P1 & under, k)
+    let (c, k) = std.u64.add_carry(c, 0, k)
+    Fp { a, b, c, d: d + (P3 & under) + k }
+}
+
+@inline(always)
+fn Fp.neg(x: Fp) -> Fp {
+    FP_ZERO.sub(x)
+}
+
+/// `x` squared `n` times.
+fn Fp.square_n(x: Fp, n: u64) -> Fp {
+    let r = x
+    for _ in 0..n { r = r.square() }
+    r
+}
+
+/// The product. `y` must be reduced; `x` may be any 256-bit value.
+@inline(always)
+fn Fp.mul(x: Fp, y: Fp) -> Fp {
+    if std.os.target() is .Wasm { fp_mul29(x, y) } else { fp_mul64(x, y) }
+}
+
+@inline(always)
+fn Fp.square(x: Fp) -> Fp {
+    if std.os.target() is .Wasm { fp_square29(x) } else { fp_square64(x) }
+}
+
+@inline(always)
+fn load_u64(bytes: [u8], at: u64) -> u64 {
+    std.bytes.load_u64_le(bytes, at)
+}

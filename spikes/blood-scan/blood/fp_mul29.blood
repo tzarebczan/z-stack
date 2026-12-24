@@ -1,0 +1,167 @@
+/// Montgomery multiplication for WebAssembly, whose widest multiply is 64x64 to 64 bits.
+/// Nine 29-bit limbs leave room to add a whole column of products before carrying. The two functions
+/// at the end stay out of line: that makes the module a third of the size, for a few percent of speed.
+namespace zscan
+
+const M29: u64 = 0x1fffffff
+const M24: u64 = 0xffffff
+// p in 29-bit limbs is 1, these four, three zeros and 2^22.
+const N1: u64 = 0x9698768
+const N2: u64 = 0x133e46e6
+const N3: u64 = 0xd31f812
+const N4: u64 = 0x224
+
+@derive(Copy)
+struct Limbs29 { l0: u64, l1: u64, l2: u64, l3: u64, l4: u64, l5: u64, l6: u64, l7: u64, l8: u64 }
+
+@inline(always)
+@overflow(wrap)
+fn unpack29(x: Fp) -> Limbs29 {
+    Limbs29 {
+        l0: x.a & M29,
+        l1: x.a >> 29 & M29,
+        l2: (x.a >> 58 | x.b << 6) & M29,
+        l3: x.b >> 23 & M29,
+        l4: (x.b >> 52 | x.c << 12) & M29,
+        l5: x.c >> 17 & M29,
+        l6: (x.c >> 46 | x.d << 18) & M29,
+        l7: x.d >> 11 & M29,
+        l8: x.d >> 40,
+    }
+}
+
+/// Reduces the 17 columns of a product by 2^256: eight rounds of 29 bits and one of 24.
+@inline(always)
+@overflow(wrap)
+fn reduce29(
+    c0: u64, c1: u64, c2: u64, c3: u64, c4: u64, c5: u64, c6: u64, c7: u64, c8: u64,
+    c9: u64, c10: u64, c11: u64, c12: u64, c13: u64, c14: u64, c15: u64, c16: u64,
+) -> Fp {
+    let m = (0 - c0) & M29
+    let c1 = c1 + m * N1 + ((c0 + m) >> 29)
+    let c2 = c2 + m * N2
+    let c3 = c3 + m * N3
+    let c4 = c4 + m * N4
+    let c8 = c8 + (m << 22)
+    let m = (0 - c1) & M29
+    let c2 = c2 + m * N1 + ((c1 + m) >> 29)
+    let c3 = c3 + m * N2
+    let c4 = c4 + m * N3
+    let c5 = c5 + m * N4
+    let c9 = c9 + (m << 22)
+    let m = (0 - c2) & M29
+    let c3 = c3 + m * N1 + ((c2 + m) >> 29)
+    let c4 = c4 + m * N2
+    let c5 = c5 + m * N3
+    let c6 = c6 + m * N4
+    let c10 = c10 + (m << 22)
+    let m = (0 - c3) & M29
+    let c4 = c4 + m * N1 + ((c3 + m) >> 29)
+    let c5 = c5 + m * N2
+    let c6 = c6 + m * N3
+    let c7 = c7 + m * N4
+    let c11 = c11 + (m << 22)
+    let m = (0 - c4) & M29
+    let c5 = c5 + m * N1 + ((c4 + m) >> 29)
+    let c6 = c6 + m * N2
+    let c7 = c7 + m * N3
+    let c8 = c8 + m * N4
+    let c12 = c12 + (m << 22)
+    let m = (0 - c5) & M29
+    let c6 = c6 + m * N1 + ((c5 + m) >> 29)
+    let c7 = c7 + m * N2
+    let c8 = c8 + m * N3
+    let c9 = c9 + m * N4
+    let c13 = c13 + (m << 22)
+    let m = (0 - c6) & M29
+    let c7 = c7 + m * N1 + ((c6 + m) >> 29)
+    let c8 = c8 + m * N2
+    let c9 = c9 + m * N3
+    let c10 = c10 + m * N4
+    let c14 = c14 + (m << 22)
+    let m = (0 - c7) & M29
+    let c8 = c8 + m * N1 + ((c7 + m) >> 29)
+    let c9 = c9 + m * N2
+    let c10 = c10 + m * N3
+    let c11 = c11 + m * N4
+    let c15 = c15 + (m << 22)
+    let m = (0 - c8) & M24
+    let l8 = c8 + m
+    let c9 = c9 + m * N1
+    let c10 = c10 + m * N2
+    let c11 = c11 + m * N3
+    let c12 = c12 + m * N4
+    let c16 = c16 + (m << 22)
+    let c9 = c9 + (l8 >> 29)
+    let c10 = c10 + (c9 >> 29)
+    let c11 = c11 + (c10 >> 29)
+    let c12 = c12 + (c11 >> 29)
+    let c13 = c13 + (c12 >> 29)
+    let c14 = c14 + (c13 >> 29)
+    let c15 = c15 + (c14 >> 29)
+    let c16 = c16 + (c15 >> 29)
+    let l9 = c9 & M29
+    let l10 = c10 & M29
+    let l11 = c11 & M29
+    let l12 = c12 & M29
+    let l13 = c13 & M29
+    let l14 = c14 & M29
+    let l15 = c15 & M29
+    fp_canonical(
+        (l8 & M29) >> 24 | l9 << 5 | l10 << 34 | l11 << 63,
+        l11 >> 1 | l12 << 28 | l13 << 57,
+        l13 >> 7 | l14 << 22 | l15 << 51,
+        l15 >> 13 | c16 << 16,
+    )
+}
+
+@inline(never)
+@overflow(wrap)
+fn fp_mul29(x: Fp, y: Fp) -> Fp {
+    let x = unpack29(x)
+    let y = unpack29(y)
+    reduce29(
+        x.l0 * y.l0,
+        x.l0 * y.l1 + x.l1 * y.l0,
+        x.l0 * y.l2 + x.l1 * y.l1 + x.l2 * y.l0,
+        x.l0 * y.l3 + x.l1 * y.l2 + x.l2 * y.l1 + x.l3 * y.l0,
+        x.l0 * y.l4 + x.l1 * y.l3 + x.l2 * y.l2 + x.l3 * y.l1 + x.l4 * y.l0,
+        x.l0 * y.l5 + x.l1 * y.l4 + x.l2 * y.l3 + x.l3 * y.l2 + x.l4 * y.l1 + x.l5 * y.l0,
+        x.l0 * y.l6 + x.l1 * y.l5 + x.l2 * y.l4 + x.l3 * y.l3 + x.l4 * y.l2 + x.l5 * y.l1 + x.l6 * y.l0,
+        x.l0 * y.l7 + x.l1 * y.l6 + x.l2 * y.l5 + x.l3 * y.l4 + x.l4 * y.l3 + x.l5 * y.l2 + x.l6 * y.l1 + x.l7 * y.l0,
+        x.l0 * y.l8 + x.l1 * y.l7 + x.l2 * y.l6 + x.l3 * y.l5 + x.l4 * y.l4 + x.l5 * y.l3 + x.l6 * y.l2 + x.l7 * y.l1 + x.l8 * y.l0,
+        x.l1 * y.l8 + x.l2 * y.l7 + x.l3 * y.l6 + x.l4 * y.l5 + x.l5 * y.l4 + x.l6 * y.l3 + x.l7 * y.l2 + x.l8 * y.l1,
+        x.l2 * y.l8 + x.l3 * y.l7 + x.l4 * y.l6 + x.l5 * y.l5 + x.l6 * y.l4 + x.l7 * y.l3 + x.l8 * y.l2,
+        x.l3 * y.l8 + x.l4 * y.l7 + x.l5 * y.l6 + x.l6 * y.l5 + x.l7 * y.l4 + x.l8 * y.l3,
+        x.l4 * y.l8 + x.l5 * y.l7 + x.l6 * y.l6 + x.l7 * y.l5 + x.l8 * y.l4,
+        x.l5 * y.l8 + x.l6 * y.l7 + x.l7 * y.l6 + x.l8 * y.l5,
+        x.l6 * y.l8 + x.l7 * y.l7 + x.l8 * y.l6,
+        x.l7 * y.l8 + x.l8 * y.l7,
+        x.l8 * y.l8,
+    )
+}
+
+@inline(never)
+@overflow(wrap)
+fn fp_square29(x: Fp) -> Fp {
+    let x = unpack29(x)
+    reduce29(
+        x.l0 * x.l0,
+        (x.l0 * x.l1) << 1,
+        ((x.l0 * x.l2) << 1) + x.l1 * x.l1,
+        (x.l0 * x.l3 + x.l1 * x.l2) << 1,
+        ((x.l0 * x.l4 + x.l1 * x.l3) << 1) + x.l2 * x.l2,
+        (x.l0 * x.l5 + x.l1 * x.l4 + x.l2 * x.l3) << 1,
+        ((x.l0 * x.l6 + x.l1 * x.l5 + x.l2 * x.l4) << 1) + x.l3 * x.l3,
+        (x.l0 * x.l7 + x.l1 * x.l6 + x.l2 * x.l5 + x.l3 * x.l4) << 1,
+        ((x.l0 * x.l8 + x.l1 * x.l7 + x.l2 * x.l6 + x.l3 * x.l5) << 1) + x.l4 * x.l4,
+        (x.l1 * x.l8 + x.l2 * x.l7 + x.l3 * x.l6 + x.l4 * x.l5) << 1,
+        ((x.l2 * x.l8 + x.l3 * x.l7 + x.l4 * x.l6) << 1) + x.l5 * x.l5,
+        (x.l3 * x.l8 + x.l4 * x.l7 + x.l5 * x.l6) << 1,
+        ((x.l4 * x.l8 + x.l5 * x.l7) << 1) + x.l6 * x.l6,
+        (x.l5 * x.l8 + x.l6 * x.l7) << 1,
+        ((x.l6 * x.l8) << 1) + x.l7 * x.l7,
+        (x.l7 * x.l8) << 1,
+        x.l8 * x.l8,
+    )
+}

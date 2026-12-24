@@ -1,0 +1,230 @@
+/// Inversion by division steps (Bernstein and Yang, "safegcd"), 62 steps at a time.
+/// The running time depends on the input.
+namespace zscan
+
+const M62: u64 = 0x3fffffffffffffff
+// p in 62-bit limbs is these three, zero and 2^6.
+const P62_0: u64 = 0x192d30ed00000001
+const P62_1: u64 = 0x091a63f02533e46e
+const P62_2: u64 = 2
+const P62_INVERSE: u64 = 0x26d2cf1300000001
+
+/// A signed 320-bit integer: 62-bit limbs, all but the top one non-negative.
+@derive(Copy)
+struct Signed62 { v0: u64, v1: u64, v2: u64, v3: u64, v4: u64 }
+
+/// 2^62 times the matrix of 62 division steps; entries are two's complement.
+@derive(Copy)
+struct Steps { u: u64, v: u64, q: u64, r: u64 }
+
+/// Arithmetic shift right.
+@inline(always)
+@overflow(wrap)
+fn sar(x: u64, n: i64) -> u64 {
+    (x.to_i64() >> n).to_u64()
+}
+
+/// `(hi, lo) + a * b` for two's complement `a` and `b`.
+@inline(always)
+@overflow(wrap)
+fn signed_mac(lo: u64, hi: u64, a: u64, b: u64) -> (u64, u64) {
+    let p = a.mul_wide(b)
+    let (l, k) = std.u64.add_carry(lo, p.lo, 0);
+    (l, hi + p.hi - (sar(a, 63) & b) - (sar(b, 63) & a) + k)
+}
+
+/// `(hi, lo)` divided by 2^62, rounding down.
+@inline(always)
+@overflow(wrap)
+fn shift62(lo: u64, hi: u64) -> (u64, u64) {
+    (lo >> 62 | hi << 2, sar(hi, 62))
+}
+
+@overflow(wrap)
+fn division_steps(eta: i64, f0: u64, g0: u64) -> (i64, Steps) {
+    let eta = eta
+    let f = f0
+    let g = g0
+    let u: u64 = 1
+    let v: u64 = 0
+    let q: u64 = 0
+    let r: u64 = 1
+    let left: u64 = 62
+    loop {
+        let zeros = (g | std.u64.MAX << left).trailing_zeros()
+        g = g >> zeros
+        u = u << zeros
+        v = v << zeros
+        eta = eta - zeros.to_i64()
+        left = left - zeros
+        if left == 0 { break }
+        let w: u64 = 0
+        if eta < 0 {
+            eta = -eta
+            let old = f
+            f = g
+            g = 0 - old
+            let old = u
+            u = q
+            q = 0 - old
+            let old = v
+            v = r
+            r = 0 - old
+            let limit = std.num.min((eta + 1).to_u64(), left)
+            w = (f * g * (f * f - 2)) & std.u64.MAX >> (64 - limit) & 63
+        } else {
+            let limit = std.num.min((eta + 1).to_u64(), left)
+            w = ((0 - (f + (((f + 1) & 4) << 1))) * g) & std.u64.MAX >> (64 - limit) & 15
+        }
+        g = g + f * w
+        q = q + u * w
+        r = r + v * w
+    };
+    (eta, Steps { u, v, q, r })
+}
+
+/// One row of the matrix applied to `(f, g)`, divided by 2^62.
+@inline(always)
+@overflow(wrap)
+fn combine(f: Signed62, g: Signed62, u: u64, v: u64) -> Signed62 {
+    let (lo, hi) = signed_mac(0, 0, u, f.v0)
+    let (lo, hi) = signed_mac(lo, hi, v, g.v0)
+    let (lo, hi) = shift62(lo, hi)
+    let (lo, hi) = signed_mac(lo, hi, u, f.v1)
+    let (lo, hi) = signed_mac(lo, hi, v, g.v1)
+    let v0 = lo & M62
+    let (lo, hi) = shift62(lo, hi)
+    let (lo, hi) = signed_mac(lo, hi, u, f.v2)
+    let (lo, hi) = signed_mac(lo, hi, v, g.v2)
+    let v1 = lo & M62
+    let (lo, hi) = shift62(lo, hi)
+    let (lo, hi) = signed_mac(lo, hi, u, f.v3)
+    let (lo, hi) = signed_mac(lo, hi, v, g.v3)
+    let v2 = lo & M62
+    let (lo, hi) = shift62(lo, hi)
+    let (lo, hi) = signed_mac(lo, hi, u, f.v4)
+    let (lo, hi) = signed_mac(lo, hi, v, g.v4)
+    let v3 = lo & M62
+    let (lo, _) = shift62(lo, hi)
+    Signed62 { v0, v1, v2, v3, v4: lo }
+}
+
+/// One row of the matrix applied to `(d, e)`, divided by 2^62 modulo p. Keeps values in (-2p, p).
+@inline(always)
+@overflow(wrap)
+fn combine_mod(d: Signed62, e: Signed62, u: u64, v: u64) -> Signed62 {
+    // Start with p where d or e is negative, then add the multiple that clears the low limb.
+    let m = (sar(d.v4, 63) & u) + (sar(e.v4, 63) & v)
+    let (lo, hi) = signed_mac(0, 0, u, d.v0)
+    let (lo, hi) = signed_mac(lo, hi, v, e.v0)
+    let m = m - ((P62_INVERSE * lo + m) & M62)
+    let (lo, hi) = signed_mac(lo, hi, m, P62_0)
+    let (lo, hi) = shift62(lo, hi)
+    let (lo, hi) = signed_mac(lo, hi, u, d.v1)
+    let (lo, hi) = signed_mac(lo, hi, v, e.v1)
+    let (lo, hi) = signed_mac(lo, hi, m, P62_1)
+    let v0 = lo & M62
+    let (lo, hi) = shift62(lo, hi)
+    let (lo, hi) = signed_mac(lo, hi, u, d.v2)
+    let (lo, hi) = signed_mac(lo, hi, v, e.v2)
+    let (lo, hi) = signed_mac(lo, hi, m, P62_2)
+    let v1 = lo & M62
+    let (lo, hi) = shift62(lo, hi)
+    let (lo, hi) = signed_mac(lo, hi, u, d.v3)
+    let (lo, hi) = signed_mac(lo, hi, v, e.v3)
+    let v2 = lo & M62
+    let (lo, hi) = shift62(lo, hi)
+    let (lo, hi) = signed_mac(lo, hi, u, d.v4)
+    let (lo, hi) = signed_mac(lo, hi, v, e.v4)
+    let (lo, hi) = signed_mac(lo, hi, m, 64)
+    let v3 = lo & M62
+    let (lo, _) = shift62(lo, hi)
+    Signed62 { v0, v1, v2, v3, v4: lo }
+}
+
+/// The inverse; zero for zero.
+@overflow(wrap)
+fn Fp.invert(x: Fp) -> Fp {
+    let f = Signed62 { v0: P62_0, v1: P62_1, v2: P62_2, v3: 0, v4: 64 }
+    let g = Signed62 {
+        v0: x.a & M62,
+        v1: (x.a >> 62 | x.b << 2) & M62,
+        v2: (x.b >> 60 | x.c << 4) & M62,
+        v3: (x.c >> 58 | x.d << 6) & M62,
+        v4: x.d >> 56,
+    }
+    let d = Signed62 { v0: 0, v1: 0, v2: 0, v3: 0, v4: 0 }
+    let e = Signed62 { v0: 1, v1: 0, v2: 0, v3: 0, v4: 0 }
+    let eta: i64 = -1
+    while g.v0 | g.v1 | g.v2 | g.v3 | g.v4 != 0 {
+        let (next, t) = division_steps(eta, f.v0, g.v0)
+        eta = next
+        let new_d = combine_mod(d, e, t.u, t.v)
+        e = combine_mod(d, e, t.q, t.r)
+        d = new_d
+        let new_f = combine(f, g, t.u, t.v)
+        g = combine(f, g, t.q, t.r)
+        f = new_f
+    }
+    // f is now 1 or -1, and d = f / x with d in (-2p, p).
+    let r = Fp { a: d.v0 | d.v1 << 62, b: d.v1 >> 2 | d.v2 << 60, c: d.v2 >> 4 | d.v3 << 58, d: d.v3 >> 6 | d.v4 << 56 }
+    if d.v4 >> 63 == 1 { r = r.add_p() }
+    if r.d >> 63 == 1 { r = r.add_p() }
+    if f.v4 >> 63 == 1 { r = r.neg() }
+    // x is a*R, so its inverse needs two more factors of R.
+    r.mul(FP_R3)
+}
+
+@inline(always)
+@overflow(wrap)
+fn Fp.add_p(x: Fp) -> Fp {
+    let (a, k) = std.u64.add_carry(x.a, P0, 0)
+    let (b, k) = std.u64.add_carry(x.b, P1, k)
+    let (c, k) = std.u64.add_carry(x.c, 0, k)
+    Fp { a, b, c, d: x.d + P3 + k }
+}
+
+/// Inverts every element. None may be zero.
+fn invert_all(mut v: [Fp], mut scratch: [Fp]) requires scratch.len >= v.len {
+    let n = v.len()
+    if n == 0 { return }
+    if n == 1 {
+        v[0] = v[0].invert()
+        return
+    }
+    // Two chains, so that the processor can overlap their multiplications.
+    let even = v[0]
+    let odd = v[1]
+    let pairs = n / 2
+    for i in 1..pairs {
+        scratch[2 * i] = even
+        scratch[2 * i + 1] = odd
+        even = even.mul(v[2 * i])
+        odd = odd.mul(v[2 * i + 1])
+    }
+    if n % 2 == 1 {
+        scratch[n - 1] = even
+        even = even.mul(v[n - 1])
+    }
+    let both = even.mul(odd).invert()
+    let first = both.mul(odd)
+    odd = both.mul(even)
+    even = first
+    if n % 2 == 1 {
+        let x = v[n - 1]
+        v[n - 1] = even.mul(scratch[n - 1])
+        even = even.mul(x)
+    }
+    let i = pairs
+    while i > 1 {
+        i -= 1
+        let x = v[2 * i]
+        let y = v[2 * i + 1]
+        v[2 * i] = even.mul(scratch[2 * i])
+        v[2 * i + 1] = odd.mul(scratch[2 * i + 1])
+        even = even.mul(x)
+        odd = odd.mul(y)
+    }
+    v[0] = even
+    v[1] = odd
+}
