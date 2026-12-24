@@ -11,8 +11,8 @@ export function decodeBitcoinTransaction(raw: string) {
   return {
     id: tx.id,
     inputs: Array.from({ length: tx.inputsLength }, (_, index) => {
-      const { txid, index: vout } = tx.getInput(index);
-      return { txid: hex.encode(txid!), vout: vout! };
+      const { txid, index: vout, sequence } = tx.getInput(index);
+      return { txid: hex.encode(txid!), vout: vout!, sequence: sequence! };
     }),
     outputs: Array.from({ length: tx.outputsLength }, (_, index) => {
       const { script, amount } = tx.getOutput(index);

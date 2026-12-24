@@ -300,10 +300,14 @@ describe("scanning", () => {
     assert.ok(canBumpBitcoinFee(account, moved, tx.txid));
     assert.equal(decodeBitcoinTransaction(raw).outputs[0]!.script, watched[22]!.script);
 
+    // One that was passed over may still be paid.
+    chain.fund(watched[3]!.script, 7_000n);
+    assert.equal((await scanner.scan({ depth: "recent" })).watchedCoins.length, 3);
+
     // Later starts read the used ones and a few more.
     chain.requests.length = 0;
     const again = await new BitcoinScanner(account, chain.source).scan({ depth: "recent", resume: first.next });
-    assert.equal(again.total, 5_400_000n);
+    assert.equal(again.total, 5_407_000n);
     assert.ok(chain.requests.filter((request) => /scripthash/.test(request)).length < 40);
   });
 

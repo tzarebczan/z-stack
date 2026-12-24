@@ -84,7 +84,7 @@ export interface PendingBitcoinTx {
 export interface BitcoinScanOptions {
   /**
    * `full` looks at every address up to the gap limit. `recent`, for frequent refreshes, looks at the
-   * addresses that hold coins, were used lately or come next. The first scan is full unless `resume` is given.
+   * addresses that hold coins, were used lately, were skipped or come next. The first scan is full unless `resume` is given.
    */
   readonly depth?: "full" | "recent";
   /**
@@ -203,8 +203,12 @@ export class BitcoinScanner {
     return this.chains().flatMap((chain) => {
       const next = nextIndex(chain, scripts);
       return Array.from({ length: next + RECENT_GAP }, (_, index) => chain(index)).filter(
-        (address, index): address is ScannedAddress =>
-          !!address && (index >= next - 3 || holding.has(address.scriptHash) || !isSettled(scripts.get(address.scriptHash))),
+        (address, index): address is ScannedAddress => {
+          if (!address || index >= next - 3) return !!address;
+          const state = scripts.get(address.scriptHash);
+          // One that was skipped may still have been given to someone.
+          return !state?.used || holding.has(address.scriptHash) || !isSettled(state);
+        },
       );
     });
   }

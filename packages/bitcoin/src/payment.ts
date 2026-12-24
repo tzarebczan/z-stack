@@ -220,7 +220,7 @@ export function prepareBitcoinFeeBump({ account, snapshot, txid, feeRate }: Prep
  */
 export async function loadPreviousTransactions(
   source: BitcoinSource,
-  payment: BitcoinPayment,
+  payment: { readonly inputs: readonly { readonly txid: string }[]; readonly replaces?: string },
   signal?: AbortSignal,
 ): Promise<ReadonlyMap<string, string>> {
   const txids = [...new Set([...payment.inputs.map((input) => input.txid), ...(payment.replaces ? [payment.replaces] : [])])];
