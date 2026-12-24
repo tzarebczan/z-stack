@@ -48,7 +48,7 @@ async function syncPrivateTransparentPass({ source, transport, signal, assertCur
   assertCurrent: () => void;
   checkpoint: (checkpointId?: string) => Promise<void>;
   treeState: ((height: number, signal: AbortSignal) => Promise<{ height: number; hash: string }>) | undefined;
-}, budget: { signal: AbortSignal; deadline: AbortSignal; exceeded: Error }): Promise<"complete" | "scanning" | "history-metadata-limit" | "scope-growth" | "chain-continuation"> {
+}, budget: { signal: AbortSignal; deadline: AbortSignal; exceeded: Error }): Promise<"complete" | "scanning" | "publication-lag" | "history-metadata-limit" | "scope-growth" | "chain-continuation"> {
   const engine = source.privateTransparent;
   if (!engine) throw new Error("WASM needs a transparent PIR upgrade");
   if (!/^[0-9a-f]{64}$/.test(transport.sourceId)) throw new Error("transparent_pir_source_invalid");
@@ -137,6 +137,9 @@ async function syncPrivateTransparentPass({ source, transport, signal, assertCur
           // the same 64-read and 120s host budgets, after a durable checkpoint.
           if (step.status.kind === "incomplete" && "reason" in step.status &&
               step.status.reason === "chain_budget" && advancedWindow && committed) return "chain-continuation";
+          // The publisher has not reached this wallet's block yet.
+          if (step.status.kind === "incomplete" && "reason" in step.status &&
+              step.status.reason === "publication_lag") return "publication-lag";
           if (step.status.kind !== "complete") return step.status.kind === "incomplete"
             && "reason" in step.status && step.status.reason === "history_metadata_limit" ? "history-metadata-limit" : "scanning";
           const status = json(await invoke("status"), 16 * 1024);
@@ -187,7 +190,7 @@ async function syncPrivateTransparentPass({ source, transport, signal, assertCur
 }
 
 /** Repeat activity-driven gap expansion within one bounded, cancellable sync task. */
-export async function syncPrivateTransparent(input: Parameters<typeof syncPrivateTransparentPass>[0]): Promise<"complete" | "scanning" | "history-metadata-limit"> {
+export async function syncPrivateTransparent(input: Parameters<typeof syncPrivateTransparentPass>[0]): Promise<"complete" | "scanning" | "publication-lag" | "history-metadata-limit"> {
   const deadline = AbortSignal.timeout(120_000);
   const signal = AbortSignal.any([input.signal, deadline]);
   let exchanges = 0, chainReads = 0, downloaded = 0, uploaded = 0;
