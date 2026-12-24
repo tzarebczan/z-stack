@@ -185,6 +185,9 @@ Zakura crates. Baseline: published 5.1.0 archives from `ProvableHQ/snarkVM` at
 Changes that affect results only through speed or memory are gated on wasm32 where a native build has no use for them.
 None alters the transcript, the randomness that hides a witness, or verification. `accel/check` compares the arithmetic
 with snarkVM's own; `tests/transfer.rs` and `pnpm test:aleo-prover` prove and verify a transfer natively and in Chromium.
+The `varuna` tests of the patched `snarkvm-algorithms` pass, with the proofs of its snapshots unchanged. Only the size and
+bytes of proving keys differ from what they expect, since those hold fewer powers. They are not in CI: they run on a copy
+of the crate with a `[workspace]` table and `snarkvm-fields` patched like in `crates/aleo-prover/Cargo.toml`.
 
 Remove `snarkvm-fields` once upstream has a competitive wasm32 multiplication, and `snarkvm-algorithms` once it can take
 an external arithmetic backend and build keys without the published ones. A snarkVM update has to come with a new
