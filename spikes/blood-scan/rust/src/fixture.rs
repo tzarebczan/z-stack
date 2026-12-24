@@ -172,8 +172,8 @@ pub struct Payment {
     pub value: u64,
 }
 
-/// Makes up a wallet with two accounts, and adds a payment to it to every tenth transaction, somewhere
-/// between the outputs that are there. Returns the wallet's keys and the payments in their order.
+/// Makes up a wallet with two accounts and inserts a payment in every tenth per-pool record,
+/// starting with the first. Returns the wallet's keys and the payments in their order.
 pub fn hide(seed: u64, transactions: &mut [Transaction]) -> (Vec<u8>, Vec<Payment>) {
     let mut stream = Stream(seed, 0);
     let ours = [stream.viewing_key(), stream.viewing_key()];

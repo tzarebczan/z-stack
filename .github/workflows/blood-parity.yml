@@ -83,6 +83,8 @@ jobs:
             !spikes/blood-scan/build/blocks/*.pack
           key: mainnet-blocks-${{ hashFiles('spikes/blood-scan/blocks.json', 'spikes/blood-scan/blocks.mjs') }}
           enableCrossOsArchive: true
+      - run: node --test blocks.test.mjs
+        working-directory: spikes/blood-scan
       - run: node blocks.mjs ${{ matrix.options }}
         working-directory: spikes/blood-scan
       - name: Build for Android phones

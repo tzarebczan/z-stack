@@ -412,7 +412,7 @@ fn blocks(blood: &Blood, file: &str, pack: &str) {
         of_pool.map(|other| other.outputs.len() / OUTPUT_LEN).sum()
     };
     println!(
-        "identical: {} Orchard and {} Ironwood outputs, and {} payments hidden between them, balances {:?}",
+        "identical: {} Orchard and {} Ironwood outputs, and {} payments hidden between them, received per account {:?}",
         outputs(2),
         outputs(3),
         payments.len(),
