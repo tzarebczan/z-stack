@@ -74,6 +74,10 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
   // Do not refetch it on every block. Manual retries and new sessions bypass this.
   let unavailableAnchor: { source: ScanSession; epoch: number; at: number } | undefined;
   let transparentPirScopeForced = false;
+  // Private history was asked for a block its publisher had not reached. The next
+  // sync asks again before it scans newer blocks: a wallet that always follows the
+  // tip would otherwise stay ahead of a publisher that runs a few blocks behind.
+  let laggedTransparentPir: { source: ScanSession; epoch: number } | null = null;
   ctx.setDropTransparentPirCompletion(() => {
     lastTransparentPirComplete = null;
     transparentPirScopeForced = true;
@@ -770,7 +774,10 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
       if (cancelled()) throw new Error("sync cancelled");
       // Surface transparent balances early during a deep catch-up / fresh resync
       // instead of making the user wait until the entire shielded scan completes.
-      if (gap > 500) {
+      const retryLagged = ctx.transparentScan === "compact-plus-pir"
+        && laggedTransparentPir?.source === source
+        && laggedTransparentPir.epoch === ctx.transparentScanEpoch;
+      if (gap > 500 || retryLagged) {
         if (
           (ctx.transparentScan === "pir" || ctx.transparentScan === "compact-plus-pir") &&
           ctx.transport.transparentPir
@@ -1419,8 +1426,10 @@ export function createSyncController(ctx: Pick<WasmClientContext, "onProgress" |
           } catch (error) { checkpointFailure = { error }; throw error; }
         }, treeState: ctx.transport.treeState });
       current();
+      laggedTransparentPir = result === "publication-lag" ? { source, epoch } : null;
       ctx.transparentScanFailure = result === "history-metadata-limit" ? result : undefined;
-      ctx.transparentScanStatus = result === "history-metadata-limit" ? "unavailable" : result;
+      ctx.transparentScanStatus = result === "history-metadata-limit" ? "unavailable"
+        : result === "publication-lag" ? "scanning" : result;
       if (result === "complete") {
         lastTransparentPirComplete = { source, epoch, scope, at: Date.now() };
         transparentPirScopeForced = false;

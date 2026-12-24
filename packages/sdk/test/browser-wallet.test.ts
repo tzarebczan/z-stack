@@ -1984,6 +1984,38 @@ test("public private-history limit publishes unavailable and clears on mode chan
   assert.equal(complete.transparentScanStatus, "complete");
   assert.equal(complete.transparentScanFailure, undefined);
 });
+test("private history catches up with a publisher that stays behind a moving tip", async t => {
+  const f = fixture(t);
+  let tip = 11, published = 10, scanned = 10;
+  const asked: number[] = [];
+  f.transparentCoverage(10);
+  f.onApplyCompact(() => { scanned = tip; });
+  f.onPrivateTransparent(operation => {
+    if (operation === "begin") { asked.push(scanned); return encode({ height: scanned, hash: "22".repeat(32) }); }
+    if (operation === "advance") return encode({ kind: "stopped", status: published >= asked.at(-1)!
+      ? { kind: "complete" } : { kind: "incomplete", reason: "publication_lag" } });
+    if (operation === "status") return encode({ completion: "complete-for-enrolled-scope" });
+    return new Uint8Array();
+  });
+  const wallet = await f.open({ transparentScan: "compact-plus-pir", server: {
+    kind: "fixture", label: "offline", tip: async () => tip, blocks: async (_start, end) => probeBlock(end),
+    transparentBlocks: async (_start, end) => probeBlock(end),
+    info: async () => ({ chain: "regtest", protocolVersion: "v0.5.0", transparentCompact: true }),
+    transparentPir: { sourceId: "11".repeat(32), exchange: async () => { throw new Error("unexpected_private_query"); } },
+  } });
+  await wallet.create({ birthday: 8 });
+  assert.equal((await wallet.sync()).transparentScanStatus, "scanning");
+  assert.deepEqual(asked, [11]);
+  // Both move on by one block. Only the wallet's previous block is published.
+  tip = 12; published = 11;
+  const caught = await wallet.sync();
+  assert.deepEqual(asked, [11, 11], "asks again before scanning the newer block");
+  assert.equal(caught.scannedHeight, 12);
+  assert.equal(caught.transparentScanStatus, "complete");
+  tip = 13; published = 12;
+  await wallet.sync();
+  assert.deepEqual(asked, [11, 11], "a finished lookup keeps its normal schedule");
+});
 test("old metadata-limit response cannot publish after disabling and re-enabling the same owner", async t => {
   const f = privatePolicyFixture(t), wallet = await f.open();
   await wallet.create({ birthday: 8 });

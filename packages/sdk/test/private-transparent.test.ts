@@ -423,6 +423,11 @@ for (const drain of [false, true]) {
     assert.equal(f.calls.includes("status"), false);
   });
 }
+test("a publisher behind the wallet is reported apart from ordinary progress", async () => {
+  const f = setup([{ kind: "stopped", status: { kind: "incomplete", reason: "publication_lag" } }]);
+  assert.equal(await syncPrivateTransparent(f.input), "publication-lag");
+  assert.equal(f.calls.includes("status"), false);
+});
 test("only the exact incomplete metadata limit is terminal", async () => {
   for (const status of [{ kind: "incomplete", reason: "history_metadata_limit_extra" }, { kind: "incomplete", reason: "chain_budget" }]) {
     const f = setup([{ kind: "stopped", status }]);
