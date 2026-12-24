@@ -1,6 +1,6 @@
 diff -ruN old/src/adapters.rs new/src/adapters.rs
---- old/src/adapters.rs	2026-12-04 14:58:04.942460622 -0500
-+++ new/src/adapters.rs	2026-12-04 14:58:04.942636197 -0500
+--- old/src/adapters.rs	2026-12-24 14:51:46.596376424 -0500
++++ new/src/adapters.rs	2026-12-24 14:51:46.596490870 -0500
 @@ -1,3 +1,5 @@
 +// Adapted from valargroup/wallet-pir c9262e8431b4caa7cf2e2c55edbf0084c1f2ddb2.
 +// Copyright (c) 2025-2026 Roman Akhtariev. MIT; see LICENSE-MIT and UPSTREAM.md.
@@ -61,8 +61,8 @@ diff -ruN old/src/adapters.rs new/src/adapters.rs
 -    }
 -}
 diff -ruN old/src/client.rs new/src/client.rs
---- old/src/client.rs	2026-12-04 14:58:04.942842851 -0500
-+++ new/src/client.rs	2026-12-04 14:58:04.942940248 -0500
+--- old/src/client.rs	2026-12-24 14:51:46.596689484 -0500
++++ new/src/client.rs	2026-12-24 14:51:46.596800890 -0500
 @@ -1,3 +1,5 @@
 +// Adapted from valargroup/wallet-pir c9262e8431b4caa7cf2e2c55edbf0084c1f2ddb2.
 +// Copyright (c) 2025-2026 Roman Akhtariev. MIT; see LICENSE-MIT and UPSTREAM.md.
@@ -140,6 +140,15 @@ diff -ruN old/src/client.rs new/src/client.rs
  
      pub fn new_with_schema(
          schema: &str,
+@@ -188,7 +135,7 @@
+         served: &NativeScheme,
+         served_dithered: Option<&NativeScheme>,
+     ) -> Result<Self, ClientError> {
+-        if !transparent_shard::manifest::supported_schema(schema) {
++        if !crate::schema::supported(schema) {
+             return Err(ClientError::Session("unsupported schema".into()));
+         }
+         let kind = table.kind();
 @@ -435,7 +382,7 @@
      /// [`prepare_prefix`](Self::prepare_prefix). Uses a query a batch already
      /// sent for this row when one is stashed; the charge is the same either way.
@@ -163,8 +172,8 @@ diff -ruN old/src/client.rs new/src/client.rs
  }
 -
 diff -ruN old/src/memory_store.rs new/src/memory_store.rs
---- old/src/memory_store.rs	2026-12-04 14:58:04.943278768 -0500
-+++ new/src/memory_store.rs	2026-12-04 14:58:04.943358996 -0500
+--- old/src/memory_store.rs	2026-12-24 14:51:46.597232786 -0500
++++ new/src/memory_store.rs	2026-12-24 14:51:46.597345233 -0500
 @@ -1,3 +1,5 @@
 +// Adapted from valargroup/wallet-pir c9262e8431b4caa7cf2e2c55edbf0084c1f2ddb2.
 +// Copyright (c) 2025-2026 Roman Akhtariev. MIT; see LICENSE-MIT and UPSTREAM.md.
@@ -203,7 +212,7 @@ diff -ruN old/src/memory_store.rs new/src/memory_store.rs
      spent_by: BTreeMap<ReceiveKey, SpendKey>,
      pending: BTreeMap<u64, PendingPages>,
      next_pending: u64,
-@@ -39,32 +45,90 @@
+@@ -39,32 +45,104 @@
      commits: u64,
  }
  
@@ -223,14 +232,24 @@ diff -ruN old/src/memory_store.rs new/src/memory_store.rs
      pub fn new() -> Self {
          Self::default()
      }
++    /// Starts acquisition again under a republished lineage. Every manifest
++    /// digest changed with the schema, so no saved coverage names a v13 shard.
++    /// Scripts, their floors and the content-failure caps stay.
++    pub(crate) fn restart_under(&mut self, identity: &SetIdentity) {
++        let old = std::mem::take(&mut self.state);
++        self.state = State {
++            identity: Some(identity.clone()),
++            scripts: old.scripts,
++            failures: old.failures,
++            next_pending: old.next_pending,
++            commits: old.commits + 1,
++            ..State::default()
++        };
++    }
 +    pub(crate) fn set_event_limit(&mut self, limit: usize) {
 +        self.event_limit = Some(limit);
 +    }
- 
--    pub fn with_pending_limit(limit: usize) -> Self {
--        Self {
--            state: State::default(),
--            pending_limit: Some(limit),
++
 +    /// Replaces the web genesis placeholder. An explicit earlier floor stays.
 +    pub(crate) fn raise_genesis_placeholder(&mut self, script: &[u8], floor: u64) {
 +        if floor == 0 {
@@ -240,12 +259,13 @@ diff -ruN old/src/memory_store.rs new/src/memory_store.rs
 +            if existing.required_from == 0 {
 +                existing.required_from = floor;
 +            }
-         }
-     }
++        }
++    }
  
--    /// A copy of the whole store, to restore after a simulated crash.
--    pub fn snapshot(&self) -> Self {
--        self.clone()
+-    pub fn with_pending_limit(limit: usize) -> Self {
+-        Self {
+-            state: State::default(),
+-            pending_limit: Some(limit),
 +    pub(crate) fn evict_stale_revisions(&mut self, live: &BTreeSet<String>) {
 +        let mut revisions = live.clone();
 +        for ranges in self.state.coverage.values() {
@@ -270,14 +290,15 @@ diff -ruN old/src/memory_store.rs new/src/memory_store.rs
 +        }
 +        for pending in self.state.pending.values() {
 +            shards.insert(pending.shard_id);
-+        }
+         }
 +        self.state
 +            .runs
 +            .retain(|_, run| shards.contains(&run.shard_id));
      }
  
--    pub fn restore(&mut self, snapshot: Self) {
--        *self = snapshot;
+-    /// A copy of the whole store, to restore after a simulated crash.
+-    pub fn snapshot(&self) -> Self {
+-        self.clone()
 +    pub(crate) fn retain_scope(&mut self, scripts: &std::collections::BTreeSet<Vec<u8>>) {
 +        self.state.scripts.retain(|s, _| scripts.contains(s));
 +        self.state.coverage.retain(|s, _| scripts.contains(s));
@@ -290,8 +311,10 @@ diff -ruN old/src/memory_store.rs new/src/memory_store.rs
 +            .retain(|_, p| scripts.contains(&p.script));
 +        self.state.runs.retain(|(_, s), _| scripts.contains(s));
 +        self.rebuild_indexes();
-+    }
-+
+     }
+ 
+-    pub fn restore(&mut self, snapshot: Self) {
+-        *self = snapshot;
 +    pub(crate) fn rebuild_indexes(&mut self) {
 +        self.state.spent_by.clear();
 +        for stored in self.state.spends.values() {
@@ -305,7 +328,7 @@ diff -ruN old/src/memory_store.rs new/src/memory_store.rs
      }
  
      fn height_of(event: &TransparentEvent) -> u64 {
-@@ -233,6 +297,24 @@
+@@ -233,6 +311,24 @@
              }
          }
  
@@ -330,7 +353,7 @@ diff -ruN old/src/memory_store.rs new/src/memory_store.rs
          for (key, event) in new_receives {
              self.state.receives.insert(key, event);
          }
-@@ -472,6 +554,11 @@
+@@ -472,6 +568,11 @@
          Ok(self.state.commits)
      }
  
@@ -342,7 +365,7 @@ diff -ruN old/src/memory_store.rs new/src/memory_store.rs
      fn entry_failures(&self, shard_id: u64, script: &[u8]) -> Result<u32, StoreError> {
          Ok(self
              .state
-@@ -481,3 +568,110 @@
+@@ -481,3 +582,110 @@
              .unwrap_or(0))
      }
  }
@@ -454,8 +477,8 @@ diff -ruN old/src/memory_store.rs new/src/memory_store.rs
 +    }
 +}
 diff -ruN old/src/store.rs new/src/store.rs
---- old/src/store.rs	2026-12-04 14:58:04.943074434 -0500
-+++ new/src/store.rs	2026-12-04 14:58:04.943164412 -0500
+--- old/src/store.rs	2026-12-24 14:51:46.596991394 -0500
++++ new/src/store.rs	2026-12-24 14:51:46.597098381 -0500
 @@ -1,3 +1,5 @@
 +// Adapted from valargroup/wallet-pir c9262e8431b4caa7cf2e2c55edbf0084c1f2ddb2.
 +// Copyright (c) 2025-2026 Roman Akhtariev. MIT; see LICENSE-MIT and UPSTREAM.md.
@@ -473,7 +496,25 @@ diff -ruN old/src/store.rs new/src/store.rs
      pub fn of_schema(map: &ShardMap, schema: &str) -> Self {
          Self {
              shard_schema: schema.to_string(),
-@@ -150,18 +148,20 @@
+@@ -82,6 +80,17 @@
+         ))
+     }
+ 
++    /// Whether `other` is this v12 lineage republished as v13. Never the reverse.
++    pub(crate) fn upgrades_to(&self, other: &Self) -> bool {
++        self.shard_schema == crate::schema::V12
++            && other.shard_schema == crate::schema::V13
++            && Self {
++                shard_schema: other.shard_schema.clone(),
++                ..self.clone()
++            }
++            .continues(other)
++    }
++
+     /// Whether `other` is the same lineage, allowing a geometry the store had
+     /// not seen to appear (a set growing into another tier) but never a
+     /// changed seal for one already in use.
+@@ -150,18 +159,20 @@
  }
  
  /// One event the wallet keeps, with where it came from.
@@ -496,7 +537,7 @@ diff -ruN old/src/store.rs new/src/store.rs
      pub last_event: TransparentEvent,
  }
  
-@@ -170,7 +170,7 @@
+@@ -170,7 +181,7 @@
  /// A script's history in a directory shard is a chain of runs, newest first,
  /// each in an earlier page shard than the one before. The directory entry
  /// names the newest; every run's first fragment names the next older one.
@@ -505,7 +546,7 @@ diff -ruN old/src/store.rs new/src/store.rs
  pub struct RunCursor {
      /// The page shard `j` holding the run; its table is `pages-<j>`.
      pub child: u8,
-@@ -189,7 +189,7 @@
+@@ -189,7 +200,7 @@
  /// durably so an exhausted budget or an outage leaves resumable work, not a
  /// synchronized balance. Keyed by the directory shard revision alone, whose
  /// digest commits to every page shard.
@@ -514,7 +555,7 @@ diff -ruN old/src/store.rs new/src/store.rs
  pub struct PendingPages {
      /// Assigned by the store; `None` until first committed.
      pub id: Option<u64>,
-@@ -203,10 +203,14 @@
+@@ -203,10 +214,14 @@
      /// at the cursor must be older than both, and each of its events was
      /// pushed out by the event two places after it, which these supply for
      /// its last two.
@@ -529,7 +570,7 @@ diff -ruN old/src/store.rs new/src/store.rs
      pub attempts: u32,
      pub target_anchor: Option<Anchor>,
  }
-@@ -223,7 +227,7 @@
+@@ -223,7 +238,7 @@
  ///
  /// A store drops a directory shard's cached runs for a script once it covers
  /// that script over the shard sealed: no later walk of the shard is expected.
@@ -538,7 +579,7 @@ diff -ruN old/src/store.rs new/src/store.rs
  pub struct CachedRun {
      /// The page shard's chained identity, in hex.
      pub child_digest: String,
-@@ -231,6 +235,7 @@
+@@ -231,6 +246,7 @@
      /// The directory shard the run belongs to.
      pub shard_id: u64,
      /// The run's own events, oldest first.
@@ -546,7 +587,7 @@ diff -ruN old/src/store.rs new/src/store.rs
      pub events: Vec<TransparentEvent>,
      /// The chained identity of the page shard holding the script's previous
      /// run, or `None` when this is its oldest run in the directory shard.
-@@ -238,7 +243,7 @@
+@@ -238,7 +254,7 @@
  }
  
  /// What one shard's retrieval commits, all at once.
@@ -555,7 +596,7 @@ diff -ruN old/src/store.rs new/src/store.rs
  pub struct ShardCommit {
      /// Original publication endpoint when coverage is clipped to a wallet anchor.
      pub source_anchor: Option<Anchor>,
-@@ -289,18 +294,20 @@
+@@ -289,18 +305,20 @@
  /// What a setup is keyed by: the set lineage, the exact revision, the table
  /// and the segment. Anything less would reuse parameters against bytes they
  /// were not derived from.
@@ -579,7 +620,7 @@ diff -ruN old/src/store.rs new/src/store.rs
      #[error("store is corrupt: {0}")]
      Corrupt(String),
      /// A repeat that differs. Nothing is written.
-@@ -308,8 +315,6 @@
+@@ -308,8 +326,6 @@
      Contradiction(#[from] LedgerError),
      #[error("the store is bound to set {stored}, this map is {offered}")]
      SetMismatch { stored: String, offered: String },
@@ -588,7 +629,7 @@ diff -ruN old/src/store.rs new/src/store.rs
      #[error("the commit would leave more than {limit} pending page retrievals")]
      PendingLimit { limit: usize },
  }
-@@ -405,6 +410,15 @@
+@@ -405,6 +421,15 @@
      /// new revision of the shard or a rollback, so the cap on attempts holds
      /// whatever the service does in between.
      fn entry_failures(&self, shard_id: u64, script: &[u8]) -> Result<u32, StoreError>;
@@ -604,7 +645,7 @@ diff -ruN old/src/store.rs new/src/store.rs
  }
  
  impl<T: WalletStore + ?Sized> WalletStore for Box<T> {
-@@ -497,6 +511,12 @@
+@@ -497,6 +522,12 @@
      fn entry_failures(&self, shard_id: u64, script: &[u8]) -> Result<u32, StoreError> {
          (**self).entry_failures(shard_id, script)
      }
@@ -617,14 +658,14 @@ diff -ruN old/src/store.rs new/src/store.rs
  }
  
  /// The identity a receive is keyed by.
-@@ -554,4 +574,3 @@
+@@ -554,4 +585,3 @@
      gaps.retain(|(a, b)| a <= b);
      gaps
  }
 -
 diff -ruN old/src/sync_ahead.rs new/src/sync_ahead.rs
---- old/src/sync_ahead.rs	2026-12-04 14:58:04.944464164 -0500
-+++ new/src/sync_ahead.rs	2026-12-04 14:58:04.944532832 -0500
+--- old/src/sync_ahead.rs	2026-12-24 14:51:46.598569804 -0500
++++ new/src/sync_ahead.rs	2026-12-24 14:51:46.598650031 -0500
 @@ -1,3 +1,5 @@
 +// Adapted from valargroup/wallet-pir c9262e8431b4caa7cf2e2c55edbf0084c1f2ddb2.
 +// Copyright (c) 2025-2026 Roman Akhtariev. MIT; see LICENSE-MIT and UPSTREAM.md.
@@ -777,8 +818,8 @@ diff -ruN old/src/sync_ahead.rs new/src/sync_ahead.rs
      // A revision's stash must be a prefix of what the walk will ask for it.
      // After an unsent query the walk prepares and sends that one and the rest
 diff -ruN old/src/sync.rs new/src/sync.rs
---- old/src/sync.rs	2026-12-04 14:58:04.944213631 -0500
-+++ new/src/sync.rs	2026-12-04 14:58:04.944322038 -0500
+--- old/src/sync.rs	2026-12-24 14:51:46.598299922 -0500
++++ new/src/sync.rs	2026-12-24 14:51:46.598433738 -0500
 @@ -1,3 +1,5 @@
 +// Adapted from valargroup/wallet-pir c9262e8431b4caa7cf2e2c55edbf0084c1f2ddb2.
 +// Copyright (c) 2025-2026 Roman Akhtariev. MIT; see LICENSE-MIT and UPSTREAM.md.
@@ -998,6 +1039,19 @@ diff -ruN old/src/sync.rs new/src/sync.rs
      store: &mut S,
      map: &ShardMap,
      map_bytes: u64,
+@@ -583,10 +454,10 @@
+     limits: &WorkLimits,
+     target_anchor: &Anchor,
+ ) -> Result<SyncReport, SyncError> {
+-    if !transparent_shard::manifest::supported_schema(&geometry.schema) {
++    if !crate::schema::supported(&geometry.schema) {
+         return Err(SyncError::Schema {
+             served: geometry.schema.clone(),
+-            expected: transparent_shard::SCHEMA,
++            expected: "transparent-shard-v12 or v13",
+         });
+     }
+     map.check_shape()
 @@ -877,7 +748,7 @@
          .pending()?
          .iter()
@@ -1269,7 +1323,7 @@ diff -ruN old/src/sync.rs new/src/sync.rs
          .map_err(|error| SyncError::from(classify_transport(error)))?;
      charges.add_manifest(cost);
      verify_manifest(&raw, entry, previous_digest, map)
-@@ -1967,6 +1857,15 @@
+@@ -1967,13 +1857,22 @@
      let mismatch = |field: &'static str| SyncError::ManifestMismatch { shard_id, field };
      let manifest: ShardManifest = serde_json::from_slice(raw)
          .map_err(|error| SyncError::Invalid(format!("shard {shard_id} manifest: {error}")))?;
@@ -1285,6 +1339,15 @@ diff -ruN old/src/sync.rs new/src/sync.rs
      if manifest.digest() != entry.manifest_digest {
          return Err(mismatch("digest"));
      }
+-    if !transparent_shard::manifest::supported_schema(&manifest.schema) {
++    if !crate::schema::supported(&manifest.schema) {
+         return Err(SyncError::Schema {
+             served: manifest.schema.clone(),
+-            expected: transparent_shard::SCHEMA,
++            expected: "transparent-shard-v12 or v13",
+         });
+     }
+     if manifest.layout != transparent_shard::ManifestLayout::current() {
 @@ -2075,10 +1974,6 @@
  /// misconfigured or hostile service could use to park a sync inside one call.
  /// Either way the wait is jittered by up to half again, so wallets refused
@@ -1400,6 +1463,15 @@ diff -ruN old/src/sync.rs new/src/sync.rs
  }
  
  /// The entry tagged `wanted` among the replies to one script's candidate
+@@ -2493,7 +2395,7 @@
+     let mut found: Option<(u64, DirectoryEntry)> = None;
+     for (row, reply) in replies {
+         for raw in reply {
+-            let decoded = transparent_shard::records::decode_directory_row(raw, children)
++            let decoded = crate::schema::decode_directory_row(&manifest.schema, raw, children)
+                 .map_err(|error| SyncError::Content(format!("shard {shard_id}: {error}")))?;
+             for candidate in decoded {
+                 // The row is selected by a hash of the raw script. The tag
 @@ -2540,7 +2442,7 @@
  /// Every query of `pages-<j>` selects among that page shard's first
  /// [`PageChild::query_rows`]. See [`walk_chains`] for the walk itself.
@@ -1725,7 +1797,21 @@ diff -ruN old/src/sync.rs new/src/sync.rs
                  continue;
              }
              if start >= answers.len() && start != end {
-@@ -3423,7 +3425,19 @@
+@@ -3260,9 +3262,10 @@
+         // not depend on which scripts share a row.
+         let mut found = None;
+         for raw in answers {
+-            let decoded = transparent_shard::page_row::decode_page_row(raw).map_err(|error| {
+-                SyncError::Content(format!("shard {shard_id} page shard {child}: {error}"))
+-            })?;
++            let decoded =
++                crate::schema::decode_page_row(&self.manifest.schema, raw).map_err(|error| {
++                    SyncError::Content(format!("shard {shard_id} page shard {child}: {error}"))
++                })?;
+             for candidate in decoded {
+                 if candidate.tag != wanted || candidate.ordinal != ordinal {
+                     continue;
+@@ -3423,7 +3426,19 @@
                      Some(progressed.clone()),
                      None,
                      Vec::new(),
@@ -1746,7 +1832,7 @@ diff -ruN old/src/sync.rs new/src/sync.rs
                  walk.item = progressed;
                  walk.head = next_head;
                  failure.map_or(Ok(()), Err)
-@@ -3463,6 +3477,25 @@
+@@ -3463,6 +3478,25 @@
              return Err(error);
          };
          let entry = self.entry;
@@ -1772,7 +1858,7 @@ diff -ruN old/src/sync.rs new/src/sync.rs
          commit_bounded(
              store,
              self.target_anchor,
-@@ -3475,6 +3508,7 @@
+@@ -3475,6 +3509,7 @@
                  end_height: entry.end_height,
                  terminal_block_hash: entry.terminal_block_hash.clone(),
                  failed_entries: vec![walk.item.script.clone()],
@@ -1780,7 +1866,7 @@ diff -ruN old/src/sync.rs new/src/sync.rs
                  ..Default::default()
              },
          )?;
-@@ -3486,9 +3520,6 @@
+@@ -3486,9 +3521,6 @@
          )?;
          if dummies > 0 {
              walk.dummies = Some((child, dummies));
@@ -1790,7 +1876,7 @@ diff -ruN old/src/sync.rs new/src/sync.rs
          } else {
              walk.done = true;
          }
-@@ -3693,7 +3724,7 @@
+@@ -3693,7 +3725,7 @@
  /// Each segment publishes its own `c1`, so each is opened separately; a shard
  /// with one segment — the ordinary case — costs exactly one setup per table.
  #[allow(clippy::too_many_arguments)]
@@ -1799,7 +1885,7 @@ diff -ruN old/src/sync.rs new/src/sync.rs
      store: &mut S,
      set_digest: &str,
      shard_id: u64,
-@@ -3732,6 +3763,7 @@
+@@ -3732,6 +3764,7 @@
                  }
                  let (raw, cost) = transport
                      .setup(shard_id, revision, table, segment)
@@ -1807,7 +1893,7 @@ diff -ruN old/src/sync.rs new/src/sync.rs
                      .map_err(|error| SyncError::from(classify_transport(error)))?;
                  charges.add_setup(table, cost);
                  let parsed: serde_json::Value = serde_json::from_slice(&raw)
-@@ -3826,24 +3858,6 @@
+@@ -3826,24 +3859,6 @@
  #[derive(Default)]
  struct Failures {
      entries: Vec<FailedEntry>,
@@ -1832,7 +1918,7 @@ diff -ruN old/src/sync.rs new/src/sync.rs
  }
  
  /// Whether `script`'s entry in shard `shard_id` is held out of this sync:
-@@ -4000,3 +4014,5 @@
+@@ -4000,3 +4015,5 @@
      })
  }
  

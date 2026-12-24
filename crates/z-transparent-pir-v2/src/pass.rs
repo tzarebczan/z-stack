@@ -766,6 +766,18 @@ impl Pass {
                     reason: "publication_profile".into(),
                 });
             }
+            let end = map
+                .shards
+                .last()
+                .map_or(0, |entry| entry.end_height)
+                .max(request.anchor.height);
+            if genesis == transparent_filter::MAINNET_GENESIS_DISPLAY
+                && !crate::schema::covers_mainnet(&geometry.schema, end)
+            {
+                return Ok(Status::Incomplete {
+                    reason: "publication_profile".into(),
+                });
+            }
             owned.point(0, genesis).await?;
             if !matches!(chain.is_accepted(0, genesis), Acceptance::Accepted) {
                 return Ok(Status::Incomplete {

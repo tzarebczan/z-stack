@@ -85,7 +85,23 @@ impl WalletStore for SharedStore {
         self.inner.borrow().set_identity()
     }
     fn bind_set(&mut self, identity: &SetIdentity) -> Result<(), StoreError> {
-        self.update(|state| state.bind_set(identity))
+        let upgrade = self
+            .set_identity()?
+            .is_some_and(|stored| stored.upgrades_to(identity));
+        if !upgrade {
+            return self.update(|state| state.bind_set(identity));
+        }
+        self.update(|state| {
+            state.restart_under(identity);
+            Ok(())
+        })?;
+        // The wallet keeps its projected history until a complete checkpoint
+        // replaces it, and accepts coverage that starts again from genesis.
+        *self.rewind.borrow_mut() = Some(Anchor {
+            height: 0,
+            hash: identity.genesis_hash.clone(),
+        });
+        Ok(())
     }
     fn anchor(&self) -> Result<Option<Anchor>, StoreError> {
         self.inner.borrow().anchor()
