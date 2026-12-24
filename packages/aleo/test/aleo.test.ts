@@ -816,7 +816,10 @@ describe("@z-stack/aleo RPC, records & transfers", () => {
           }
         },
       });
-    const run = async (proverFetch: typeof fetch) => {
+    const run = async (
+      proverFetch: typeof fetch,
+      { signal, maySubmit }: { signal?: AbortSignal; maySubmit?: () => boolean } = {},
+    ) => {
       const sdk = retryingSdk();
       const account = await deriveAleoAccountWithSdk(TEST_MNEMONIC, sdk);
       try {
@@ -828,6 +831,8 @@ describe("@z-stack/aleo RPC, records & transfers", () => {
           recipient: SECOND_ALEO_ADDRESS,
           amount: 1_000_000n,
           proverFetch,
+          signal,
+          maySubmit,
         });
         return "ok";
       } catch (error) {
@@ -867,6 +872,31 @@ describe("@z-stack/aleo RPC, records & transfers", () => {
     const happy = scripted([status(200)], okKey);
     assert.equal(await run(happy.fn), "ok");
     assert.ok(happy.seenHeaders.every((value) => value === "test"));
+
+    // The wallet locks while the prover's key is fetched, so nothing may be posted any more.
+    let locked = false;
+    const lock = () => {
+      locked = true;
+      return okKey();
+    };
+    const unlocked = { maySubmit: () => !locked };
+    const unsent = [status(200)];
+    assert.equal(await run(scripted(unsent, lock).fn, unlocked), "cancelled");
+    assert.equal(unsent.length, 1);
+    const stop = new AbortController();
+    const abort = () => {
+      stop.abort();
+      return okKey();
+    };
+    assert.equal(await run(scripted(unsent, abort).fn, { signal: stop.signal }), "cancelled");
+    assert.equal(unsent.length, 1);
+    // It locks before a retry: there is no further attempt, but the first one may have been broadcast.
+    locked = false;
+    let keys = 0;
+    const lockLater = () => (++keys === 2 ? lock() : okKey());
+    const retry = [status(500), status(200)];
+    assert.equal(await run(scripted(retry, lockLater).fn, unlocked), "submission_unknown");
+    assert.equal(retry.length, 1);
   });
 
   it("never reselects a private record that an unconfirmed transfer already spent", async () => {
