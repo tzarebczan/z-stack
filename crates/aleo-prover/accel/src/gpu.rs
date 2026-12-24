@@ -8,7 +8,7 @@
 use crate::{
     P64, geq,
     kernel::Kernel,
-    msm::{NEG, Packed, convert, invert},
+    msm::{EMPTY, NEG, Pt, invert, raw, store},
 };
 use core::{
     arch::wasm32::{memory_atomic_notify, memory_atomic_wait32},
@@ -16,7 +16,8 @@ use core::{
     sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering},
 };
 use rayon::prelude::*;
-use std::sync::{Mutex, MutexGuard};
+use snarkvm_curves::{AffineCurve, bls12_377::G1Affine};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 const IDLE: i32 = 0;
 const REQUESTED: i32 = 1;
@@ -26,6 +27,8 @@ const DONE: i32 = 2;
 #[repr(C)]
 pub struct Control {
     state: AtomicI32,
+    /// Changes with the points at `bases`, so that the same ones are not uploaded again.
+    bases_id: AtomicI32,
     bases: AtomicI32,
     bases_bytes: AtomicI32,
     index: AtomicI32,
@@ -37,6 +40,7 @@ pub struct Control {
 }
 static CONTROL: Control = Control {
     state: AtomicI32::new(IDLE),
+    bases_id: AtomicI32::new(0),
     bases: AtomicI32::new(0),
     bases_bytes: AtomicI32::new(0),
     index: AtomicI32::new(0),
@@ -79,11 +83,17 @@ pub fn enable(share: f64, always: bool) {
 
 pub fn disable() {
     ENABLED.store(false, Ordering::Relaxed);
+    *KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
 /// How many windows the GPU has done so far.
 pub fn windows() -> usize {
     WINDOWS.load(Ordering::Relaxed)
+}
+
+/// Takes back what the GPU did since there were `windows`, because it was of no use.
+pub fn discard(windows: usize) {
+    WINDOWS.store(windows, Ordering::Relaxed);
 }
 
 /// How long the GPU took for its last request.
@@ -112,13 +122,58 @@ pub fn turn(points: usize, windows: usize) -> Option<Turn> {
     (given > 0).then_some(Turn { shares, log: log as usize, windows: given.min(windows), of: windows })
 }
 
+/// An affine point: both coordinates reduced, in Montgomery form with a radix of 2^390.
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+struct Packed {
+    x: [u64; 6],
+    y: [u64; 6],
+}
+
+/// The points of the last request. Sums mostly run over the same part of the setup, or a shorter one with the same start.
+struct Kept {
+    from: usize,
+    /// Some of them, to tell whether other points have taken their place in memory.
+    samples: Vec<(usize, G1Affine)>,
+    packed: Arc<Vec<Packed>>,
+    id: i32,
+}
+static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+static NEXT_ID: AtomicI32 = AtomicI32::new(1);
+
+/// The points in the shader's form, and what `Control::bases_id` says of them.
+fn pack(bases: &[G1Affine]) -> (Arc<Vec<Packed>>, i32) {
+    const SAMPLES: usize = 64;
+    let mut kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let from = bases.as_ptr() as usize;
+    if let Some(kept) = &*kept {
+        let same = |(i, point): &(usize, G1Affine)| bases.get(*i).is_none_or(|base| base == point);
+        if kept.from == from && kept.packed.len() >= bases.len() && kept.samples.iter().all(same) {
+            return (kept.packed.clone(), kept.id);
+        }
+    }
+    *kept = None;
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let packed: Vec<_> = bases
+        .par_iter()
+        .with_min_len(1024)
+        .map(|p| [p.to_x_coordinate(), p.to_y_coordinate()].map(|v| (0..6).fold(raw(&v), |v, _| double(v))))
+        .map(|[x, y]| Packed { x, y })
+        .collect();
+    let packed = Arc::new(packed);
+    let step = bases.len().div_ceil(SAMPLES);
+    let samples = (0..bases.len()).step_by(step).map(|i| (i, bases[i])).collect();
+    *kept = Some(Kept { from, samples, packed: packed.clone(), id });
+    (packed, id)
+}
+
 /// X, Y, ZZ and ZZZ, with x = X / ZZ and y = Y / ZZZ, in Montgomery form with a radix of 2^390.
 type Sum = [[u64; 6]; 4];
 
 /// The GPU's part of a multiplication: all that it reads and writes, which stays put until it is done.
 pub struct Request {
     turn: Turn,
-    bases: Vec<Packed>,
+    bases: Arc<Vec<Packed>>,
     index: Vec<u32>,
     /// Where in `index` each task starts, and its length.
     tasks: Vec<[u32; 2]>,
@@ -128,16 +183,8 @@ pub struct Request {
 }
 
 /// Has the GPU start on `windows`, each given as indices sorted by bucket and the size of each bucket.
-pub fn request<K: Kernel>(turn: Turn, bases: &[Packed], windows: &[(Vec<u32>, Vec<u32>)]) -> Request {
-    let radix = to_gpu::<K>();
-    let bases: Vec<_> = bases
-        .par_iter()
-        .with_min_len(1024)
-        .map(|p| {
-            let [x, y] = convert::<K>(p.x, p.y, &radix);
-            Packed { x, y }
-        })
-        .collect();
+pub fn request(turn: Turn, bases: &[G1Affine], windows: &[(Vec<u32>, Vec<u32>)]) -> Request {
+    let (bases, id) = pack(bases);
     let index = windows.iter().flat_map(|(index, _)| index).copied().collect();
 
     // The longest tasks first: neighbours run in lockstep, so they should take equally long.
@@ -181,6 +228,7 @@ pub fn request<K: Kernel>(turn: Turn, bases: &[Packed], windows: &[(Vec<u32>, Ve
 
     let request = Request { turn, bases, index, sums: vec![Sum::default(); tasks.len()], tasks, parts };
     let address = |at: *const u8| at as usize as i32;
+    CONTROL.bases_id.store(id, Ordering::Relaxed);
     CONTROL.bases.store(address(request.bases.as_ptr().cast()), Ordering::Relaxed);
     CONTROL.bases_bytes.store(size_of_val(&request.bases[..]) as i32, Ordering::Relaxed);
     CONTROL.index.store(address(request.index.as_ptr().cast()), Ordering::Relaxed);
@@ -195,7 +243,7 @@ pub fn request<K: Kernel>(turn: Turn, bases: &[Packed], windows: &[(Vec<u32>, Ve
 
 /// What the GPU summed: points, and per window which of them make up its buckets.
 pub struct Sums {
-    pub points: Vec<Packed>,
+    pub points: Vec<Pt>,
     pub windows: Vec<(Vec<u32>, Vec<u32>)>,
 }
 
@@ -239,11 +287,6 @@ impl Request {
     }
 }
 
-/// The factor that takes the kernel's Montgomery form to the GPU's: `TO` does so for a radix of 2^384.
-fn to_gpu<K: Kernel>() -> [u64; 6] {
-    (0..6).fold(K::TO, |v, _| double(v))
-}
-
 /// The factor for the way back: `FROM` does so from a radix of 2^384.
 fn from_gpu<K: Kernel>() -> [u64; 6] {
     (0..6).fold(K::FROM, |v, _| halve(v))
@@ -285,7 +328,7 @@ fn halve(v: [u64; 6]) -> [u64; 6] {
 }
 
 /// Divides by the Zs, sharing one inversion per batch. `None` if one is zero.
-fn to_affine<K: Kernel>(sums: &[Sum]) -> Option<Vec<Packed>> {
+fn to_affine<K: Kernel>(sums: &[Sum]) -> Option<Vec<Pt>> {
     let factor = from_gpu::<K>();
     // The shader leaves values of up to 8 p.
     let reduced = |v: &[u64; 6]| (0..8).fold(*v, |v, _| reduce_once(v));
@@ -307,19 +350,19 @@ fn to_affine<K: Kernel>(sums: &[Sum]) -> Option<Vec<Packed>> {
                 cubes.push(zzz);
             }
             let mut inverse = invert::<K>(&acc)?;
-            let mut out = vec![Packed { x: [0; 6], y: [0; 6] }; sums.len()];
+            let mut out = vec![EMPTY; sums.len()];
             for i in (0..half).rev() {
                 let (a, b) = pair(i);
                 // 1 / ZZZ, and (ZZ / ZZZ)^2 = 1 / ZZ.
                 let cube = K::mul(&prefix[i], &inverse);
                 inverse = K::mul(&cubes[i], &inverse);
                 let square = K::sqr(&K::mul(&load(&a[2], &b[2]), &cube));
-                let [xa, xb] = K::pack(&K::mul(&load(&a[0], &b[0]), &square));
-                let [ya, yb] = K::pack(&K::mul(&load(&a[1], &b[1]), &cube));
-                if let Some(second) = out.get_mut(2 * i + 1) {
-                    *second = Packed { x: xb, y: yb };
+                let (x, y) = (K::mul(&load(&a[0], &b[0]), &square), K::mul(&load(&a[1], &b[1]), &cube));
+                let [first, second] = store::<K>(&x, &y);
+                out[2 * i] = first;
+                if let Some(slot) = out.get_mut(2 * i + 1) {
+                    *slot = second;
                 }
-                out[2 * i] = Packed { x: xa, y: ya };
             }
             Some(out)
         })

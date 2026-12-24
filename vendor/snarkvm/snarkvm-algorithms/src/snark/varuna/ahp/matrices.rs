@@ -25,7 +25,7 @@ use crate::{
     },
 };
 use snarkvm_fields::{Field, PrimeField};
-use snarkvm_utilities::{cfg_into_iter, serialize::*, timing_span};
+use snarkvm_utilities::{cfg_chunks_mut, cfg_into_iter, serialize::*, timing_span};
 
 use anyhow::{Result, anyhow, ensure};
 
@@ -223,6 +223,64 @@ pub(crate) fn matrix_evals<F: PrimeField>(
     })
 }
 
+/// [z-stack] What [`matrix_evals`] returns, but for `row_col`, without a copy of that and with every thread at work.
+pub(crate) fn matrix_evals_in_parallel<F: PrimeField>(
+    matrix: &Matrix<F>,
+    non_zero_domain: &EvaluationDomain<F>,
+    constraint_domain: &EvaluationDomain<F>,
+    variable_domain: &EvaluationDomain<F>,
+    input_domain: &EvaluationDomain<F>,
+) -> Result<MatrixEvals<F>> {
+    /// Rows, columns and values that a task fills in. Rows have two or three entries on average.
+    const CHUNK: usize = 1 << 11;
+    let _time = timing_span!("Computing row, col and val evals").entered();
+
+    let elements = |domain: &EvaluationDomain<F>| -> Vec<F> {
+        let mut elements = vec![F::one(); domain.size()];
+        cfg_chunks_mut!(elements, CHUNK).enumerate().for_each(|(chunk, elements)| {
+            let mut element = domain.group_gen.pow([(chunk * CHUNK) as u64]);
+            for slot in elements {
+                *slot = element;
+                element *= domain.group_gen;
+            }
+        });
+        elements
+    };
+    let (rows, columns) = (elements(constraint_domain), elements(variable_domain));
+    ensure!(matrix.len() <= rows.len(), "The matrix exceeds the constraint domain");
+
+    // Entries past the last one are at row 0 (1 in R_i) and column 0 (1 in C_i), with value 0.
+    let size = non_zero_domain.size();
+    let (mut row, mut col, mut row_col_val) = (vec![F::one(); size], vec![F::one(); size], vec![F::zero(); size]);
+    let mut tasks = Vec::with_capacity(matrix.len().div_ceil(CHUNK));
+    let mut rest = (&mut row[..], &mut col[..], &mut row_col_val[..]);
+    for (chunk, entries) in matrix.chunks(CHUNK).enumerate() {
+        let count = entries.iter().map(Vec::len).sum::<usize>();
+        ensure!(count <= rest.0.len(), "The matrix exceeds the non-zero domain");
+        let (row, col, val);
+        (row, rest.0) = rest.0.split_at_mut(count);
+        (col, rest.1) = rest.1.split_at_mut(count);
+        (val, rest.2) = rest.2.split_at_mut(count);
+        tasks.push((&rows[chunk * CHUNK..], entries, row, col, val));
+    }
+    cfg_into_iter!(tasks).try_for_each(|(rows, entries, row, col, val)| {
+        let mut k = 0;
+        for (entries, &r) in entries.iter().zip(rows) {
+            for (value, variable) in entries {
+                let c = columns[variable_domain.reindex_by_subdomain(input_domain, *variable)?];
+                row[k] = r;
+                col[k] = c;
+                val[k] = if value.is_one() { r * c } else { r * c * value };
+                k += 1;
+            }
+        }
+        anyhow::Ok(())
+    })?;
+
+    let on_domain = |evals| EvaluationsOnDomain::from_vec_and_domain(evals, *non_zero_domain);
+    Ok(MatrixEvals { row: on_domain(row), col: on_domain(col), row_col: None, row_col_val: on_domain(row_col_val) })
+}
+
 // TODO for debugging: add test that checks result of arithmetize_matrix(M).
 /// Contains information about the arithmetization of the matrices
 #[derive(Clone, Debug, CanonicalSerialize, CanonicalDeserialize, PartialEq, Eq)]
@@ -363,6 +421,16 @@ mod tests {
                 &variable_domain_elements,
             )
             .unwrap();
+            let parallel = matrix_evals_in_parallel(
+                &matrix,
+                &interpolation_domain,
+                &constraint_domain,
+                &variable_domain,
+                &input_domain,
+            )
+            .unwrap();
+            assert!(parallel.row == evals.row && parallel.col == evals.col);
+            assert!(parallel.row_col_val == evals.row_col_val);
             let dummy_id = CircuitId([0; 32]);
             let arith = MatrixArithmetization::new::<VarunaHidingMode>(&dummy_id, label, &evals).unwrap();
 

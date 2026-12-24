@@ -13,6 +13,10 @@ import type { AleoProgramSource } from "./prover-protocol";
 /** Attempts at broadcasting one transaction, and how long each may take. */
 const BROADCAST_ATTEMPTS = 3;
 const BROADCAST_MS = 30_000;
+const READ_ATTEMPTS = 3;
+const READ_MS = 30_000;
+/** Longer waits than this, in seconds, are for the caller to decide. */
+const MAX_RETRY_AFTER = 10;
 /** Answers that mean the network looked at a transaction and refused it. */
 const DEFINITE_REFUSALS = new Set([400, 401, 403, 404, 405, 413, 422]);
 const MAX_PROGRAMS = 32;
@@ -87,21 +91,54 @@ export function parseUsdcx(input: string): bigint {
   return micro;
 }
 
+/** Reads one answer, or fails if it takes too long. */
+async function get(
+  url: string,
+  fetchFn: FetchLike,
+  signal?: AbortSignal,
+): Promise<{ response: Response; text: string }> {
+  const limit = new AbortController();
+  const abort = () => limit.abort();
+  const timer = setTimeout(abort, READ_MS);
+  signal?.addEventListener("abort", abort, { once: true });
+  if (signal?.aborted) abort();
+  try {
+    const response = await fetchFn(url, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      signal: limit.signal,
+    });
+    return { response, text: response.ok ? await response.text() : "" };
+  } catch (error) {
+    if (limit.signal.aborted && !signal?.aborted) {
+      throw new AleoError("rpc_unavailable", error, `No answer in ${READ_MS / 1000} seconds`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+  }
+}
+
 async function fetchJsonOrNull<T>(
   url: string,
   fetchFn: FetchLike,
   signal?: AbortSignal,
 ): Promise<T | null> {
-  const res = await fetchFn(url, {
-    method: "GET",
-    headers: { Accept: "application/json" },
-    signal,
-  });
-  if (res.status === 404) return null;
-  if (!res.ok) {
-    throw new AleoError("rpc_unavailable", undefined, `HTTP ${res.status}`);
+  let { response, text } = await get(url, fetchFn, signal);
+  // A server that is busy says when to come back.
+  for (let attempt = 1; attempt < READ_ATTEMPTS; attempt++) {
+    const seconds = Number(response.headers.get("Retry-After") ?? Number.NaN);
+    const busy = response.status === 429 || response.status === 503;
+    if (!busy || !(seconds >= 0 && seconds <= MAX_RETRY_AFTER)) break;
+    await pause(1000 * Math.max(seconds, 0.25 * attempt), signal);
+    if (signal?.aborted) break;
+    ({ response, text } = await get(url, fetchFn, signal));
   }
-  const text = await res.text();
+  if (response.status === 404) return null;
+  if (!response.ok) {
+    throw new AleoError("rpc_unavailable", undefined, `HTTP ${response.status}`);
+  }
   if (!text.trim() || text.trim() === "null") return null;
   try {
     return JSON.parse(text) as T;
@@ -358,7 +395,14 @@ export class AleoRpcClient {
     options: { signal?: AbortSignal; mayContinue?: () => boolean } = {},
   ): Promise<void> {
     const { signal, mayContinue } = options;
-    const stopped = () => signal?.aborted === true || mayContinue?.() === false;
+    const stopped = () => {
+      try {
+        return signal?.aborted === true || mayContinue?.() === false;
+      } catch {
+        // Whoever cannot tell should not send.
+        return true;
+      }
+    };
     let failure: unknown;
     let seen = false;
     for (let attempt = 0; attempt < BROADCAST_ATTEMPTS; attempt++) {
@@ -430,14 +474,14 @@ export class AleoRpcClient {
       }
       const record = confirmed as Record<string, unknown>;
       const statusStr = String(record.status ?? "").toLowerCase();
-      if (statusStr === "rejected") {
+      const transaction = (record.transaction ?? {}) as { id?: unknown; type?: unknown };
+      const matches = transaction.id === transactionId;
+      // A rejected transaction leaves only its fee in the block, as a transaction with an ID of its own.
+      if (statusStr === "rejected" && (matches || transaction.type === "fee")) {
         return { transactionId, status: "rejected" };
       }
-      // Require an explicit accepted confirmation shape (status === "accepted" or transaction payload).
-      const hasTxPayload =
-        (typeof record.transaction === "object" && record.transaction !== null) ||
-        (typeof record.execution === "object" && record.execution !== null);
-      if (statusStr !== "accepted" && !hasTxPayload) {
+      // Anything else, such as an answer about another transaction, settles nothing.
+      if (statusStr !== "accepted" || !matches) {
         return { transactionId, status: "pending" };
       }
       const heightRaw =

@@ -22,11 +22,13 @@ static KEYS: LazyLock<RwLock<HashMap<[u8; 32], Vec<u8>>>> = LazyLock::new(Defaul
 /// Commitments in a verifying key: four for each of the three matrices.
 const COMMITMENTS: usize = 12;
 
-/// Remembers `key` for the next set-up of its circuit. The first key for a circuit stays.
+/// Remembers `key` for the next set-up of its circuit, unless another key for that circuit is known.
 pub fn insert<E: PairingEngine>(key: &CircuitVerifyingKey<E>) -> Result<()> {
     ensure!(key.circuit_commitments.len() == COMMITMENTS, "A verifying key has {COMMITMENTS} commitments");
     let bytes = key.to_bytes_le()?;
-    KEYS.write().unwrap().entry(key.id.0).or_insert(bytes);
+    let mut keys = KEYS.write().unwrap();
+    let known = keys.entry(key.id.0).or_insert_with(|| bytes.clone());
+    ensure!(*known == bytes, "Another verifying key is known for this circuit");
     Ok(())
 }
 

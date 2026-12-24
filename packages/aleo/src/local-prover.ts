@@ -29,7 +29,7 @@ export interface AleoLocalProver {
    * Builds the proving keys of a function and of those it calls, or of the proof that spent records exist
    * (`"inclusion"`). Proving does so too; doing it earlier makes the first proof faster.
    */
-  prepare(circuit: AleoCircuit | "inclusion"): Promise<void>;
+  prepare(circuit: AleoCircuit | "inclusion", call?: AleoProverCallOptions): Promise<void>;
   /** Keeps the prover's memory while it is idle, until the returned function is called. */
   keep(): () => void;
   /** Frees the prover's memory. The next call starts it again. */
@@ -110,6 +110,8 @@ const CALL_MS = 30 * 60_000;
 
 interface Job {
   message: ProverCall;
+  /** Changes if its worker is replaced. */
+  session: Session;
   resolve(value: never): void;
   reject(error: AleoError): void;
   onProgress?: (progress: AleoProverProgress) => void;
@@ -146,8 +148,11 @@ export function createAleoLocalProver(options: AleoLocalProverOptions): AleoLoca
   let nextId = 0;
   let idle: ReturnType<typeof setTimeout> | undefined;
   let keepers = 0;
-  /** The largest circuits asked for so far. */
+  /** The largest circuits prepared for so far. */
   let setupExponent = 0;
+  /** What `load` was given, in order, for a worker that takes over from another. */
+  const programsSoFar = new Map<string, AleoProgramSource>();
+  const keysSoFar = new Set<string>();
 
   const end = (which: Session, error: AleoError) => {
     if (which.closed) return;
@@ -206,15 +211,15 @@ export function createAleoLocalProver(options: AleoLocalProverOptions): AleoLoca
       const abort = () => {
         settled();
         reject(new AleoError("cancelled"));
-        if (to.running?.job !== job) to.queue = to.queue.filter((queued) => queued !== job);
+        const { session: current } = job;
+        if (current.running?.job !== job) current.queue = current.queue.filter((queued) => queued !== job);
         // A proof cannot be interrupted, only ended with its worker. Other calls are short.
-        else if (message.call === "prove") {
-          end(to, new AleoError("local_proving_failed", undefined, "Another call was cancelled"));
-        }
+        else if (message.call === "prove") replace(current);
       };
       const settled = () => signal?.removeEventListener("abort", abort);
       const job: Job = {
         message,
+        session: to,
         resolve: (value) => (settled(), resolve(value)),
         reject: (error) => (settled(), reject(error)),
         onProgress,
@@ -224,7 +229,29 @@ export function createAleoLocalProver(options: AleoLocalProverOptions): AleoLoca
       next(to);
     });
 
-  const open = (): Session => {
+  /** Ends the running call with its worker. The calls that wait go to a new one. */
+  const replace = (old: Session) => {
+    const { queue } = old;
+    old.queue = [];
+    end(old, new AleoError("cancelled"));
+    if (queue.length === 0) return;
+    try {
+      const fresh = open(old.setupExponent);
+      const programs = [...programsSoFar.values()];
+      const verifyingKeys = [...keysSoFar];
+      post(fresh, { call: "load", programs, verifyingKeys }).then(
+        () => [...programsSoFar.keys(), ...keysSoFar].forEach((loaded) => fresh.loaded.add(loaded)),
+        // The calls that need them say so.
+        () => undefined,
+      );
+      for (const job of queue) job.session = fresh;
+      fresh.queue.push(...queue);
+    } catch (error) {
+      for (const job of queue) job.reject(error as AleoError);
+    }
+  };
+
+  const open = (exponent = setupExponent || MAX_EXPONENT): Session => {
     if (session) return session;
     let worker: Worker;
     try {
@@ -238,7 +265,7 @@ export function createAleoLocalProver(options: AleoLocalProverOptions): AleoLoca
       started: Promise.resolve({ threads, gpu: false }),
       waiting: new Set(),
       loaded: new Set(),
-      setupExponent: setupExponent || MAX_EXPONENT,
+      setupExponent: exponent,
     };
     worker.onmessage = ({ data }: MessageEvent<ProverMessage>) => {
       if (created.running?.id !== data.id) return;
@@ -286,26 +313,27 @@ export function createAleoLocalProver(options: AleoLocalProverOptions): AleoLoca
   };
 
   /** Waits for the start, which goes on as long as anyone does. */
-  const start = async (call: AleoProverCallOptions = {}): Promise<Session> => {
+  const start = async (call: AleoProverCallOptions = {}, exponent?: number): Promise<Session> => {
     const { signal } = call;
     if (signal?.aborted) throw new AleoError("cancelled");
-    const current = open();
+    const current = open(exponent);
     const waiting = { ...call };
     current.waiting.add(waiting);
-    if (current.progress) call.onProgress?.(current.progress);
     let abort = () => {};
     const cancelled = new Promise<never>((_, reject) => {
       abort = () => reject(new AleoError("cancelled"));
       signal?.addEventListener("abort", abort, { once: true });
     });
     try {
+      if (current.progress) call.onProgress?.(current.progress);
       await Promise.race([current.started, cancelled]);
       return current;
     } finally {
       signal?.removeEventListener("abort", abort);
       current.waiting.delete(waiting);
       const starting = current.running?.job.message.call === "start";
-      if (starting && current.waiting.size === 0 && keepers === 0) end(current, new AleoError("cancelled"));
+      const unwanted = current.waiting.size === 0 && current.queue.length === 0 && keepers === 0;
+      if (starting && unwanted) end(current, new AleoError("cancelled"));
     }
   };
 
@@ -315,14 +343,14 @@ export function createAleoLocalProver(options: AleoLocalProverOptions): AleoLoca
   return {
     async warmUp(call = {}) {
       const wanted = Math.min(call.setupExponent ?? MAX_EXPONENT, MAX_EXPONENT);
-      setupExponent = Math.max(setupExponent, wanted);
-      const current = await start(call);
+      const current = await start(call, wanted);
       if (current.setupExponent < wanted) {
         await post(current, { call: "setup", setupExponent: wanted }, call).catch((error: AleoError) => {
           throw error.code === "cancelled" ? error : new AleoError("local_proving_unavailable", error, error.detail);
         });
         current.setupExponent = Math.max(current.setupExponent, wanted);
       }
+      setupExponent = Math.max(setupExponent, wanted);
       return current.started;
     },
     async load(programs, verifyingKeys = [], call = {}) {
@@ -333,11 +361,13 @@ export function createAleoLocalProver(options: AleoLocalProverOptions): AleoLoca
       if (newPrograms.length === 0 && newKeys.length === 0) return;
       call.onProgress?.({ stage: "preparing" });
       await post(current, { call: "load", programs: newPrograms, verifyingKeys: newKeys }, call);
+      for (const program of newPrograms) programsSoFar.set(nameOf(program), program);
+      for (const key of newKeys) keysSoFar.add(key);
       for (const loaded of [...newPrograms.map(nameOf), ...newKeys]) current.loaded.add(loaded);
     },
     quote: (authorization, height, call) => request({ call: "quote", authorization, height }, call),
     prove: (proof, call) => request({ call: "prove", request: proof }, call),
-    prepare: (circuit) => request({ call: "prepare", circuit }),
+    prepare: (circuit, call) => request({ call: "prepare", circuit }, call),
     keep() {
       keepers++;
       clearTimeout(idle);

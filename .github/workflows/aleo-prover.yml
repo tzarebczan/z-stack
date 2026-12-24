@@ -46,7 +46,7 @@ jobs:
 
   browser:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
       Z_STACK_WASM_MT_TOOLCHAIN: nightly-2026-09-22
     steps:
@@ -76,9 +76,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium
       - run: node scripts/fetch-aleo-setup.mjs
-      - name: Build the fastest and the most compatible browser build
-        run: node scripts/build-aleo-prover.mjs relaxed simd-single
+      - name: Build all browser builds
+        run: node scripts/build-aleo-prover.mjs
       - name: Compare the arithmetic with snarkVM's, and prove a transfer in Chromium with threads and GPU
         run: node scripts/test-aleo-prover.mjs relaxed --gpu
-      - name: Prove it on one thread
-        run: node scripts/test-aleo-prover.mjs simd-single --skip-arithmetic
+      - name: Prove it with the other builds, on one thread and without relaxed SIMD
+        run: |
+          for build in simd relaxed-single simd-single; do
+            node scripts/test-aleo-prover.mjs "$build" --skip-arithmetic
+          done

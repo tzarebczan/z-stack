@@ -27,14 +27,13 @@ use crate::{
         Matrix,
         SNARKMode,
         ahp::matrices::MatrixEvals,
-        matrices::{MatrixArithmetization, matrix_evals},
+        matrices::{MatrixArithmetization, matrix_evals_in_parallel},
     },
 };
 use anyhow::{Result, anyhow};
 use hex::FromHex;
 use snarkvm_fields::PrimeField;
-use rayon::prelude::*;
-use snarkvm_utilities::{SerializationError, cfg_into_iter, serialize::*};
+use snarkvm_utilities::{SerializationError, serialize::*};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Ord, PartialOrd, CanonicalSerialize, CanonicalDeserialize)]
 pub struct CircuitId(pub [u8; 32]);
@@ -147,11 +146,11 @@ impl<F: PrimeField, SM: SNARKMode> Circuit<F, SM> {
         let mut iters = Vec::with_capacity(3);
         // [z-stack] See `prune_row_col_evals`.
         let computed = match self.a_arith.row.evaluations.is_empty() {
-            true => Some(self.compute_matrix_evals()?),
+            true => Some((0..3).map(|matrix| self.compute_matrix_evals(matrix)).collect::<Result<Vec<_>>>()?),
             false => None,
         };
         let [a, b, c] = match &computed {
-            Some([a, b, c]) => [a, b, c],
+            Some(evals) => [&evals[0], &evals[1], &evals[2]],
             None => [&self.a_arith, &self.b_arith, &self.c_arith],
         };
         for (label, evals) in [("a", a), ("b", b), ("c", c)] {
@@ -175,24 +174,18 @@ impl<F: PrimeField, SM: SNARKMode> Circuit<F, SM> {
         }
     }
 
-    /// [z-stack] The arithmetization of the three matrices, for a circuit without its own.
-    pub(crate) fn compute_matrix_evals(&self) -> Result<[MatrixEvals<F>; 3]> {
+    /// [z-stack] The arithmetization of a matrix, counted from A, for a circuit without its own. Lacks `row_col`.
+    pub(crate) fn compute_matrix_evals(&self, matrix: usize) -> Result<MatrixEvals<F>> {
         let domain = |size| EvaluationDomain::<F>::new(size).ok_or_else(|| anyhow!("The circuit is too large"));
         let info = &self.index_info;
-        let variable_domain = domain(info.num_public_and_private_variables)?;
-        let input_domain = domain(info.num_public_inputs)?;
-        let rows = domain(info.num_constraints)?.elements().collect::<Vec<_>>();
-        let columns = variable_domain.elements().collect::<Vec<_>>();
-        let matrices = [(&self.a, &self.a_arith), (&self.b, &self.b_arith), (&self.c, &self.c_arith)];
-        let evals = cfg_into_iter!(matrices)
-            .map(|(matrix, arith)| {
-                let mut evals =
-                    matrix_evals(matrix, &arith.row.domain(), &variable_domain, &input_domain, &rows, &columns)?;
-                evals.row_col = None;
-                Ok(evals)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(evals.try_into().unwrap())
+        let (matrix, arith) = [(&self.a, &self.a_arith), (&self.b, &self.b_arith), (&self.c, &self.c_arith)][matrix];
+        matrix_evals_in_parallel(
+            matrix,
+            &arith.row.domain(),
+            &domain(info.num_constraints)?,
+            &domain(info.num_public_and_private_variables)?,
+            &domain(info.num_public_inputs)?,
+        )
     }
 }
 

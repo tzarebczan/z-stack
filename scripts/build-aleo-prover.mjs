@@ -125,9 +125,17 @@ function licences(packageName, args) {
     { cwd: crate, encoding: "utf8", maxBuffer: 1 << 26 },
   );
   const used = new Set(tree.split("\n").map((line) => line.split(" ").slice(0, 2).join("@").replace("@v", "@")));
+  // With the features of every build, or their crates would be missing here.
   const metadata = JSON.parse(
-    execFileSync("cargo", ["metadata", "--locked", "--format-version", "1", "--filter-platform", "wasm32-unknown-unknown"], { cwd: crate, encoding: "utf8", maxBuffer: 1 << 28 }),
+    execFileSync(
+      "cargo",
+      ["metadata", "--locked", "--features", "multicore", "--format-version", "1", "--filter-platform", "wasm32-unknown-unknown"],
+      { cwd: crate, encoding: "utf8", maxBuffer: 1 << 28 },
+    ),
   );
+  for (const name of used) {
+    if (name && !metadata.packages.some((found) => name === `${found.name}@${found.version}`)) throw new Error(`No licence found for ${name}`);
+  }
   const texts = new Map();
   for (const found of metadata.packages) {
     const name = `${found.name}@${found.version}`;

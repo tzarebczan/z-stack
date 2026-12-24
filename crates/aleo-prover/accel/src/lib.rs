@@ -65,7 +65,7 @@ pub fn fused() -> bool {
 /// Below this many terms the scalar code keeps up.
 const MIN_TERMS: usize = 256;
 
-/// The sum of `scalars[i] * bases[i]`, or `None` if the sum is small or a base is the identity, which the packed form
+/// The sum of `scalars[i] * bases[i]`, or `None` if the sum is small or a base is the identity, which the kernels
 /// cannot hold.
 pub fn msm_g1(bases: &[G1Affine], scalars: &[BigInteger256]) -> Option<G1Projective> {
     if scalars.len() < MIN_TERMS {
@@ -73,8 +73,8 @@ pub fn msm_g1(bases: &[G1Affine], scalars: &[BigInteger256]) -> Option<G1Project
     }
     match choice() {
         #[cfg(target_feature = "relaxed-simd")]
-        Choice::Fma => msm::msm_affine::<kernel::Fma>(bases, scalars),
-        _ => msm::msm_affine::<kernel::Int>(bases, scalars),
+        Choice::Fma => msm::msm::<kernel::Fma>(bases, scalars),
+        _ => msm::msm::<kernel::Int>(bases, scalars),
     }
 }
 

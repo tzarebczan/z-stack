@@ -524,6 +524,30 @@ describe("the prover's worker", () => {
     assert.equal(FakeWorker.all.length, 2);
   });
 
+  it("hands the calls that wait to a new worker when a running proof is cancelled", async () => {
+    const request = { authorization: "", fee: "", height: 1, statePaths: [] };
+    const local = create(({ call }) => (call === "prove" ? undefined : { result: { of: call } }));
+    await local.warmUp({ setupExponent: 17 });
+    await local.load([{ source: "program a.aleo;", edition: 0 }], ["verifier1a"]);
+    const [cancel, other] = [new AbortController(), new AbortController()];
+    const proof = local.prove(request, { signal: cancel.signal });
+    const waiting = local.quote("a", 1);
+    const alsoCancelled = local.quote("b", 1, { signal: other.signal });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    cancel.abort();
+    other.abort();
+    await assert.rejects(proof, failsWith("cancelled"));
+    await assert.rejects(alsoCancelled, failsWith("cancelled"));
+    assert.deepEqual(await waiting, { of: "quote" });
+    const [old, fresh] = FakeWorker.all;
+    assert.ok(old!.terminated);
+    assert.deepEqual(fresh!.calls.map(({ call }) => call), ["start", "load", "quote"]);
+    assert.equal((fresh!.calls[0] as never as { options: { setupExponent: number } }).options.setupExponent, 17);
+    await local.load([{ source: "program a.aleo;", edition: 0 }], ["verifier1a"]);
+    assert.equal(fresh!.calls.length, 3);
+    local.dispose();
+  });
+
   it("says why a browser cannot prove", () => {
     globalThis.Worker ??= class {} as never;
     assert.equal(aleoLocalProvingObstacle({}), null);

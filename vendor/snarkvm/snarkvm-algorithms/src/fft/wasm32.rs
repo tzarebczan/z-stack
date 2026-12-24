@@ -2,7 +2,7 @@
 
 use core::any::TypeId;
 use snarkvm_curves::bls12_377::Fr;
-use snarkvm_fields::{FftField, Field, One};
+use snarkvm_fields::{FftField, Field};
 
 /// Whether transforms of `len` values of type `T` are vectorized.
 ///
@@ -12,10 +12,10 @@ pub(super) fn is_vectorized<T: 'static, F: 'static>(len: usize) -> bool {
     len >= aleo_accel::MIN_TRANSFORM && TypeId::of::<T>() == TypeId::of::<Fr>() && TypeId::of::<F>() == TypeId::of::<Fr>()
 }
 
-/// Like the host path's, the inverse is not yet divided by the size.
-pub(super) fn transform<T: 'static, F: FftField>(values: &mut [T], root: F, inverse: bool) {
-    let root = scalar(root);
-    aleo_accel::transform(scalars(values), root, inverse.then(Fr::one));
+/// The forward transform, or the inverse, which multiplies its results by a factor. The one that undoes the forward
+/// transform is the inverse of the size.
+pub(super) fn transform<T: 'static, F: FftField>(values: &mut [T], root: F, inverse: Option<F>) {
+    aleo_accel::transform(scalars(values), scalar(root), inverse.map(scalar));
 }
 
 /// Multiplies element `i` by `factor * base^i`.

@@ -37,25 +37,29 @@ fn layers<K: FrKernel>(log: usize, root: Fr) -> Vec<Layer<K>> {
     for k in (0..log).rev() {
         roots[k] = roots[k + 1].square();
     }
-    let find = |tables: &[Option<(Fr, Layer<K>)>]| -> Option<Vec<_>> {
-        (0..=log)
-            .map(|k| tables.get(k)?.as_ref().filter(|(root, _)| *root == roots[k]).map(|(_, layer)| layer.clone()))
-            .collect()
+    let known: Vec<Option<Layer<K>>> = {
+        let tables = K::tables().read().unwrap();
+        let of =
+            |k: usize| tables.get(k)?.as_ref().filter(|(root, _)| *root == roots[k]).map(|(_, layer)| layer.clone());
+        (0..=log).map(of).collect()
     };
-    if let Some(layers) = find(&K::tables().read().unwrap()) {
-        return layers;
+    if known.iter().all(Option::is_some) {
+        return known.into_iter().flatten().collect();
     }
     // Made without holding the lock: a worker that blocks on it could be the one its holder waits for.
-    let made: Vec<_> =
-        roots.iter().enumerate().map(|(k, root)| (*root, Arc::new(powers::<K>(*root, (1 << k) / 2)))).collect();
+    let layers: Vec<_> = known
+        .into_iter()
+        .enumerate()
+        .map(|(k, layer)| layer.unwrap_or_else(|| Arc::new(powers::<K>(roots[k], (1 << k) / 2))))
+        .collect();
     let mut tables = K::tables().write().unwrap();
     if tables.len() <= log {
         tables.resize_with(log + 1, || None);
     }
-    for (slot, made) in tables.iter_mut().zip(&made) {
-        *slot = Some(made.clone());
+    for (slot, made) in tables.iter_mut().zip(roots.into_iter().zip(&layers)) {
+        *slot = Some((made.0, made.1.clone()));
     }
-    made.into_iter().map(|(_, layer)| layer).collect()
+    layers
 }
 
 fn powers<K: FrKernel>(root: Fr, count: usize) -> Vec<K::Twiddle> {

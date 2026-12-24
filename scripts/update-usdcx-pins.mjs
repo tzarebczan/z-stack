@@ -67,10 +67,14 @@ async function add(id) {
   }
   for (const [, imported] of source.matchAll(/^\s*import\s+([a-z][a-z0-9_]*\.aleo)\s*;/gm)) await add(imported);
   const functions = {};
+  // An amendment replaces verifying keys, and leaves the source and the edition as they are.
+  const { amendment_count: amendments } = await get(`/program/${id}/amendment_count`);
+  assert.ok(Number.isInteger(amendments));
   if (id === USDCX) {
     // A call into another program would be proven too, and need its key as well.
     assert.ok(!/^\s*call\s/m.test(source), `${id} calls other functions now`);
-    const deployment = await get(`/transaction/${await get(`/find/transactionID/deployment/${id}`)}`);
+    const latest = amendments > 0 ? `${id}/${edition}/${amendments - 1}` : id;
+    const deployment = await get(`/transaction/${await get(`/find/transactionID/deployment/${latest}`)}`);
     const keys = new Map(deployment.deployment.verifying_keys.map(([name, [key]]) => [name, key]));
     for (const name of FUNCTIONS) {
       const verifyingKey = keys.get(name);
@@ -78,6 +82,8 @@ async function add(id) {
       functions[name] = { verifyingKey, setupExponent: setupExponent(verifyingKey) };
     }
   }
+  // An upgrade in the meantime would mix two versions.
+  assert.equal(await get(`/program/${id}/latest_edition`), edition, `${id} is being upgraded`);
   pins[id] = { edition, sha256: createHash("sha256").update(source).digest("hex"), functions };
 }
 await add(USDCX);

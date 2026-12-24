@@ -19,7 +19,6 @@ use crate::{
         EvaluationDomain,
         Evaluations,
         domain::{FFTPrecomputation, IFFTPrecomputation},
-        polynomial::PolyMultiplier,
     },
     polycommit::sonic_pc::{LabeledPolynomial, PolynomialInfo, PolynomialLabel},
     snark::varuna::{
@@ -38,12 +37,14 @@ use crate::{
     },
 };
 use snarkvm_fields::PrimeField;
-use snarkvm_utilities::{ExecutionPool, timing_span};
+use snarkvm_utilities::{ExecutionPool, cfg_iter_mut, timing_span};
 
 use anyhow::{Result, ensure};
 use itertools::Itertools;
 use rand::Rng;
 use std::collections::BTreeMap;
+
+use rayon::prelude::*;
 
 struct LinevalInstance<F: PrimeField> {
     h_1_i: DensePolynomial<F>,
@@ -92,7 +93,13 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         )
         .map_err(AHPError::AnyhowError)?;
 
-        let assignments = Self::calculate_assignments(&mut state)?;
+        // [z-stack] Later versions computed what these are for in the round before.
+        let assignments = match varuna_version {
+            VarunaVersion::V1 => Self::calculate_assignments(&mut state)?,
+            VarunaVersion::V2 | VarunaVersion::V3 => {
+                state.circuit_specific_states.keys().map(|circuit| (circuit.id, vec![])).collect()
+            }
+        };
         let matrices = Self::matrices(&state); // [z-stack]
 
         let (h_1, x_g_1_sum, msg) = Self::calculate_lineval_sumcheck_witness(
@@ -193,7 +200,8 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
             let ifft_precomputation = &circuit.ifft_precomputation;
 
             // Iterate for each instance in the batch.
-            for (instance_combiner, assignment) in itertools::izip!(instance_combiners, assignments_i) {
+            for (instance, instance_combiner) in instance_combiners.iter().enumerate() {
+                let assignment = assignments_i.get(instance);
                 // Destructure the optional z_m_at_alpha_polys to a vector of optional
                 // DensePolynomials.
                 let z_m_at_alpha_for_circuit = match &mut circuit_specific_state.z_m_at_alpha_polys {
@@ -215,14 +223,14 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
                     job_pool.add_job(move || match varuna_version {
                         VarunaVersion::V1 => {
                             let l_at_alpha = constraint_domain.evaluate_all_lagrange_coefficients(*alpha);
+                            let assignment = assignment.ok_or_else(|| anyhow::anyhow!("Expected an assignment"))?;
                             let z_m_at_alpha = Self::calculate_lineval_sumcheck_instance_witness(
                                 label,
-                                &l_at_alpha,
+                                Self::matrix_at_alpha(&l_at_alpha, variable_domain, matrix)?,
                                 variable_domain,
                                 fft_precomputation,
                                 ifft_precomputation,
-                                assignment,
-                                matrix,
+                                &Self::assignment_evals(assignment, variable_domain, fft_precomputation)?,
                             )?;
                             Self::calculate_lineval_sumcheck_instance_witness_polys(
                                 label,
@@ -329,16 +337,32 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         state.circuit_specific_states.iter().map(matrices).collect()
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(in crate::snark::varuna) fn calculate_lineval_sumcheck_instance_witness(
-        matrix_label: &str,
-        l_at_alpha: &[F],
+    /// [z-stack] The domain for products of two polynomials over the variable domain.
+    fn product_domain(variable_domain: &EvaluationDomain<F>) -> Result<EvaluationDomain<F>> {
+        EvaluationDomain::new(2 * variable_domain.size()).ok_or_else(|| anyhow::anyhow!("The circuit is too large"))
+    }
+
+    /// [z-stack] The assignment over the domain for products, which upstream computes again for each matrix.
+    pub(in crate::snark::varuna) fn assignment_evals(
+        assignment: &DensePolynomial<F>,
         variable_domain: &EvaluationDomain<F>,
         fft_precomputation: &FFTPrecomputation<F>,
-        ifft_precomputation: &IFFTPrecomputation<F>,
-        assignment: &DensePolynomial<F>,
+    ) -> Result<Vec<F>> {
+        ensure!(assignment.coeffs.len() <= variable_domain.size(), "The assignment exceeds its domain");
+        let domain = Self::product_domain(variable_domain)?;
+        let mut evals = Vec::with_capacity(domain.size());
+        evals.extend_from_slice(&assignment.coeffs);
+        evals.resize(domain.size(), F::zero());
+        domain.out_order_fft_in_place_with_pc(&mut evals, fft_precomputation);
+        Ok(evals)
+    }
+
+    /// [z-stack] The first half of what upstream has in one function with the next, so that matrices can be done together.
+    pub(in crate::snark::varuna) fn matrix_at_alpha(
+        l_at_alpha: &[F],
+        variable_domain: &EvaluationDomain<F>,
         matrix: &MatrixOnDomain<'_, F>,
-    ) -> Result<DensePolynomial<F>> {
+    ) -> Result<Vec<F>> {
         // Let C = variable_domain
         // Let R = constraint_domain
         // Let K = non_zero_domain
@@ -348,7 +372,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         // [z-stack] We do this by scattering the sparse matrix M, where upstream iterates over its transpose
         // Instead of calculating L^C_col(κ)(c), we add val(k)*L^R_row(α) where we know
         // L^C_col(k)(X) will be 1
-        let m_at_alpha_evals_time = timing_span!("Compute m_at_alpha_evals", matrix = %matrix_label).entered();
+        let _m_at_alpha_evals_time = timing_span!("Compute m_at_alpha_evals").entered();
         let mut m_at_alpha_evals = vec![F::zero(); variable_domain.size()];
         for (row, l_at_alpha) in matrix.matrix.iter().zip(l_at_alpha) {
             for (val, column) in row {
@@ -356,19 +380,28 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
                 m_at_alpha_evals[variable_domain.reindex_by_subdomain(&matrix.input_domain, *column)?] += term;
             }
         }
-        drop(m_at_alpha_evals_time);
+        Ok(m_at_alpha_evals)
+    }
 
-        let z_m_at_alpha_time = timing_span!("Compute z_m_at_alpha", matrix = %matrix_label).entered();
-        let m_at_alpha = Evaluations::from_vec_and_domain(m_at_alpha_evals, *variable_domain)
-            .interpolate_with_pc(ifft_precomputation);
-        let mut multiplier = PolyMultiplier::new();
-        multiplier.add_precomputation(fft_precomputation, ifft_precomputation);
-        multiplier.add_polynomial(m_at_alpha, "m_at_alpha");
-        multiplier.add_polynomial_ref(assignment, "assignment");
-        let z_m_at_alpha = multiplier.multiply().unwrap();
-        drop(z_m_at_alpha_time);
-
-        Ok(z_m_at_alpha)
+    /// [z-stack] Takes what [`Self::matrix_at_alpha`] and [`Self::assignment_evals`] return.
+    pub(in crate::snark::varuna) fn calculate_lineval_sumcheck_instance_witness(
+        matrix_label: &str,
+        m_at_alpha_evals: Vec<F>,
+        variable_domain: &EvaluationDomain<F>,
+        fft_precomputation: &FFTPrecomputation<F>,
+        ifft_precomputation: &IFFTPrecomputation<F>,
+        assignment_evals: &[F],
+    ) -> Result<DensePolynomial<F>> {
+        let _z_m_at_alpha_time = timing_span!("Compute z_m_at_alpha", matrix = %matrix_label).entered();
+        let domain = Self::product_domain(variable_domain)?;
+        let mut product = Evaluations::from_vec_and_domain(m_at_alpha_evals, *variable_domain)
+            .interpolate_with_pc(ifft_precomputation)
+            .coeffs;
+        product.resize(domain.size(), F::zero());
+        domain.out_order_fft_in_place_with_pc(&mut product, fft_precomputation);
+        cfg_iter_mut!(product, 1_000).zip_eq(assignment_evals).for_each(|(a, b)| *a *= b);
+        domain.out_order_ifft_in_place_with_pc(&mut product, ifft_precomputation);
+        Ok(DensePolynomial::from_coefficients_vec(product))
     }
 
     fn calculate_lineval_sumcheck_instance_witness_polys(

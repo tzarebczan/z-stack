@@ -236,11 +236,12 @@ export async function executeLocalProgram(options: {
   } finally {
     signal?.removeEventListener("abort", abort);
     ending.abort();
-    release();
-    try {
-      sdkAccount?.free?.();
-    } catch {
-      // As above.
+    for (const cleanUp of [release, () => sdkAccount?.free?.()]) {
+      try {
+        cleanUp();
+      } catch {
+        // As above.
+      }
     }
   }
 }
@@ -285,7 +286,7 @@ export async function prepareLocalProgram(options: {
       prover.warmUp({ setupExponent: exponent, signal, onProgress: options.onProgress }),
     ]);
     checkCancelled();
-    await prover.load([...programs.values()], verifyingKeys);
+    await prover.load([...programs.values()], verifyingKeys, { signal });
     // One at a time, so that a transfer gets its turn in between.
     const steps: (AleoCircuit | "inclusion")[] = [
       { program: "credits.aleo", function: "fee_public" },
@@ -294,7 +295,7 @@ export async function prepareLocalProgram(options: {
     if (options.spendsRecords) steps.unshift("inclusion");
     for (const step of steps) {
       checkCancelled();
-      await prover.prepare(step);
+      await prover.prepare(step, { signal });
     }
   } catch (error) {
     stop();

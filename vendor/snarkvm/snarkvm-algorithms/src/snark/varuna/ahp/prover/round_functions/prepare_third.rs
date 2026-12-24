@@ -24,13 +24,15 @@ use crate::{
     },
 };
 use snarkvm_fields::PrimeField;
-use snarkvm_utilities::timing_span;
+use snarkvm_utilities::{cfg_into_iter, timing_span};
 use std::sync::Arc;
 
 use anyhow::Result;
 use itertools::Itertools;
 use rand::Rng;
 use std::collections::{BTreeMap, VecDeque};
+
+use rayon::prelude::*;
 
 struct LinevalPrepInstance<F: PrimeField> {
     z_m_at_alpha: DensePolynomial<F>,
@@ -92,7 +94,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
             .collect_vec();
 
         // Compute lineval sumcheck witnesses
-        let mut job_pool = crate::LargeJobs::with_capacity(total_instances * 3); // [z-stack]
+        let mut job_pool = crate::LargeJobs::with_capacity(total_instances); // [z-stack]
         // Iterate for each circuit in the batch.
         anyhow::ensure!(
             state.circuit_specific_states.len() == fft_precomputations.len(),
@@ -129,34 +131,35 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
 
             // Iterate for each instance in the batch.
             for assignment in assignments_i {
-                // Iterate for each R1CS matrix corresponding to the circuit and instance.
-                for label in matrix_labels {
-                    let matrix = &matrices_i[label];
-                    let l_at_alpha = l_at_alpha.clone();
-                    job_pool.add_job(move || {
+                let l_at_alpha = l_at_alpha.clone();
+                // [z-stack] One job for the three matrices, which share the evaluations of the assignment.
+                job_pool.add_job(move || {
+                    let variable_domain = &circuit_specific_state.variable_domain;
+                    let at_alpha: Vec<_> = cfg_into_iter!(matrix_labels)
+                        .map(|label| Self::matrix_at_alpha(&l_at_alpha, variable_domain, &matrices_i[label]))
+                        .collect::<Result<_>>()?;
+                    let assignment_evals = Self::assignment_evals(assignment, variable_domain, precomp.0)?;
+                    let mut instances = Vec::with_capacity(3);
+                    for (label, m_at_alpha) in matrix_labels.into_iter().zip_eq(at_alpha) {
                         let z_m_at_alpha = Self::calculate_lineval_sumcheck_instance_witness(
                             label,
-                            &l_at_alpha,
-                            &circuit_specific_state.variable_domain,
+                            m_at_alpha,
+                            variable_domain,
                             precomp.0,
                             precomp.1,
-                            assignment,
-                            matrix,
+                            &assignment_evals,
                         )?;
                         // sum_{h in H} f(h) = n*(c_0 + c_n) for deg(p) < 2n, where c_0 and c_n are the
                         // coeffs of f at degree 0 and n, resp. and in [0, 2n-2]
                         // only k=0 and k=n are multiples of n. Avoids an O(n log n) FFT.
-                        let n = circuit_specific_state.variable_domain.size_as_field_element;
+                        let n = variable_domain.size_as_field_element;
                         let c_0 = z_m_at_alpha.coeffs.first().copied().unwrap_or_default();
-                        let c_n = z_m_at_alpha
-                            .coeffs
-                            .get(circuit_specific_state.variable_domain.size())
-                            .copied()
-                            .unwrap_or_default();
+                        let c_n = z_m_at_alpha.coeffs.get(variable_domain.size()).copied().unwrap_or_default();
                         let sum = n * (c_0 + c_n);
-                        Ok((circuit, LinevalPrepInstance { z_m_at_alpha, sum }))
-                    });
-                }
+                        instances.push((circuit, LinevalPrepInstance { z_m_at_alpha, sum }));
+                    }
+                    Ok(instances)
+                });
             }
         }
 
@@ -164,7 +167,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         let mut circuit_index = 0;
         let mut instances_seen = 0;
         for (i, ((circuit_a, lineval_a), (circuit_b, lineval_b), (circuit_c, lineval_c))) in
-            job_pool.execute_all().into_iter().collect::<Result<Vec<_>>>()?.into_iter().tuples().enumerate()
+            job_pool.execute_all().into_iter().collect::<Result<Vec<_>>>()?.into_iter().flatten().tuples().enumerate()
         {
             // Sanity check that we're collecting data from the same circuits.
             assert_eq!(circuit_a, circuit_b);

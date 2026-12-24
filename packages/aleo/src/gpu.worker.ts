@@ -56,15 +56,16 @@ export interface GpuStart {
 
 /** Words of the control block, as `accel/src/gpu.rs` lays them out. */
 const STATE = 0;
-const BASES = 1;
-const BASES_BYTES = 2;
-const INDEX = 3;
-const INDEX_BYTES = 4;
-const TASKS = 5;
-const TASK_COUNT = 6;
-const SUMS = 7;
-const MICROSECONDS = 8;
-const WORDS = 9;
+const BASES_ID = 1;
+const BASES = 2;
+const BASES_BYTES = 3;
+const INDEX = 4;
+const INDEX_BYTES = 5;
+const TASKS = 6;
+const TASK_COUNT = 7;
+const SUMS = 8;
+const MICROSECONDS = 9;
+const WORDS = 10;
 
 const REQUESTED = 1;
 const DONE = 2;
@@ -94,6 +95,9 @@ const waitAsync = (
 
 class Gpu {
   private readonly buffers = new Map<string, GpuBuffer>();
+  /** Which points the buffer for them holds. */
+  private basesId = 0;
+  private sharedUploads = true;
 
   private constructor(
     private readonly device: GpuDevice,
@@ -125,9 +129,17 @@ class Gpu {
     return created;
   }
 
-  /** WebGPU does not take shared memory everywhere, so the bytes are copied out of it first. */
   private upload(name: string, bytes: Uint8Array): GpuBuffer {
     const buffer = this.buffer(name, bytes.length, STORAGE | COPY_DST);
+    if (this.sharedUploads) {
+      try {
+        this.device.queue.writeBuffer(buffer, 0, bytes);
+        return buffer;
+      } catch {
+        // Not every browser takes shared memory here. Copies of it work everywhere.
+        this.sharedUploads = false;
+      }
+    }
     this.device.queue.writeBuffer(buffer, 0, bytes.slice());
     return buffer;
   }
@@ -139,7 +151,9 @@ class Gpu {
     const size = count * SUM_WORDS * 4;
     const { device } = this;
 
-    const bases = this.upload("bases", bytes(BASES, at(BASES_BYTES)));
+    const known = this.basesId === at(BASES_ID) ? this.buffers.get("bases") : undefined;
+    const bases = known ?? this.upload("bases", bytes(BASES, at(BASES_BYTES)));
+    this.basesId = at(BASES_ID);
     const index = this.upload("index", bytes(INDEX, at(INDEX_BYTES)));
     const tasks = this.upload("tasks", bytes(TASKS, count * 8));
     const sums = this.buffer("sums", size, STORAGE | COPY_SRC);

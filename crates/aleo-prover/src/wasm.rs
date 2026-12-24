@@ -10,7 +10,9 @@ use snarkvm_utilities::BigInteger256;
 use std::{hint::black_box, str::FromStr};
 use wasm_bindgen::prelude::*;
 
+// The glue code exports what this module merely contains.
 #[cfg(feature = "multicore")]
+#[allow(unused_imports)]
 pub use wasm_bindgen_rayon::init_thread_pool;
 
 #[wasm_bindgen(start)]
@@ -44,6 +46,10 @@ const GPU_TRIAL: usize = 1 << 16;
 #[wasm_bindgen]
 pub fn calibrate() -> String {
     const TERMS: usize = 1 << 12;
+    if !aleo_accel::fused() {
+        aleo_accel::choose(Choice::Int);
+        return format!("{:?}", Choice::Int);
+    }
     let bases = vec![G1Affine::prime_subgroup_generator(); 1];
     let bases: Vec<_> = {
         // Distinct points, so that no sum takes the slow path meant for repeated ones.
@@ -61,9 +67,7 @@ pub fn calibrate() -> String {
     };
     let scalars = random_scalars(TERMS);
     let time = |kernel| {
-        if !aleo_accel::choose(kernel) {
-            return f64::INFINITY;
-        }
+        aleo_accel::choose(kernel);
         // The first run of each also compiles it.
         (0..3)
             .map(|_| {
@@ -132,7 +136,12 @@ impl AleoProver {
                 return Ok(false);
             }
         }
-        aleo_accel::gpu::enable(alone / (alone + aleo_accel::gpu::last_ms()), always);
+        let share = alone / (alone + aleo_accel::gpu::last_ms());
+        if !always && share < 0.1 {
+            aleo_accel::gpu::disable();
+            return Ok(false);
+        }
+        aleo_accel::gpu::enable(share, always);
         let together = (0..3).map(|_| time().1).fold(f64::INFINITY, f64::min);
         if !always && together > 0.9 * alone {
             aleo_accel::gpu::disable();
@@ -210,7 +219,10 @@ impl AleoProver {
                 match self.0.prove(copies.0, copies.1, &ledger, &mut rand::rng()) {
                     Ok(transaction) => return Ok(transaction.to_string()),
                     // Proofs are verified, so a wrong sum ends here. The threads get it right.
-                    Err(_) if aleo_accel::gpu::windows() > before => aleo_accel::gpu::disable(),
+                    Err(_) if aleo_accel::gpu::windows() > before => {
+                        aleo_accel::gpu::disable();
+                        aleo_accel::gpu::discard(before);
+                    }
                     Err(error) => return Err(error),
                 }
             }

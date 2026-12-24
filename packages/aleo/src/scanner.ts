@@ -84,6 +84,7 @@ export class AleoRecordScanner {
   private readonly onRegistered?: (uuid: string) => void;
   private registration: Promise<void> | null = null;
   private registeredUuid: string | null = null;
+  private revoked = false;
 
   constructor(options: {
     sdk: ProvableSdkModule;
@@ -120,6 +121,7 @@ export class AleoRecordScanner {
 
   /** Revokes the scanner registration if supported by the underlying SDK. */
   async revoke(): Promise<boolean> {
+    this.revoked = true;
     this.registration = null;
     this.registeredUuid = null;
     if (typeof this.scanner.revoke === "function") {
@@ -134,11 +136,11 @@ export class AleoRecordScanner {
   }
 
   private async ensureRegistered(): Promise<void> {
+    this.revoked = false;
     if (!this.registration) {
-      this.registration = (async () => {
+      const registration = (async () => {
         const res = await this.scanner.registerEncrypted(this.parsedViewKey, this.startBlock);
         if (!res.ok) {
-          this.registration = null;
           throw new AleoError(
             "scanner_failed",
             undefined,
@@ -152,6 +154,11 @@ export class AleoRecordScanner {
           this.onRegistered?.(uuid);
         }
       })();
+      this.registration = registration;
+      // The next call tries again.
+      registration.catch(() => {
+        if (this.registration === registration) this.registration = null;
+      });
     }
     return this.registration;
   }
@@ -180,6 +187,8 @@ export class AleoRecordScanner {
         throw new AleoError("cancelled");
       }
       const status = await this.scanner.status();
+      // Registering again would hand the view key over once more.
+      if (options.signal?.aborted || this.revoked) throw new AleoError("cancelled");
       if (!status.ok && status.status === 422 && !reregistered) {
         this.registration = null;
         await this.ensureRegistered();

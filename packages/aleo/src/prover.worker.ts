@@ -55,8 +55,9 @@ interface SetupFile {
 }
 
 const SETUP_CACHE = "aleo-setup-v1";
-/** Setup files fetched at a time. Each is held in memory until its turn. */
-const DOWNLOADS = 3;
+/** Setup files fetched at a time, and the most bytes of them held in memory until their turn. */
+const DOWNLOADS = 6;
+const DOWNLOAD_BYTES = 64 * 1024 * 1024;
 const DOWNLOAD_ATTEMPTS = 4;
 /** A download without news for this long is started again. */
 const STALL_MS = 20_000;
@@ -130,32 +131,33 @@ async function start(options: ProverStart, report: (progress: AleoProverProgress
   await wasm.default({ module_or_path: `${directory}/aleo_prover_bg.wasm`, memory });
   if (!single) await within(THREADS_MS, wasm.initThreadPool!(options.threads), "The prover's threads did not start");
   wasm.calibrate();
-  const gpu = memory && options.gpu !== "off" ? startGpu({ memory, control: wasm.gpuControl!() }) : false;
+  const gpu = memory && options.gpu !== "off" ? startGpu({ memory, control: wasm.gpuControl!() }) : undefined;
   const created = new wasm.AleoProver();
   await addSetup(created, options.setupExponent);
-  const useGpu = (gpu && (await within(GPU_MS, gpu, "").catch(() => false))) && created.tryGpu!(options.gpu === "always");
-  let present = options.setupExponent;
+  const ready = gpu !== undefined && (await within(GPU_MS, gpu.ready, "").catch(() => false));
+  const useGpu = ready && created.tryGpu!(options.gpu === "always");
+  // It may still have work, and holds on to the GPU.
+  if (!useGpu) gpu?.worker.terminate();
   setUp = async (exponent, report) => {
-    const files = manifest.setup.filter((file) => file.exponent > present && file.exponent <= exponent);
+    // Not those of an earlier call that failed halfway.
+    const missing = JSON.parse(created.missingSetupFiles(exponent)) as { name: string }[];
+    const files = manifest.setup.filter(({ name }) => missing.some((file) => file.name === name));
     await fetchSetup(files, options.setupUrl, report)(created, exponent);
-    present = Math.max(present, exponent);
   };
   prover = created;
   return { threads: options.threads, gpu: useGpu };
 }
 
-/** Starts the worker that runs the GPU's share. Resolves to whether this device has a GPU it can use. */
-function startGpu(options: GpuStart): Promise<boolean> | false {
-  if (!(navigator as GpuScope).gpu) return false;
-  return new Promise((resolve) => {
-    const worker = new Worker(new URL("./gpu.worker.ts", import.meta.url), { type: "module", name: "aleo-gpu" });
-    worker.onmessage = ({ data }: MessageEvent<boolean>) => {
-      if (!data) worker.terminate();
-      resolve(data);
-    };
+/** Starts the worker that runs the GPU's share, and says whether this device has a GPU it can use. */
+function startGpu(options: GpuStart): { worker: Worker; ready: Promise<boolean> } | undefined {
+  if (!(navigator as GpuScope).gpu) return undefined;
+  const worker = new Worker(new URL("./gpu.worker.ts", import.meta.url), { type: "module", name: "aleo-gpu" });
+  const ready = new Promise<boolean>((resolve) => {
+    worker.onmessage = ({ data }: MessageEvent<boolean>) => resolve(data);
     worker.onerror = () => resolve(false);
-    worker.postMessage(options);
   });
+  worker.postMessage(options);
+  return { worker, ready };
 }
 
 /** Fetches setup files, from the cache where possible, while the module that checks them is still being compiled. */
@@ -182,20 +184,34 @@ function fetchSetup(files: readonly SetupFile[], setupUrl: string, report: (prog
   };
 
   const pending: Array<ReturnType<typeof load>> = [];
-  const loadUpTo = (count: number) => {
-    while (pending.length < Math.min(count, files.length)) {
-      const next = load(files[pending.length]!);
-      // Reported when its turn comes.
-      next.catch(() => undefined);
+  let running = 0;
+  let heldBytes = 0;
+  /** Starts as many downloads as there is room for. One is always allowed, however large. */
+  const fill = () => {
+    while (pending.length < files.length) {
+      const file = files[pending.length]!;
+      const room = running < DOWNLOADS && heldBytes + file.size <= DOWNLOAD_BYTES;
+      if (!room && heldBytes > 0) return;
+      running++;
+      heldBytes += file.size;
+      const next = load(file);
       pending.push(next);
+      // A failure is reported when its turn comes, and until then there is no use in fetching more.
+      next.then(
+        () => {
+          running--;
+          fill();
+        },
+        () => undefined,
+      );
     }
   };
-  loadUpTo(DOWNLOADS);
+  fill();
 
   /** Checks and adds all of them. */
   return async (created: WasmProver, exponent: number): Promise<void> => {
+    const kept: Promise<unknown>[] = [];
     for (const [index, file] of files.entries()) {
-      loadUpTo(index + DOWNLOADS);
       const { bytes, cached } = await pending[index]!;
       pending[index] = undefined as never;
       const url = `${setupUrl}/${file.name}`;
@@ -205,10 +221,14 @@ function fetchSetup(files: readonly SetupFile[], setupUrl: string, report: (prog
         if (cached) await (await cache)?.delete(url);
         throw error;
       }
+      heldBytes -= file.size;
+      fill();
       // Only bytes that passed the check are kept. A full disk is no reason to stop.
-      if (!cached) await (await cache)?.put(url, new Response(bytes)).catch(() => undefined);
+      if (!cached) kept.push(cache.then((opened) => opened?.put(url, new Response(bytes))).catch(() => undefined));
     }
     if (created.missingSetupFiles(exponent) !== "[]") throw new Error("The prover's files do not belong together");
+    // The next call may block this worker for a while.
+    await Promise.all(kept);
   };
 }
 

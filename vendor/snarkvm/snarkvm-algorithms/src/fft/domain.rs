@@ -456,8 +456,7 @@ impl<F: FftField> EvaluationDomain<F> {
         }
 
         let pc = self.precompute_ifft();
-        self.ifft_helper_in_place_with_pc(x_s, FFTOrder::II, &pc);
-        cfg_iter_mut!(x_s, 1_000).for_each(|val| *val *= self.size_inv);
+        self.normalized_ifft_in_place_with_pc(x_s, FFTOrder::II, &pc);
     }
 
     pub(crate) fn in_order_coset_ifft_in_place<T: DomainCoeff<F>>(&self, x_s: &mut [T]) {
@@ -627,8 +626,7 @@ impl<F: FftField> EvaluationDomain<F> {
         x_s: &mut [T],
         pre_comp: &IFFTPrecomputation<F>,
     ) {
-        self.ifft_helper_in_place_with_pc(x_s, FFTOrder::II, pre_comp);
-        cfg_iter_mut!(x_s, 1_000).for_each(|val| *val *= self.size_inv);
+        self.normalized_ifft_in_place_with_pc(x_s, FFTOrder::II, pre_comp);
     }
 
     pub(crate) fn out_order_ifft_in_place_with_pc<T: DomainCoeff<F>>(
@@ -636,8 +634,7 @@ impl<F: FftField> EvaluationDomain<F> {
         x_s: &mut [T],
         pre_comp: &IFFTPrecomputation<F>,
     ) {
-        self.ifft_helper_in_place_with_pc(x_s, FFTOrder::OI, pre_comp);
-        cfg_iter_mut!(x_s, 1_000).for_each(|val| *val *= self.size_inv);
+        self.normalized_ifft_in_place_with_pc(x_s, FFTOrder::OI, pre_comp);
     }
 
     #[allow(unused)]
@@ -669,7 +666,7 @@ impl<F: FftField> EvaluationDomain<F> {
         // [z-stack] In the vectorized transforms, every order is the natural one. See `is_vectorized`.
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         if is_vectorized::<T, F>(x_s.len()) {
-            return super::wasm32::transform(x_s, self.group_gen, false);
+            return super::wasm32::transform(x_s, self.group_gen, None);
         }
 
         use FFTOrder::*;
@@ -691,6 +688,21 @@ impl<F: FftField> EvaluationDomain<F> {
     // Handles doing an IFFT with handling of being in order and out of order.
     // The results here must all be divided by |x_s|,
     // which is left up to the caller to do.
+    /// [z-stack] The inverse transform, divided by the size. The vectorized one can do so in the same pass.
+    fn normalized_ifft_in_place_with_pc<T: DomainCoeff<F>>(
+        &self,
+        x_s: &mut [T],
+        ord: FFTOrder,
+        pre_comp: &IFFTPrecomputation<F>,
+    ) {
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        if is_vectorized::<T, F>(x_s.len()) {
+            return super::wasm32::transform(x_s, self.group_gen, Some(self.size_inv));
+        }
+        self.ifft_helper_in_place_with_pc(x_s, ord, pre_comp);
+        cfg_iter_mut!(x_s, 1_000).for_each(|val| *val *= self.size_inv);
+    }
+
     fn ifft_helper_in_place_with_pc<T: DomainCoeff<F>>(
         &self,
         x_s: &mut [T],
@@ -700,7 +712,7 @@ impl<F: FftField> EvaluationDomain<F> {
         // [z-stack] As above.
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         if is_vectorized::<T, F>(x_s.len()) {
-            return super::wasm32::transform(x_s, self.group_gen, true);
+            return super::wasm32::transform(x_s, self.group_gen, Some(F::one()));
         }
 
         use FFTOrder::*;

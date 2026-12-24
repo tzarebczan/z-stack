@@ -13,6 +13,8 @@ pub trait Kernel: Copy + Send + Sync + 'static {
     fn mul(a: &Self::V, b: &Self::V) -> Self::V;
     fn sqr(a: &Self::V) -> Self::V;
     fn sub(a: &Self::V, b: &Self::V) -> Self::V;
+    /// Changes the sign of a reduced element in the lanes that ask for it. The result is reduced.
+    fn negate(a: &Self::V, first: bool, second: bool) -> Self::V;
     fn norm(a: &Self::V) -> Self::V;
     fn unpack(a: &[u64; 6], b: &[u64; 6]) -> Self::V;
     fn pack(a: &Self::V) -> [[u64; 6]; 2];
@@ -40,6 +42,12 @@ impl Kernel for Fma {
     #[inline(always)]
     fn sub(a: &Self::V, b: &Self::V) -> Self::V {
         crate::fma::fq::sub(a, b)
+    }
+    #[inline(always)]
+    fn negate(a: &Self::V, first: bool, second: bool) -> Self::V {
+        // Limbs are signed.
+        let signs = u64x2((first as u64) << 63, (second as u64) << 63);
+        crate::fma::fq::Fe(a.0.map(|limb| v128_xor(limb, signs)))
     }
     #[inline(always)]
     fn norm(a: &Self::V) -> Self::V {
@@ -98,6 +106,17 @@ impl Kernel for Int {
     #[inline(always)]
     fn sub(a: &Self::V, b: &Self::V) -> Self::V {
         crate::int::fq::sub(a, b)
+    }
+    #[inline(always)]
+    fn negate(a: &Self::V, first: bool, second: bool) -> Self::V {
+        if !first && !second {
+            return *a;
+        }
+        use crate::int::fq::{Fe, norm, sub};
+        let negative = norm(&sub(&Fe([i64x2_splat(0); 7]), a));
+        // Each half of a vector holds a limb of the first lane and one of the second.
+        let lanes = u64x2_splat((first as u64 * 0xffff_ffff) | (second as u64 * 0xffff_ffff) << 32);
+        Fe(core::array::from_fn(|k| v128_bitselect(negative.0[k], a.0[k], lanes)))
     }
     #[inline(always)]
     fn norm(a: &Self::V) -> Self::V {

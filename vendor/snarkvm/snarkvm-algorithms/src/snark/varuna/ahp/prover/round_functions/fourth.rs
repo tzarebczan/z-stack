@@ -32,16 +32,12 @@ use crate::{
 use snarkvm_fields::{PrimeField, batch_inversion_and_mul};
 use snarkvm_utilities::timing_span;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use core::convert::TryInto;
 use itertools::Itertools;
 use rand::Rng;
 use rayon::prelude::*;
-use std::{
-    borrow::Cow,
-    collections::BTreeMap,
-    sync::{Mutex, OnceLock},
-};
+use std::{borrow::Cow, collections::BTreeMap};
 
 type Sum<F> = F;
 type Lhs<F> = DensePolynomial<F>;
@@ -87,36 +83,29 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         let verifier::SecondMessage { alpha, .. } = second_message;
         let verifier::ThirdMessage { beta } = third_message;
 
-        let computed: Vec<_> = state.circuit_specific_states.iter().map(|_| OnceLock::new()).collect();
         let mut pool = crate::LargeJobs::with_capacity(3 * state.circuit_specific_states.len()); // [z-stack]
 
         let max_non_zero_domain_size = state.max_non_zero_domain;
         let matrix_labels = ["a", "b", "c"];
-        for (index, (&circuit, state_i)) in state.circuit_specific_states.iter().enumerate() {
+        for (&circuit, state_i) in state.circuit_specific_states.iter() {
             let v_R_i_at_alpha = state_i.constraint_domain.evaluate_vanishing_polynomial(*alpha);
             let v_C_i_at_beta = state_i.variable_domain.evaluate_vanishing_polynomial(*beta);
             let v_R_i_alpha_v_C_i_beta = v_R_i_at_alpha * v_C_i_at_beta;
             let k_domains = [state_i.non_zero_a_domain, state_i.non_zero_b_domain, state_i.non_zero_c_domain];
-            // [z-stack] The first job computes evaluations the circuit does not hold, and each drops its own.
             let ariths = [&circuit.a_arith, &circuit.b_arith, &circuit.c_arith];
-            let computed: &OnceLock<Result<[Mutex<Option<MatrixEvals<F>>>; 3], String>> = &computed[index];
             let id = circuit.id;
 
             for (matrix, (matrix_label, non_zero_domain, arith)) in
                 itertools::izip!(matrix_labels, k_domains, ariths).enumerate()
             {
                 pool.add_job(move || {
+                    // [z-stack] Evaluations that the circuit does not hold live as long as their job.
                     let own;
                     let arith = if arith.row.evaluations.is_empty() {
-                        let all = computed.get_or_init(|| {
-                            let evals = circuit.compute_matrix_evals().map_err(|error| error.to_string())?;
-                            Ok(evals.map(|evals| Mutex::new(Some(evals))))
-                        });
-                        let all = match all {
-                            Ok(all) => all,
-                            Err(error) => return (circuit, Err(anyhow!("{error}"))),
+                        own = match circuit.compute_matrix_evals(matrix) {
+                            Ok(evals) => evals,
+                            Err(error) => return (circuit, Err(error)),
                         };
-                        own = all[matrix].lock().unwrap().take().unwrap();
                         &own
                     } else {
                         arith
