@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.webkit.WebView
 import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.Closeable
@@ -31,25 +32,31 @@ class AleoWebBridge private constructor(
 
     /** `webView.post` would wait until the web view is in a window. */
     private val main = Handler(Looper.getMainLooper())
-    private val host = AleoProverHost(
+    private val host: AleoProverHost = AleoProverHost(
         File(webView.context.cacheDir, "aleo-setup"),
         setupUrl,
         threads,
         onActive = { active -> main.post { onActive(active) } },
-    ) { answer -> main.post { page?.postMessage(answer) } }
+        reply = ::send,
+    )
 
     init {
         val origins = setOf(origin)
         WebViewCompat.addWebMessageListener(webView, "aleoNativeProver", origins) { _, message, _, isMainFrame, reply ->
-            val text = message.data
-            if (isMainFrame && text != null) {
+            // Reading the text of another type throws.
+            if (isMainFrame && message.type == WebMessageCompat.TYPE_STRING) {
                 page = reply
-                host.receive(text)
+                message.data?.let(host::receive)
             }
         }
         val info = "{ protocol: 1, threads: $threads, lowMemory: ${hasLowMemory(webView.context)} }"
         val script = "if (window === window.top) window.aleoNativeProverInfo = $info;"
         WebViewCompat.addDocumentStartJavaScript(webView, script, origins)
+    }
+
+    /** [reset] runs on the main thread too, so that no answer reaches a later page. */
+    private fun send(session: String, answer: String) {
+        main.post { if (host.isCurrent(session)) page?.postMessage(answer) }
     }
 
     /** Ends the proofs of the page that was there before. */

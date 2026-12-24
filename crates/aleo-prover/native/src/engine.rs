@@ -139,8 +139,9 @@ impl Engine {
         match outcome {
             Ok(result) => result.map_err(|error| (format!("{error:#}"), false)),
             Err(panic) => {
-                // It may have left anything half done.
+                // It may have left anything half done, so that no later call may use it.
                 *prover = None;
+                self.interrupt();
                 let text = panic.downcast_ref::<String>().map(String::as_str);
                 let text = text.or_else(|| panic.downcast_ref::<&str>().copied());
                 debug_assert!(!panic.is::<Interrupted>());

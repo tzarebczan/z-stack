@@ -21,7 +21,7 @@ class AleoProverHostTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val directory = File(instrumentation.targetContext.cacheDir, "aleo-setup")
     private val answers = LinkedBlockingQueue<JSONObject>()
-    private val host = AleoProverHost(directory, MIRROR) { answers.add(JSONObject(it)) }
+    private val host = AleoProverHost(directory, MIRROR) { _, answer -> answers.add(JSONObject(answer)) }
     private val fixture =
         JSONObject(instrumentation.context.assets.open("transfer.json").use { String(it.readBytes()) })
 
@@ -96,13 +96,28 @@ class AleoProverHostTest {
 
     @Test
     fun replacesADamagedFile() {
+        // Without files that only the other tests need.
+        directory.deleteRecursively()
         send("a", 0, "start", start(16))
         assertTrue(answer("a", 0).has("result"))
-        val file = directory.listFiles()!!.first { it.isFile }
+        val file = directory.listFiles()!!.first()
         file.writeBytes(ByteArray(file.length().toInt()))
         send("b", 0, "start", start(16))
         assertTrue(answer("b", 0).has("result"))
         assertFalse(file.readBytes().all { it == 0.toByte() })
+    }
+
+    @Test
+    fun refusesWhatIsNotForPages() {
+        send("a", 0, "start", start(16))
+        assertTrue(answer("a", 0).has("result"))
+        send("a", 1, "start", start(16))
+        assertEquals("The prover has already started", answer("a", 1).getString("error"))
+        send("a", 2, "add", JSONObject().put("name", "neg-powers-of-beta-15.usrs"))
+        assertEquals("There is no call add", answer("a", 2).getString("error"))
+        assertTrue(host.isCurrent("a"))
+        host.reset()
+        assertFalse(host.isCurrent("a"))
     }
 
     private companion object {

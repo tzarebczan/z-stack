@@ -71,6 +71,7 @@ class AleoWebBridgeTest {
         val result = run(
             "https://wallet.test",
             """
+            aleoNativeProver.postMessage(new ArrayBuffer(8)); // Ignored.
             const app = aleo.findAleoNativeApp();
             const prover = aleo.createAleoNativeProver(app);
             const fixture = await (await fetch("/transfer.json")).json();

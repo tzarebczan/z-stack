@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { AleoError, createAleoNativeProver, findAleoNativeApp, type AleoNativePort, type AleoNativeRequest } from "../src/index";
+import {
+  AleoError,
+  createAleoNativeProver,
+  findAleoNativeApp,
+  type AleoLocalProver,
+  type AleoNativePort,
+  type AleoNativeRequest,
+} from "../src/index";
 
 type Call = AleoNativeRequest & { id?: number };
 
@@ -93,5 +100,34 @@ describe("a prover in a native app", () => {
     assert.deepEqual(app.names, ["start", "prove", "close", "start", "prepare"]);
     assert.notEqual(app.calls[4]!.session, first!.session);
     prover.dispose();
+  });
+
+  it("fails the calls of a prover that another one displaces", async () => {
+    const app = new FakeApp(({ call }) => (call === "prove" ? undefined : { result: null }));
+    const [first, second] = [1, 2].map(() => createAleoNativeProver({ port: app, threads: 2 })) as [AleoLocalProver, AleoLocalProver];
+    await first.warmUp();
+    const proof = first.prove({ authorization: "{}", fee: "{}", height: 1, statePaths: [] });
+    const failed = assert.rejects(proof, (error) => error instanceof AleoError && error.code === "local_proving_failed");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await second.warmUp();
+    await failed;
+    first.dispose();
+    await second.prepare("inclusion");
+    second.dispose();
+    assert.deepEqual(app.names, ["start", "prove", "start", "prepare", "close"]);
+  });
+
+  it("ends its calls even if the app is gone", async () => {
+    const app = new FakeApp(({ call }) => (call === "prove" ? undefined : { result: null }));
+    const prover = createAleoNativeProver({ port: app, threads: 2 });
+    await prover.warmUp();
+    const proof = prover.prove({ authorization: "{}", fee: "{}", height: 1, statePaths: [] });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    app.postMessage = () => {
+      throw new Error("detached");
+    };
+    const cancelled = assert.rejects(proof, (error) => error instanceof AleoError && error.code === "cancelled");
+    prover.dispose();
+    await cancelled;
   });
 });

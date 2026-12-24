@@ -126,7 +126,8 @@ private final class Download: NSObject, URLSessionDownloadDelegate {
         _: URLSession, downloadTask task: URLSessionDownloadTask, didWriteData _: Int64, totalBytesWritten written: Int64,
         totalBytesExpectedToWrite _: Int64
     ) {
-        guard (task.response as? HTTPURLResponse)?.statusCode == 200 else { return }
+        // The answer says what went wrong. It need not arrive in full.
+        guard check(task) else { return task.cancel() }
         if written > size {
             failure = DownloadError(message: "A proving key file has the wrong size", temporary: false)
             return task.cancel()
@@ -135,12 +136,7 @@ private final class Download: NSObject, URLSessionDownloadDelegate {
     }
 
     func urlSession(_: URLSession, downloadTask task: URLSessionDownloadTask, didFinishDownloadingTo file: URL) {
-        let status = (task.response as? HTTPURLResponse)?.statusCode ?? 0
-        guard status == 200 else {
-            let temporary = status >= 500 || status == 429 || status == 408
-            failure = DownloadError(message: "Proving keys are unavailable (HTTP \(status))", temporary: temporary)
-            return
-        }
+        guard check(task) else { return }
         // The file is gone once this returns.
         do {
             let written = try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber
@@ -152,6 +148,14 @@ private final class Download: NSObject, URLSessionDownloadDelegate {
         } catch {
             failure = error
         }
+    }
+
+    private func check(_ task: URLSessionTask) -> Bool {
+        let status = (task.response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 200 { return true }
+        let temporary = status >= 500 || status == 429 || status == 408
+        failure = DownloadError(message: "Proving keys are unavailable (HTTP \(status))", temporary: temporary)
+        return false
     }
 
     func urlSession(_: URLSession, task _: URLSessionTask, didCompleteWithError error: Error?) {

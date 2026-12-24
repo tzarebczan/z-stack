@@ -15,7 +15,7 @@ final class AleoProverHostTests: XCTestCase {
         // The build script of the tests copies it here.
         let url = try XCTUnwrap(Bundle.module.url(forResource: "Files/transfer", withExtension: "json"))
         fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
-        host = AleoProverHost(setupDirectory: directory, setupURL: Self.mirror) { [answers] in answers.add($0) }
+        host = AleoProverHost(setupDirectory: directory, setupURL: Self.mirror) { [answers] in answers.add($1) }
     }
 
     override func tearDown() { host.reset() }
@@ -78,7 +78,21 @@ final class AleoProverHostTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(start), 20)
     }
 
+    func testRefusesWhatIsNotForPages() throws {
+        try send("a", 0, "start", ["options": ["setupExponent": 16]])
+        XCTAssertNotNil(try answer("a", 0)["result"])
+        try send("a", 1, "start", ["options": ["setupExponent": 16]])
+        XCTAssertEqual(try answer("a", 1)["error"] as? String, "The prover has already started")
+        try send("a", 2, "add", ["name": "neg-powers-of-beta-15.usrs"])
+        XCTAssertEqual(try answer("a", 2)["error"] as? String, "There is no call add")
+        XCTAssertTrue(host.isCurrent("a"))
+        host.reset()
+        XCTAssertFalse(host.isCurrent("a"))
+    }
+
     func testReplacesADamagedFile() throws {
+        // Without files that only the other tests need.
+        try? FileManager.default.removeItem(at: directory)
         try send("a", 0, "start", ["options": ["setupExponent": 16]])
         XCTAssertNotNil(try answer("a", 0)["result"])
         let file = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)[0]

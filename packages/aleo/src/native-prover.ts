@@ -50,33 +50,25 @@ export type AleoNativeRequest = { readonly session: string } & (
 /** What the app answers, in the shape that the browser's prover does. */
 export type AleoNativeAnswer = { readonly session: string } & ProverMessage;
 
-type Listener = (message: ProverMessage) => void;
-const listeners = new WeakMap<AleoNativePort, Map<string, Listener>>();
-
-function listen(port: AleoNativePort): Map<string, Listener> {
-  const known = listeners.get(port);
-  if (known) return known;
-  const sessions = new Map<string, Listener>();
-  listeners.set(port, sessions);
-  port.onmessage = ({ data }) => {
-    const { session, ...message } = JSON.parse(data) as AleoNativeAnswer;
-    sessions.get(session)?.(message as ProverMessage);
-  };
-  return sessions;
-}
+/** The session that each app works for, which has only one at a time. */
+const current = new WeakMap<AleoNativePort, NativeWorker>();
 
 /** As much of a `Worker` as a prover's session uses, with the app on the other side. */
 class NativeWorker implements Pick<Worker, "postMessage" | "terminate" | "onmessage" | "onerror"> {
   onmessage: Worker["onmessage"] = null;
   onerror: Worker["onerror"] = null;
   readonly #session = crypto.randomUUID();
-  readonly #sessions: Map<string, Listener>;
   /** The calls whose result needs more than JSON has. */
   readonly #quotes = new Set<number>();
 
   constructor(private readonly port: AleoNativePort) {
-    this.#sessions = listen(port);
-    this.#sessions.set(this.#session, (message) => this.#receive(message));
+    const displaced = current.get(port);
+    current.set(port, this);
+    port.onmessage = ({ data }) => {
+      const { session, ...message } = JSON.parse(data) as AleoNativeAnswer;
+      if (session === this.#session && current.get(port) === this) this.#receive(message as ProverMessage);
+    };
+    displaced?.onerror?.call(displaced as never, { message: "Another prover took over the app" } as ErrorEvent);
   }
 
   postMessage(message: { id: number } & ProverCall): void {
@@ -85,7 +77,13 @@ class NativeWorker implements Pick<Worker, "postMessage" | "terminate" | "onmess
   }
 
   terminate(): void {
-    if (this.#sessions.delete(this.#session)) this.#send({ session: this.#session, call: "close" });
+    if (current.get(this.port) !== this) return;
+    current.delete(this.port);
+    try {
+      this.#send({ session: this.#session, call: "close" });
+    } catch {
+      // Without a connection to the app there is nothing left to stop.
+    }
   }
 
   #send(request: AleoNativeRequest): void {

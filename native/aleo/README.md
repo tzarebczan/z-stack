@@ -25,7 +25,8 @@ node scripts/build-aleo-native.mjs test-page              # for the tests, which
 ```
 
 - **Who may prove.** The bridge answers only the main page of the one origin it is given. The page sends signed
-  transactions and never a private key, and pins the programs it proves with.
+  authorizations, and pins the programs it proves with. An authorization says who pays whom and what, and holds keys that
+  reveal the account's transfers (`sk_tag`, `tvk`), but never the key that spends.
 - **Memory.** A private transfer peaks at about 1.3 GB, so the bridge reports `low_memory` on devices with less than 3 GB.
   An iOS app should have the `com.apple.developer.kernel.increased-memory-limit` entitlement. Memory is freed when the page's
   prover is idle or disposed of, and when the page goes away.

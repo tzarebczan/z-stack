@@ -2,8 +2,8 @@ import WebKit
 
 /// Lets a page prove with this app: `findAleoNativeApp` of `@z-stack/aleo` finds the bridge there.
 ///
-/// Create it before the web view loads anything, and call `reset` from `webView(_:didStartProvisionalNavigation:)`. Pages of
-/// other origins, and frames, get no answers.
+/// Create it before the web view loads anything, and call `reset` from `webView(_:didCommit:)`. Pages of other origins,
+/// and frames, get no answers.
 @MainActor
 public final class AleoWebBridge: NSObject, WKScriptMessageHandler {
     /// Phones sold with 4 GB report less. A proof takes about 1.3 GB.
@@ -33,7 +33,7 @@ public final class AleoWebBridge: NSObject, WKScriptMessageHandler {
             setupURL: setupURL,
             threads: threads,
             onActive: { active in DispatchQueue.main.async { onActive(active) } },
-            reply: { [weak self] answer in DispatchQueue.main.async { self?.send(answer) } }
+            reply: { [weak self] session, answer in DispatchQueue.main.async { self?.send(answer, of: session) } }
         )
         let lowMemory = ProcessInfo.processInfo.physicalMemory < Self.enoughBytes
         // The object that Android adds by itself.
@@ -62,8 +62,9 @@ public final class AleoWebBridge: NSObject, WKScriptMessageHandler {
         host.receive(text)
     }
 
-    private func send(_ answer: String) {
-        guard let webView, let url = webView.url, url.scheme == origin.scheme, url.hostAndPort == origin.hostAndPort
+    /// `reset` runs on the main thread too, so that no answer reaches a later page.
+    private func send(_ answer: String, of session: String) {
+        guard host.isCurrent(session), let webView, let url = webView.url, url.scheme == origin.scheme, url.hostAndPort == origin.hostAndPort
         else { return }
         webView.callAsyncJavaScript(
             "window.\(Self.name)?.onmessage?.({ data });", arguments: ["data": answer], in: nil, in: .page)

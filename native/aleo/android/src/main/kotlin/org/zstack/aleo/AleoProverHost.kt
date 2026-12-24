@@ -10,8 +10,8 @@ import org.json.JSONObject
 /**
  * Proves for the page in an app's web view, which uses `createAleoNativeProver` of `@z-stack/aleo`.
  *
- * [receive] takes the page's messages, and [reply] gets the answers, on another thread. Connect them only to a page that
- * may prove. The prover sees signed transactions, never a private key.
+ * [receive] takes the page's messages, and [reply] gets a session's answers, on another thread. Connect them only to a page
+ * that may prove. The prover never sees the key that spends.
  *
  * @param setupDirectory where to keep up to 91 MB of public files, such as in the app's cache directory
  * @param setupUrl where to download them, which any mirror will do for: their hashes are built in
@@ -22,7 +22,7 @@ class AleoProverHost(
     setupUrl: String,
     private val threads: Int = defaultThreads(),
     private val onActive: (Boolean) -> Unit = {},
-    private val reply: (String) -> Unit,
+    private val reply: (session: String, answer: String) -> Unit,
 ) : Closeable {
     private class Session(val id: String) {
         @Volatile var cancelled = false
@@ -58,6 +58,10 @@ class AleoProverHost(
         worker.execute { answer(target, call) }
     }
 
+    /** Whether a session goes on. Its answers must not reach the page that comes after its own. */
+    @Synchronized
+    fun isCurrent(session: String): Boolean = this.session?.id == session
+
     /** Stops what is running and frees the prover's memory. The page's next call fails, and the one after starts anew. */
     @Synchronized
     fun reset() = end()
@@ -91,11 +95,12 @@ class AleoProverHost(
         } finally {
             onActive(false)
         }
-        if (!session.cancelled) reply(answer.toString())
+        if (!session.cancelled) reply(session.id, answer.toString())
     }
 
     private fun run(session: Session, call: JSONObject): Any = when (val name = call.getString("call")) {
         "start" -> {
+            if (session.engine != null) throw AleoProverException("The prover has already started", false)
             val engine = AleoEngine(directory, threads)
             synchronized(session) { session.engine = engine }
             // It may have ended before there was an engine to interrupt.
@@ -108,10 +113,12 @@ class AleoProverHost(
             load(session, engine(session), call, call.getInt("setupExponent"))
             JSONObject.NULL
         }
-        else -> {
+        "load", "quote", "prove", "prepare" -> {
             if (name == "prove") report(session, call, JSONObject().put("stage", "proving"))
             engine(session).call(call)
         }
+        // The engine has more, which are not for pages.
+        else -> throw AleoProverException("There is no call $name", false)
     }
 
     private fun engine(session: Session) =
@@ -131,7 +138,7 @@ class AleoProverHost(
 
     private fun report(session: Session, call: JSONObject, progress: JSONObject) {
         if (session.cancelled) return
-        reply(JSONObject().put("session", session.id).put("id", call.optInt("id")).put("progress", progress).toString())
+        reply(session.id, JSONObject().put("session", session.id).put("id", call.optInt("id")).put("progress", progress).toString())
     }
 
     companion object {

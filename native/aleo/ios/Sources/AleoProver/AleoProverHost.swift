@@ -2,8 +2,8 @@ import Foundation
 
 /// Proves for the page in an app's web view, which uses `createAleoNativeProver` of `@z-stack/aleo`.
 ///
-/// `receive` takes the page's messages, and `reply` gets the answers, on another thread. Connect them only to a page that
-/// may prove. The prover sees signed transactions, never a private key.
+/// `receive` takes the page's messages, and `reply` gets a session's answers, on another thread. Connect them only to a page
+/// that may prove. The prover never sees the key that spends.
 public final class AleoProverHost {
     private final class Session {
         let id: String
@@ -24,7 +24,7 @@ public final class AleoProverHost {
     private let setup: SetupFiles
     private let threads: Int
     private let onActive: (Bool) -> Void
-    private let reply: (String) -> Void
+    private let reply: (_ session: String, _ answer: String) -> Void
 
     /// Runs the calls of all sessions in turn, so that there is never memory for two provers.
     private let queue = DispatchQueue(label: "aleo-prover", qos: .userInitiated)
@@ -40,7 +40,7 @@ public final class AleoProverHost {
         setupURL: URL,
         threads: Int = AleoProverHost.defaultThreads,
         onActive: @escaping (Bool) -> Void = { _ in },
-        reply: @escaping (String) -> Void
+        reply: @escaping (_ session: String, _ answer: String) -> Void
     ) {
         directory = setupDirectory
         setup = SetupFiles(directory: setupDirectory, url: setupURL)
@@ -69,6 +69,9 @@ public final class AleoProverHost {
             queue.async { [weak self] in self?.answer(target, name, call) }
         }
     }
+
+    /// Whether a session goes on. Its answers must not reach the page that comes after its own.
+    public func isCurrent(_ session: String) -> Bool { lock.withLock { self.session?.id == session } }
 
     /// Stops what is running and frees the prover's memory. The page's next call fails, and the one after starts anew.
     public func reset() {
@@ -99,6 +102,9 @@ public final class AleoProverHost {
     private func run(_ session: Session, _ name: String, _ call: [String: Any]) throws -> Any {
         switch name {
         case "start":
+            guard session.engine == nil else {
+                throw AleoProverError(message: "The prover has already started", fatal: false)
+            }
             let engine = try AleoEngine(setup: directory, threads: threads)
             session.engine = engine
             session.cancellation.set { engine.interrupt() }
@@ -109,10 +115,13 @@ public final class AleoProverHost {
         case "setup":
             try load(session, engine(session), call, call["setupExponent"])
             return NSNull()
-        default:
+        case "load", "quote", "prove", "prepare":
             let engine = try engine(session)
             if name == "prove" { report(["stage": "proving"], to: call, from: session) }
             return try engine.call(call)
+        default:
+            // The engine has more, which are not for pages.
+            throw AleoProverError(message: "There is no call \(name)", fatal: false)
         }
     }
 
@@ -144,6 +153,6 @@ public final class AleoProverHost {
         guard !session.cancellation.isCancelled,
             let data = try? JSONSerialization.data(withJSONObject: answer, options: .fragmentsAllowed)
         else { return }
-        reply(String(decoding: data, as: UTF8.self))
+        reply(session.id, String(decoding: data, as: UTF8.self))
     }
 }

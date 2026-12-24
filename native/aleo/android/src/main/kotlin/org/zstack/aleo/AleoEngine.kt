@@ -10,7 +10,7 @@ class AleoProverException(message: String, val fatal: Boolean) : Exception(messa
 /** Proves transactions. Calls block and run one at a time. Only [interrupt] may come from another thread meanwhile. */
 internal class AleoEngine(setup: File, threads: Int) {
     private val engine = AleoProverLibrary.open(setup.path.toByteArray(), threads)
-    private var closed = false
+    @Volatile private var closed = false
 
     init {
         if (engine == 0L) throw AleoProverException("The prover's threads did not start", true)
@@ -18,6 +18,7 @@ internal class AleoEngine(setup: File, threads: Int) {
 
     /** Returns `result`, which is [JSONObject.NULL] for calls without one. */
     fun call(message: JSONObject): Any {
+        check(!closed)
         val answer = AleoProverLibrary.call(engine, message.toString().toByteArray())
             ?: throw AleoProverException("There is not enough memory", true)
         val json = JSONObject(String(answer))
