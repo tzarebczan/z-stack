@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Add `@z-stack/bitcoin`, an optional same-phrase Bitcoin wallet for Mainnet, Testnet and Regtest: BIP-84 accounts, balance and history scans over an Esplora API, reviewed payments with coin selection, and replace-by-fee. Signing checks every coin against its previous transaction, and the signed bytes are handed over before broadcast so that a retry can never pay twice.
+- `@z-stack/solana` can send SOL, USDC and CYPH from one wallet to another, paid for by the sender: `reviewSolanaTransfer`, `buildSolanaTransfer`, `checkSolanaTransfer` and `getSolanaTransferOutcome`. `getSolanaSpendable` reads what can be sent, and `readSolanaTransfer` lets a relay refuse any other transaction. Addresses that are not wallets, such as token accounts, are refused.
+- `signUsdcAuthorization` in `@z-stack/base` takes `validBefore`, to end an authorization earlier than its five minutes.
 - `@z-stack/aleo` can prove USDCx transfers and joins on the user's device (`local`), in threaded WebAssembly and, where that helps, on the GPU, instead of delegating them to Provable. Delegated proving with Provable's FeeMaster stays the default. The network fee comes from the sender's public ALEO or from a sponsor, for whose server there is a fee signer. `joinUsdcxRecords` takes `rpc` in place of `network`, and `beforeSubmit` receives the transaction ID when it is known. `prepareUsdcxTransfer` builds the keys ahead of a transfer. Only the USDCx programs pinned in `USDCX_PROGRAMS` are proven. Build the prover with `pnpm build:aleo-prover`.
 
 ## 0.1.0-alpha.18
