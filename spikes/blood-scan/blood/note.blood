@@ -98,6 +98,8 @@ fn open_note(version: u8, ivk: Digits, plaintext: [u8; 52], nullifier: [u8], cmx
     let esk = Fq.from_wide(expand_seed(note.rseed, 0x04, nullifier))
     if esk == FQ_ZERO { return .None }
     let base = Windows.new([diversified_base(note.diversifier)])
+    // First what is cheapest: one in 256 of the outputs of others gets here by chance.
+    if !same(to_bytes(base.multiply(esk.digits())[0].encode()), epk) { return .None }
     let pk_d = base.multiply(ivk)[0].encode()
     note.pk_d = to_bytes(pk_d)
     let g_d = Affine { x: base.xs[0], y: base.ys[0] }.encode()
@@ -132,7 +134,6 @@ fn open_note(version: u8, ivk: Digits, plaintext: [u8; 52], nullifier: [u8], cmx
         .None => FP_ZERO,
     }
     if !same(to_bytes([x.a, x.b, x.c, x.d]), cmx) { return .None }
-    if !same(to_bytes(base.multiply(esk.digits())[0].encode()), epk) { return .None }
     .Some(note)
 }
 

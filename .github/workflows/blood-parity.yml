@@ -7,6 +7,12 @@ on:
       - ".github/workflows/blood-parity.yml"
       - "spikes/blood-scan/**"
       - "vendor/zakura/**"
+      # What the Rust side has to follow.
+      - "Cargo.lock"
+      - "crates/z-engine/Cargo.toml"
+      - "crates/z-wasm/Cargo.toml"
+      - "rust-toolchain.toml"
+      - "scripts/build-wasm.mjs"
   pull_request:
     paths: *paths
 

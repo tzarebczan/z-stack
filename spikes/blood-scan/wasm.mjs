@@ -1,9 +1,9 @@
 // Compares the two WebAssembly builds on the fixtures that `parity dump` writes.
-// Usage: node wasm.mjs BLOOD.wasm RUST.wasm FIXTURES
+// Usage: node wasm.mjs BLOOD.wasm RUST.wasm FIXTURES COUNT, with the count that `parity dump` printed
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-const [bloodPath, rustPath, fixtures] = process.argv.slice(2);
+const [bloodPath, rustPath, fixtures, count] = process.argv.slice(2);
 
 function load(path, prefix) {
   const module = new WebAssembly.Module(readFileSync(path));
@@ -57,15 +57,20 @@ const median = (values) => values.sort((a, b) => a - b)[values.length >> 1];
 const sides = { rust: load(rustPath, "rust"), blood: load(bloodPath, "blood") };
 const table = [];
 const all = readdirSync(fixtures).sort().map(read);
+if (all.length === 0 || all.length !== Number(count)) throw new Error(`${all.length} fixtures instead of ${count}`);
 for (const fixture of all) {
-  const [rust, blood] = ["rust", "blood"].map((side) => {
+  const both = ["rust", "blood"].map((side) => {
     const { run, results } = sides[side].prepare(fixture);
-    if (run() !== fixture.found || Buffer.compare(results(), fixture.results) !== 0) {
-      throw new Error(`${fixture.name}: ${side} in WebAssembly differs from native Rust`);
-    }
-    return run;
+    const check = () => {
+      if (run() !== fixture.found || Buffer.compare(results(), fixture.results) !== 0) {
+        throw new Error(`${fixture.name}: ${side} in WebAssembly differs from native Rust`);
+      }
+    };
+    check();
+    return { run, check };
   });
   if (!fixture.name.startsWith("bench ")) continue;
+  const [rust, blood] = both.map(({ run }) => run);
   // Long enough for V8 to have replaced its baseline code. Then as in rust/src/bin/parity/native.rs.
   for (const run of [rust, blood]) time(run, Math.ceil(1000 / time(run, 1)));
   const rounds = Math.ceil(50 / time(rust, 3));
@@ -74,8 +79,9 @@ for (const fixture of all) {
     const port = time(blood, 2 * rounds);
     return { rust: (first + time(rust, rounds)) / 2, blood: port };
   });
+  for (const { check } of both) check();
   const microseconds = (side) => ((median(turns.map((turn) => turn[side])) * 1000) / (fixture.outputs.length / 148)).toFixed(2);
-  table.push([fixture.name.slice(6), microseconds("rust"), microseconds("blood"), median(turns.map((turn) => turn.blood / turn.rust)).toFixed(4)]);
+  table.push([fixture.name.slice(6), microseconds("rust"), microseconds("blood"), median(turns.map((turn) => turn.blood / turn.rust))]);
 }
 const [rustSize, bloodSize] = [rustPath, bloodPath].map((path) => statSync(path).size);
 table.push(["bytes", rustSize, bloodSize, bloodSize / rustSize]);

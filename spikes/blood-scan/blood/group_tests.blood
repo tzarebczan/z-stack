@@ -49,6 +49,44 @@ test "the constants follow from the hash to the curve" {
     }
 }
 
+/// 32 bytes that hold the limbs of `x`, plus p if `above`, with `sign` on top.
+fn point_bytes(x: Fp, above: bool, sign: u64) -> [u8; 32] {
+    let p: [u64; 4] = if above { [P0, P1, 0, P3] } else { [0u64; 4] }
+    let (a, k) = std.u64.add_carry(x.a, p[0], 0)
+    let (b, k) = std.u64.add_carry(x.b, p[1], k)
+    let (c, k) = std.u64.add_carry(x.c, p[2], k)
+    to_bytes([a, b, c, (x.d + p[3] + k) | sign << 63])
+}
+
+test "points decode only from their one encoding" {
+    let points: u64 = 0
+    for i in 0..200 {
+        // Small numbers first, which are the ones that p can be added to.
+        let raw = if i < 100 { Fp { a: i, b: 0, c: 0, d: 0 } } else { sample_fp(i).to_raw() }
+        let x = raw.mul(FP_R2)
+        let found = decode_point(point_bytes(raw, false, 0))
+        // Euler's criterion: (p - 1) / 2 = 2^31 t, with t = 2 ((t - 1) / 2) + 1.
+        let u = x.square().mul(x).add(FP_FIVE)
+        let half = u.pow_half_t()
+        let is_square = half.square().mul(u).square_n(31) == FP_ONE
+        assert (found is .Some(_)) == is_square
+        assert decode_point(point_bytes(raw, false, 1)) is .None == !is_square
+        if found is .Some(p) {
+            points += 1
+            assert p.x == x && p.is_on_curve() && !p.y.is_odd()
+            assert decode_point(point_bytes(raw, false, 1)) == Option.Some(p.neg())
+        }
+        if i < 100 {
+            assert decode_point(point_bytes(raw, true, 0)) is .None
+            assert decode_point(point_bytes(raw, true, 1)) is .None
+        }
+    }
+    assert points > 50
+    // The identity, with either sign.
+    assert decode_point(point_bytes(FP_ZERO, false, 0)) is .None
+    assert decode_point(point_bytes(FP_ZERO, false, 1)) is .None
+}
+
 test "additions handle every case" {
     let p = NOTE_COMMIT_Q.to_point()
     let q = p.double().add(p)

@@ -107,8 +107,9 @@ fn fixtures(seed: u64) -> Vec<(String, Fixture)> {
             (1, 32, Mix::OursEvery(1)),
             (1, 33, Mix::OursEvery(1)),
             (3, 90, Mix::Hostile),
-            (1, 256, Mix::OursEvery(16)),
-            (1, 257, Mix::OursEvery(16)),
+            (1, 256, Mix::OursAt(&[0, 255])),
+            (1, 257, Mix::OursAt(&[0, 255, 256])),
+            (1, 600, Mix::OursAt(&[255, 256, 257, 511, 512, 513, 599])),
             (1, 300, Mix::Hostile),
         ] {
             let name = format!("seed {seed} pool {pool} count {count} {mix:?}");
@@ -117,12 +118,15 @@ fn fixtures(seed: u64) -> Vec<(String, Fixture)> {
         }
         for (name, keys) in [("no key", 0), ("one key", 1), ("255 keys", 255)] {
             let mut fixture = build(seed, pool, 2, 4, Mix::OursEvery(1));
-            // The last key is one of ours that the others are not.
-            let last = fixture.keys.split_off(3 * KEY_LEN);
-            fixture.keys = fixture.keys[..KEY_LEN].repeat(keys.max(1) - 1);
-            if keys > 0 {
-                fixture.keys.extend(last);
-            }
+            // Only the last key opens the first output, or none does.
+            let recipient = fixture.recipients[0].unwrap();
+            let other = (recipient + 1) % 4;
+            let key = |number| &fixture.keys[number * KEY_LEN..][..KEY_LEN];
+            fixture.keys = match keys {
+                0 => vec![],
+                _ => [&key(other).repeat(keys - 1), key(recipient)].concat(),
+            };
+            assert_eq!(usize::from(expected(&fixture).1[0]), keys, "{name}");
             all.push((format!("seed {seed} pool {pool} {name}"), fixture));
         }
     }
@@ -187,7 +191,8 @@ fn malformed() -> Vec<(String, Fixture)> {
         .collect()
 }
 
-/// The benchmark cases: name, outputs, mix. All with one account, so two keys, and in Ironwood.
+/// The benchmark cases: name, outputs, mix. All with one account, so two keys, and in Ironwood. Where
+/// there are payments to us, both keys get one.
 /// z-engine scans each transaction by itself, except where it calls `scan_cached_blocks`, which
 /// gathers transactions until they have 100 outputs.
 const CASES: [(&str, usize, Mix); 5] = [
@@ -199,9 +204,16 @@ const CASES: [(&str, usize, Mix); 5] = [
 ];
 
 fn benchmarks() -> impl Iterator<Item = (&'static str, Fixture)> {
-    CASES
-        .into_iter()
-        .map(|(name, count, mix)| (name, build(7, 3, 1, count, mix)))
+    CASES.into_iter().map(|(name, count, mix)| {
+        let fixture = (7..)
+            .map(|seed| build(seed, 3, 1, count, mix))
+            .find(|fixture| {
+                let pays = |key| fixture.recipients.contains(&Some(key));
+                pays(0) == pays(1)
+            })
+            .unwrap();
+        (name, fixture)
+    })
 }
 
 fn bench(blood: &Blood) {
@@ -216,8 +228,14 @@ fn bench(blood: &Blood) {
         assert_eq!(results, wanted, "{name}");
 
         let mut other = results.clone();
-        let mut rust = || call(rust_scan, black_box(&fixture), &mut results);
-        let mut port = || blood.scan(black_box(&fixture), &mut other);
+        let mut rust = || {
+            results[0] = UNTOUCHED;
+            assert_eq!(call(rust_scan, black_box(&fixture), &mut results), found);
+        };
+        let mut port = || {
+            other[0] = UNTOUCHED;
+            assert_eq!(blood.scan(black_box(&fixture), &mut other), found);
+        };
         let rounds = ((0.05 / time(1, &mut rust)) as usize).max(1);
         // In turn, and the ratio is taken for each turn, so that a slow spell on the machine hits both.
         let turns: Vec<_> = (0..25)
@@ -227,10 +245,14 @@ fn bench(blood: &Blood) {
                 ((first + time(rounds, &mut rust)) / 2.0, blood)
             })
             .collect();
+        // The last round, and not only the first, did the work.
+        assert_eq!(results, wanted, "{name}: Rust after timing");
+        assert_eq!(other, wanted, "{name}: Blood after timing");
+
         let count = fixture.outputs.len() / OUTPUT_LEN;
         let microseconds = |seconds| seconds * 1e6 / count as f64;
         println!(
-            "{name:<12} {:>12.2} {:>12.2} {:>8.4}",
+            "{name:<12} {:>12.2} {:>12.2} {:>22}",
             microseconds(median(turns.iter().map(|turn| turn.0))),
             microseconds(median(turns.iter().map(|turn| turn.1))),
             median(turns.iter().map(|turn| turn.1 / turn.0)),
@@ -244,17 +266,19 @@ fn median(values: impl Iterator<Item = f64>) -> f64 {
     values[values.len() / 2]
 }
 
-fn time(rounds: usize, run: &mut dyn FnMut() -> u32) -> f64 {
+fn time(rounds: usize, run: &mut dyn FnMut()) -> f64 {
     let start = Instant::now();
     for _ in 0..rounds {
-        black_box(run());
+        run();
     }
     start.elapsed().as_secs_f64() / rounds as f64
 }
 
 /// Layout: pool, key bytes, output bytes, number found (u32 each), keys, outputs, expected results.
+/// Prints how many files it wrote.
 fn dump(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
+    let mut count = 0;
     let benchmarks = benchmarks().map(|(name, fixture)| (format!("bench {name}"), fixture));
     for (name, fixture) in fixtures(0).into_iter().chain(malformed()).chain(benchmarks) {
         let (found, results) = expected(&fixture);
@@ -270,5 +294,7 @@ fn dump(dir: &Path) {
         }
         file.extend([keys, outputs, results].concat());
         fs::write(dir.join(name), file).unwrap();
+        count += 1;
     }
+    println!("{count}");
 }
