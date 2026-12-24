@@ -196,7 +196,10 @@ fn bench(blood: &Blood) {
             times.sort_by(f64::total_cmp);
             times[times.len() / 2] * 1e6 / count as f64
         });
-        println!("{name:<12} {a:>12.2} {b:>12.2} {:>8.2}", b / a);
+        // This build of Rust is only timed elsewhere, so its bytes are compared here.
+        assert_eq!(results, other, "{name}: Blood differs from this build of Rust");
+        // Four decimals, so that the gate does not judge a rounded ratio.
+        println!("{name:<12} {a:>12.2} {b:>12.2} {:>8.4}", b / a);
     }
 }
 
@@ -218,9 +221,10 @@ fn dump(dir: &Path) {
     for (name, pool, count, mix) in CASES.into_iter().chain(hostile) {
         let Fixture { keys, outputs, .. } = build(7, pool, 1, count, mix);
         let mut results = vec![0; count * RESULT_LEN];
-        scan(pool, &keys, &outputs, &mut results);
+        // What the scan returns is part of what a port has to get right.
+        let found = scan(pool, &keys, &outputs, &mut results);
         let mut file = Vec::new();
-        for n in [pool, keys.len() as u32, outputs.len() as u32] {
+        for n in [pool, keys.len() as u32, outputs.len() as u32, found] {
             file.extend_from_slice(&n.to_le_bytes());
         }
         file.extend([keys, outputs, results].concat());

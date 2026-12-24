@@ -24,6 +24,8 @@ function load(path, prefix) {
       const memory = () => new Uint8Array(exports.memory.buffer);
       memory().set(keys, k);
       memory().set(outputs, o);
+      // Not zeros, so that a result which is never written does not pass for "nothing found".
+      memory().fill(0xaa, r, r + expected.length);
       const run = () => exports[`${prefix}_scan`](pool, k, keys.length, o, outputs.length, r, expected.length) >>> 0;
       return { run, results: () => memory().slice(r, r + expected.length) };
     },
@@ -32,10 +34,10 @@ function load(path, prefix) {
 
 function read(name) {
   const file = readFileSync(join(fixtures, name));
-  const [pool, keysLength, outputsLength] = [0, 4, 8].map((at) => file.readUInt32LE(at));
-  const keys = file.subarray(12, 12 + keysLength);
-  const outputs = file.subarray(12 + keysLength, 12 + keysLength + outputsLength);
-  return { name, pool, keys, outputs, expected: file.subarray(12 + keysLength + outputsLength), count: outputsLength / 148 };
+  const [pool, keysLength, outputsLength, found] = [0, 4, 8, 12].map((at) => file.readUInt32LE(at));
+  const keys = file.subarray(16, 16 + keysLength);
+  const outputs = file.subarray(16 + keysLength, 16 + keysLength + outputsLength);
+  return { name, pool, keys, outputs, found, expected: file.subarray(16 + keysLength + outputsLength), count: outputsLength / 148 };
 }
 
 function time(run, rounds) {
@@ -50,9 +52,13 @@ const cases = [];
 for (const fixture of readdirSync(fixtures).sort().map(read)) {
   const [rust, blood] = [sides.rust, sides.blood].map((side) => {
     const { run, results } = side.prepare(fixture);
-    run();
+    const which = side === sides.rust ? "Rust" : "Blood";
+    const found = run();
+    if (found !== fixture.found) {
+      throw new Error(`${fixture.name}: ${which} returned ${found}, native Rust ${fixture.found}`);
+    }
     if (Buffer.compare(results(), fixture.expected) !== 0) {
-      throw new Error(`${fixture.name}: ${side === sides.rust ? "Rust" : "Blood"} differs from native Rust`);
+      throw new Error(`${fixture.name}: ${which} differs from native Rust`);
     }
     return run;
   });
@@ -76,7 +82,7 @@ if (format === "--json") {
   console.log("identical on every fixture");
   console.log("case          Rust us/out Blood us/out    ratio");
   for (const { name, rust, blood, ratio } of cases) {
-    console.log(`${name.padEnd(12)} ${rust.toFixed(2).padStart(12)} ${blood.toFixed(2).padStart(12)} ${ratio.toFixed(2).padStart(8)}`);
+    console.log(`${name.padEnd(12)} ${rust.toFixed(2).padStart(12)} ${blood.toFixed(2).padStart(12)} ${ratio.toFixed(4).padStart(8)}`);
   }
-  console.log(`bytes        ${String(size.rust).padStart(12)} ${String(size.blood).padStart(12)} ${(size.blood / size.rust).toFixed(2).padStart(8)}`);
+  console.log(`bytes        ${String(size.rust).padStart(12)} ${String(size.blood).padStart(12)} ${(size.blood / size.rust).toFixed(4).padStart(8)}`);
 }

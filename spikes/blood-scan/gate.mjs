@@ -15,6 +15,8 @@ const root = dirname(fileURLToPath(import.meta.url));
 const build = join(root, "build");
 const args = process.argv.slice(2);
 const seeds = args.includes("--seeds") ? Number(args[args.indexOf("--seeds") + 1]) : 24;
+// Anything else would start no worker, and the gate would pass without comparing a single result.
+if (!Number.isInteger(seeds) || seeds < 1) throw new Error("--seeds needs a whole number of at least 1");
 const native = args.includes("--native-only");
 
 function run(command, commandArgs, { cwd = root, env = {} } = {}) {
@@ -82,7 +84,8 @@ for (const [target, cases] of targets) {
 }
 lines.push("", "Microseconds for each output with two keys on one core; `bytes` is the size of the module.", "");
 for (const [target, cases] of targets) {
-  const slower = cases.filter(({ ratio }) => ratio > NOISE).map(({ name }) => name);
+  // Time may differ by noise. Size is exact, and "no larger" means just that.
+  const slower = cases.filter(({ name, ratio }) => ratio > (name === "bytes" ? 1 : NOISE)).map(({ name }) => name);
   lines.push(`- ${target}: ${slower.length === 0 ? "at parity or better" : `not at parity (${slower.join(", ")})`}`);
 }
 console.log(lines.join("\n"));
