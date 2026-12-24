@@ -131,6 +131,9 @@ struct Packed {
 }
 
 /// The points of the last request. Sums mostly run over the same part of the setup, or a shorter one with the same start.
+///
+/// They count as the same if they are in the same place and a sample of them is equal. Nothing here edits points in place,
+/// so others only take that place all at once. Should a sum ever be wrong for it, the prover's own check of the proof fails.
 struct Kept {
     from: usize,
     /// Some of them, to tell whether other points have taken their place in memory.

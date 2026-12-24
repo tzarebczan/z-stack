@@ -422,6 +422,15 @@ impl<F: FftField> EvaluationDomain<F> {
         true
     }
 
+    /// [z-stack] Whether a transform of the domain's size uses the roots it is given. The vectorized ones have their own.
+    fn needs_roots<T: DomainCoeff<F>>(&self) -> bool {
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        if is_vectorized::<T, F>(self.size()) {
+            return false;
+        }
+        true
+    }
+
     pub(crate) fn in_order_fft_in_place<T: DomainCoeff<F>>(&self, x_s: &mut [T]) {
         #[cfg(all(feature = "cuda", target_arch = "x86_64"))]
         if self.ntt_on_device(
@@ -432,7 +441,7 @@ impl<F: FftField> EvaluationDomain<F> {
             return;
         }
 
-        let pc = self.precompute_fft();
+        let pc = if self.needs_roots::<T>() { self.precompute_fft() } else { FFTPrecomputation::none(*self) };
         self.fft_helper_in_place_with_pc(x_s, FFTOrder::II, &pc)
     }
 
@@ -455,7 +464,7 @@ impl<F: FftField> EvaluationDomain<F> {
             return;
         }
 
-        let pc = self.precompute_ifft();
+        let pc = if self.needs_roots::<T>() { self.precompute_ifft() } else { IFFTPrecomputation::none(*self) };
         self.normalized_ifft_in_place_with_pc(x_s, FFTOrder::II, &pc);
     }
 
@@ -469,7 +478,7 @@ impl<F: FftField> EvaluationDomain<F> {
             return;
         }
 
-        let pc = self.precompute_ifft();
+        let pc = if self.needs_roots::<T>() { self.precompute_ifft() } else { IFFTPrecomputation::none(*self) };
         self.ifft_helper_in_place_with_pc(x_s, FFTOrder::II, &pc);
         let coset_shift = self.generator_inv;
         Self::distribute_powers_and_mul_by_const(x_s, coset_shift, self.size_inv);
@@ -1028,6 +1037,11 @@ pub struct FFTPrecomputation<F: FftField> {
 }
 
 impl<F: FftField> FFTPrecomputation<F> {
+    /// [z-stack] For a transform that does not look at it.
+    fn none(domain: EvaluationDomain<F>) -> Self {
+        Self { roots: vec![], domain }
+    }
+
     pub fn to_ifft_precomputation(&self) -> IFFTPrecomputation<F> {
         let mut inverse_roots = self.roots.clone();
         snarkvm_fields::batch_inversion(&mut inverse_roots);
@@ -1058,6 +1072,11 @@ pub struct IFFTPrecomputation<F: FftField> {
 }
 
 impl<F: FftField> IFFTPrecomputation<F> {
+    /// [z-stack] For a transform that does not look at it.
+    fn none(domain: EvaluationDomain<F>) -> Self {
+        Self { inverse_roots: vec![], domain }
+    }
+
     pub fn precomputation_for_subdomain<'a>(&'a self, domain: &EvaluationDomain<F>) -> Option<Cow<'a, Self>> {
         if domain.size() == 1 {
             return Some(Cow::Owned(Self { inverse_roots: vec![], domain: *domain }));

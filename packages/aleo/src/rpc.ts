@@ -108,7 +108,10 @@ async function get(
       headers: { Accept: "application/json" },
       signal: limit.signal,
     });
-    return { response, text: response.ok ? await response.text() : "" };
+    if (response.ok) return { response, text: await response.text() };
+    // Nobody reads it, and it would keep its connection.
+    await response.body?.cancel().catch(() => undefined);
+    return { response, text: "" };
   } catch (error) {
     if (limit.signal.aborted && !signal?.aborted) {
       throw new AleoError("rpc_unavailable", error, `No answer in ${READ_MS / 1000} seconds`);
@@ -132,7 +135,7 @@ async function fetchJsonOrNull<T>(
     const busy = response.status === 429 || response.status === 503;
     if (!busy || !(seconds >= 0 && seconds <= MAX_RETRY_AFTER)) break;
     await pause(1000 * Math.max(seconds, 0.25 * attempt), signal);
-    if (signal?.aborted) break;
+    if (signal?.aborted) throw new AleoError("cancelled");
     ({ response, text } = await get(url, fetchFn, signal));
   }
   if (response.status === 404) return null;

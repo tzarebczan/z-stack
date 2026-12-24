@@ -25,7 +25,6 @@ use crate::{
 };
 use snarkvm_fields::PrimeField;
 use snarkvm_utilities::{cfg_into_iter, timing_span};
-use std::sync::Arc;
 
 use anyhow::Result;
 use itertools::Itertools;
@@ -80,7 +79,6 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         alpha: &F,
     ) -> Result<ThirdMessage<F>> {
         let num_instances = first_round_batch_combiners.values().map(|c| c.instance_combiners.len()).collect_vec();
-        let total_instances = num_instances.iter().sum::<usize>();
         let matrix_labels = ["a", "b", "c"];
 
         // Borrowed, not cloned. Each precomputation holds a root-of-unity table sized
@@ -94,7 +92,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
             .collect_vec();
 
         // Compute lineval sumcheck witnesses
-        let mut job_pool = crate::LargeJobs::with_capacity(total_instances); // [z-stack]
+        let mut job_pool = crate::LargeJobs::with_capacity(num_instances.len()); // [z-stack]
         // Iterate for each circuit in the batch.
         anyhow::ensure!(
             state.circuit_specific_states.len() == fft_precomputations.len(),
@@ -125,29 +123,32 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
             // on the constraint domain and alpha, both of which are fixed
             // across the jobs below.
             let lagrange_time = timing_span!("Lagrange coefficients at alpha").entered();
-            let l_at_alpha =
-                Arc::new(circuit_specific_state.constraint_domain.evaluate_all_lagrange_coefficients(*alpha));
+            let l_at_alpha = circuit_specific_state.constraint_domain.evaluate_all_lagrange_coefficients(*alpha);
             drop(lagrange_time);
 
-            // Iterate for each instance in the batch.
-            for assignment in assignments_i {
-                let l_at_alpha = l_at_alpha.clone();
-                // [z-stack] One job for the three matrices, which share the evaluations of the assignment.
-                job_pool.add_job(move || {
-                    let variable_domain = &circuit_specific_state.variable_domain;
-                    let at_alpha: Vec<_> = cfg_into_iter!(matrix_labels)
-                        .map(|label| Self::matrix_at_alpha(&l_at_alpha, variable_domain, &matrices_i[label]))
-                        .collect::<Result<_>>()?;
-                    let assignment_evals = Self::assignment_evals(assignment, variable_domain, precomp.0)?;
-                    let mut instances = Vec::with_capacity(3);
-                    for (label, m_at_alpha) in matrix_labels.into_iter().zip_eq(at_alpha) {
+            // [z-stack] One job for the circuit, since all of its instances share its matrices at alpha.
+            job_pool.add_job(move || {
+                let variable_domain = &circuit_specific_state.variable_domain;
+                let at_alpha: Vec<_> = cfg_into_iter!(matrix_labels)
+                    .map(|label| Self::matrix_at_alpha(&l_at_alpha, variable_domain, &matrices_i[label]))
+                    .collect::<Result<_>>()?;
+                let assignment_evals = assignments_i
+                    .iter()
+                    .map(|assignment| Self::assignment_evals(assignment, variable_domain, precomp.0))
+                    .collect::<Result<Vec<_>>>()?;
+                let mut instances: Vec<_> = assignments_i.iter().map(|_| Vec::with_capacity(3)).collect();
+                for (label, m_at_alpha) in matrix_labels.into_iter().zip_eq(at_alpha) {
+                    let m_at_alpha =
+                        Self::extend_matrix_at_alpha(m_at_alpha, variable_domain, precomp.0, precomp.1)?;
+                    // The last instance takes it over instead of copying it.
+                    let copies = itertools::repeat_n(m_at_alpha, assignments_i.len());
+                    for ((instance, evals), m_at_alpha) in instances.iter_mut().zip(&assignment_evals).zip(copies) {
                         let z_m_at_alpha = Self::calculate_lineval_sumcheck_instance_witness(
                             label,
                             m_at_alpha,
                             variable_domain,
-                            precomp.0,
                             precomp.1,
-                            &assignment_evals,
+                            evals,
                         )?;
                         // sum_{h in H} f(h) = n*(c_0 + c_n) for deg(p) < 2n, where c_0 and c_n are the
                         // coeffs of f at degree 0 and n, resp. and in [0, 2n-2]
@@ -156,11 +157,11 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
                         let c_0 = z_m_at_alpha.coeffs.first().copied().unwrap_or_default();
                         let c_n = z_m_at_alpha.coeffs.get(variable_domain.size()).copied().unwrap_or_default();
                         let sum = n * (c_0 + c_n);
-                        instances.push((circuit, LinevalPrepInstance { z_m_at_alpha, sum }));
+                        instance.push((circuit, LinevalPrepInstance { z_m_at_alpha, sum }));
                     }
-                    Ok(instances)
-                });
-            }
+                }
+                Ok(instances.into_iter().flatten().collect::<Vec<_>>())
+            });
         }
 
         let mut sums = num_instances.iter().map(|n| Vec::with_capacity(*n)).collect_vec();

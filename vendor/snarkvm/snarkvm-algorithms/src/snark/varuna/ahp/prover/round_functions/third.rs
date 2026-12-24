@@ -226,9 +226,13 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
                             let assignment = assignment.ok_or_else(|| anyhow::anyhow!("Expected an assignment"))?;
                             let z_m_at_alpha = Self::calculate_lineval_sumcheck_instance_witness(
                                 label,
-                                Self::matrix_at_alpha(&l_at_alpha, variable_domain, matrix)?,
+                                Self::extend_matrix_at_alpha(
+                                    Self::matrix_at_alpha(&l_at_alpha, variable_domain, matrix)?,
+                                    variable_domain,
+                                    fft_precomputation,
+                                    ifft_precomputation,
+                                )?,
                                 variable_domain,
-                                fft_precomputation,
                                 ifft_precomputation,
                                 &Self::assignment_evals(assignment, variable_domain, fft_precomputation)?,
                             )?;
@@ -383,22 +387,32 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         Ok(m_at_alpha_evals)
     }
 
-    /// [z-stack] Takes what [`Self::matrix_at_alpha`] and [`Self::assignment_evals`] return.
-    pub(in crate::snark::varuna) fn calculate_lineval_sumcheck_instance_witness(
-        matrix_label: &str,
+    /// [z-stack] What [`Self::matrix_at_alpha`] returns, over the domain for products.
+    pub(in crate::snark::varuna) fn extend_matrix_at_alpha(
         m_at_alpha_evals: Vec<F>,
         variable_domain: &EvaluationDomain<F>,
         fft_precomputation: &FFTPrecomputation<F>,
+        ifft_precomputation: &IFFTPrecomputation<F>,
+    ) -> Result<Vec<F>> {
+        let domain = Self::product_domain(variable_domain)?;
+        let mut evals = Evaluations::from_vec_and_domain(m_at_alpha_evals, *variable_domain)
+            .interpolate_with_pc(ifft_precomputation)
+            .coeffs;
+        evals.resize(domain.size(), F::zero());
+        domain.out_order_fft_in_place_with_pc(&mut evals, fft_precomputation);
+        Ok(evals)
+    }
+
+    /// [z-stack] Takes what [`Self::extend_matrix_at_alpha`] and [`Self::assignment_evals`] return.
+    pub(in crate::snark::varuna) fn calculate_lineval_sumcheck_instance_witness(
+        matrix_label: &str,
+        mut product: Vec<F>,
+        variable_domain: &EvaluationDomain<F>,
         ifft_precomputation: &IFFTPrecomputation<F>,
         assignment_evals: &[F],
     ) -> Result<DensePolynomial<F>> {
         let _z_m_at_alpha_time = timing_span!("Compute z_m_at_alpha", matrix = %matrix_label).entered();
         let domain = Self::product_domain(variable_domain)?;
-        let mut product = Evaluations::from_vec_and_domain(m_at_alpha_evals, *variable_domain)
-            .interpolate_with_pc(ifft_precomputation)
-            .coeffs;
-        product.resize(domain.size(), F::zero());
-        domain.out_order_fft_in_place_with_pc(&mut product, fft_precomputation);
         cfg_iter_mut!(product, 1_000).zip_eq(assignment_evals).for_each(|(a, b)| *a *= b);
         domain.out_order_ifft_in_place_with_pc(&mut product, ifft_precomputation);
         Ok(DensePolynomial::from_coefficients_vec(product))

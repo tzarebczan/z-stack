@@ -151,18 +151,28 @@ async function start(options: ProverStart, report: (progress: AleoProverProgress
 /** Starts the worker that runs the GPU's share, and says whether this device has a GPU it can use. */
 function startGpu(options: GpuStart): { worker: Worker; ready: Promise<boolean> } | undefined {
   if (!(navigator as GpuScope).gpu) return undefined;
-  const worker = new Worker(new URL("./gpu.worker.ts", import.meta.url), { type: "module", name: "aleo-gpu" });
-  const ready = new Promise<boolean>((resolve) => {
-    worker.onmessage = ({ data }: MessageEvent<boolean>) => resolve(data);
-    worker.onerror = () => resolve(false);
-  });
-  worker.postMessage(options);
-  return { worker, ready };
+  let worker: Worker | undefined;
+  try {
+    const started = new Worker(new URL("./gpu.worker.ts", import.meta.url), { type: "module", name: "aleo-gpu" });
+    worker = started;
+    const ready = new Promise<boolean>((resolve) => {
+      started.onmessage = ({ data }: MessageEvent<boolean>) => resolve(data);
+      started.onerror = () => resolve(false);
+    });
+    started.postMessage(options);
+    return { worker, ready };
+  } catch {
+    // Proving works without it.
+    worker?.terminate();
+    return undefined;
+  }
 }
 
 /** Fetches setup files, from the cache where possible, while the module that checks them is still being compiled. */
 function fetchSetup(files: readonly SetupFile[], setupUrl: string, report: (progress: AleoProverProgress) => void) {
   const cache = openCache();
+  /** Ends the other downloads once one has failed. */
+  const failed = new AbortController();
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
   let loadedBytes = 0;
   let reported = 0;
@@ -180,7 +190,7 @@ function fetchSetup(files: readonly SetupFile[], setupUrl: string, report: (prog
       count(file.size);
       return { bytes, cached: true };
     }
-    return { bytes: await download(url, file.size, count), cached: false };
+    return { bytes: await download(url, file.size, count, failed.signal), cached: false };
   };
 
   const pending: Array<ReturnType<typeof load>> = [];
@@ -188,7 +198,7 @@ function fetchSetup(files: readonly SetupFile[], setupUrl: string, report: (prog
   let heldBytes = 0;
   /** Starts as many downloads as there is room for. One is always allowed, however large. */
   const fill = () => {
-    while (pending.length < files.length) {
+    while (pending.length < files.length && !failed.signal.aborted) {
       const file = files[pending.length]!;
       const room = running < DOWNLOADS && heldBytes + file.size <= DOWNLOAD_BYTES;
       if (!room && heldBytes > 0) return;
@@ -196,13 +206,13 @@ function fetchSetup(files: readonly SetupFile[], setupUrl: string, report: (prog
       heldBytes += file.size;
       const next = load(file);
       pending.push(next);
-      // A failure is reported when its turn comes, and until then there is no use in fetching more.
       next.then(
         () => {
           running--;
           fill();
         },
-        () => undefined,
+        // The first of these is reported, as soon as its turn comes.
+        (error: unknown) => failed.abort(error),
       );
     }
   };
@@ -212,19 +222,30 @@ function fetchSetup(files: readonly SetupFile[], setupUrl: string, report: (prog
   return async (created: WasmProver, exponent: number): Promise<void> => {
     const kept: Promise<unknown>[] = [];
     for (const [index, file] of files.entries()) {
-      const { bytes, cached } = await pending[index]!;
+      // It may wait for room, which the files before it take until the cache has them.
+      if (!pending[index]) await Promise.all(kept);
+      // Nothing starts after a failure.
+      if (!pending[index]) throw failed.signal.reason;
+      const { bytes, cached } = await pending[index];
       pending[index] = undefined as never;
       const url = `${setupUrl}/${file.name}`;
       try {
         created.addSetupFile(file.name, bytes);
       } catch (error) {
+        failed.abort(error);
         if (cached) await (await cache)?.delete(url);
         throw error;
       }
-      heldBytes -= file.size;
-      fill();
+      const release = () => {
+        heldBytes -= file.size;
+        fill();
+      };
       // Only bytes that passed the check are kept. A full disk is no reason to stop.
-      if (!cached) kept.push(cache.then((opened) => opened?.put(url, new Response(bytes))).catch(() => undefined));
+      if (cached) release();
+      else {
+        const put = cache.then((opened) => opened?.put(url, new Response(bytes)));
+        kept.push(put.catch(() => undefined).then(release));
+      }
     }
     if (created.missingSetupFiles(exponent) !== "[]") throw new Error("The prover's files do not belong together");
     // The next call may block this worker for a while.
@@ -235,15 +256,21 @@ function fetchSetup(files: readonly SetupFile[], setupUrl: string, report: (prog
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Fetches a file, again if the connection or the server fails. */
-async function download(url: string, size: number, count: (bytes: number) => void): Promise<Uint8Array<ArrayBuffer>> {
+async function download(
+  url: string,
+  size: number,
+  count: (bytes: number) => void,
+  signal: AbortSignal,
+): Promise<Uint8Array<ArrayBuffer>> {
   for (let attempt = 1; ; attempt++) {
     let counted = 0;
     try {
       return await downloadOnce(url, size, (bytes) => {
         counted += bytes;
         count(bytes);
-      });
+      }, signal);
     } catch (error) {
+      if (signal.aborted) throw signal.reason;
       if (attempt === DOWNLOAD_ATTEMPTS || (error instanceof DownloadError && !error.temporary)) throw error;
       count(-counted);
     }
@@ -264,9 +291,13 @@ async function downloadOnce(
   url: string,
   size: number,
   count: (bytes: number) => void,
+  signal: AbortSignal,
 ): Promise<Uint8Array<ArrayBuffer>> {
   const stalled = new AbortController();
-  let timer = setTimeout(() => stalled.abort(), STALL_MS);
+  const stop = () => stalled.abort();
+  signal.addEventListener("abort", stop, { once: true });
+  if (signal.aborted) stop();
+  let timer = setTimeout(stop, STALL_MS);
   try {
     const response = await fetch(url, { credentials: "omit", signal: stalled.signal });
     if (!response.ok || !response.body) {
@@ -280,7 +311,7 @@ async function downloadOnce(
       const { done, value } = await reader.read();
       if (done) break;
       clearTimeout(timer);
-      timer = setTimeout(() => stalled.abort(), STALL_MS);
+      timer = setTimeout(stop, STALL_MS);
       if (at + value.length > size) {
         await reader.cancel();
         throw new DownloadError("A proving key file has the wrong size", false);
@@ -293,6 +324,7 @@ async function downloadOnce(
     return bytes;
   } finally {
     clearTimeout(timer);
+    signal.removeEventListener("abort", stop);
   }
 }
 

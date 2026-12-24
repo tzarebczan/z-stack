@@ -545,6 +545,25 @@ describe("the prover's worker", () => {
     assert.equal((fresh!.calls[0] as never as { options: { setupExponent: number } }).options.setupExponent, 17);
     await local.load([{ source: "program a.aleo;", edition: 0 }], ["verifier1a"]);
     assert.equal(fresh!.calls.length, 3);
+
+    // The same for calls that come later, and for files that a call in between fetched.
+    await local.warmUp({ setupExponent: 19 });
+    const again = new AbortController();
+    const second = local.prove(request, { signal: again.signal });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    again.abort();
+    await assert.rejects(second, failsWith("cancelled"));
+    assert.equal(FakeWorker.all.length, 2);
+    await local.quote("c", 1);
+    const [start, load, quote] = FakeWorker.all[2]!.calls as unknown as Record<string, any>[];
+    assert.deepEqual([start!.call, load!.call, quote!.call], ["start", "load", "quote"]);
+    assert.equal(start!.options.setupExponent, 19);
+    assert.deepEqual(load!.programs, [{ source: "program a.aleo;", edition: 0 }]);
+
+    // Nothing is left of it after the prover was disposed of.
+    local.dispose();
+    await local.quote("d", 1);
+    assert.deepEqual(FakeWorker.all[3]!.calls.map(({ call }) => call), ["start", "quote"]);
     local.dispose();
   });
 

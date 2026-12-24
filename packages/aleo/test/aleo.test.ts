@@ -734,4 +734,36 @@ describe("@z-stack/aleo RPC, records & transfers", () => {
     await assert.rejects(scanner.waitForSync({ signal: stop.signal }), { code: "cancelled" });
     assert.equal(registrations, 2);
   });
+
+  it("revokes a registration that was still under way, and does not repeat it", async () => {
+    let registrations = 0;
+    let revocations = 0;
+    let finish = () => {};
+    const sdk = createMockSdk({
+      RecordScanner: class {
+        uuid = "uuid";
+        async registerEncrypted() {
+          registrations++;
+          await new Promise<void>((resolve) => (finish = resolve));
+          return { ok: true as const, data: { uuid: "uuid" } };
+        }
+        async revoke() {
+          revocations++;
+          return { ok: true as const };
+        }
+      },
+    });
+    const registered: string[] = [];
+    const scanner = new AleoRecordScanner({
+      sdk,
+      viewKey: "AViewKey1test",
+      network: ALEO_MAINNET,
+      onRegistered: (uuid) => registered.push(uuid),
+    });
+    const scan = scanner.findUnspentRecords("usdcx_stablecoin.aleo", "Token", { waitForSync: true });
+    await scanner.revoke();
+    finish();
+    await assert.rejects(scan, { code: "cancelled" });
+    assert.deepEqual([registrations, revocations, registered], [1, 2, []]);
+  });
 });

@@ -84,7 +84,8 @@ export class AleoRecordScanner {
   private readonly onRegistered?: (uuid: string) => void;
   private registration: Promise<void> | null = null;
   private registeredUuid: string | null = null;
-  private revoked = false;
+  /** Counts the times that {@link revoke} was called. What began before the last one must not register again. */
+  private revocations = 0;
 
   constructor(options: {
     sdk: ProvableSdkModule;
@@ -110,7 +111,8 @@ export class AleoRecordScanner {
       url: baseScannerUrl,
       viewKeys: [this.parsedViewKey],
       decryptEnabled: true,
-      autoReRegister: true,
+      // Here instead, where it can be stopped.
+      autoReRegister: false,
     });
   }
 
@@ -121,7 +123,7 @@ export class AleoRecordScanner {
 
   /** Revokes the scanner registration if supported by the underlying SDK. */
   async revoke(): Promise<boolean> {
-    this.revoked = true;
+    this.revocations++;
     this.registration = null;
     this.registeredUuid = null;
     if (typeof this.scanner.revoke === "function") {
@@ -135,8 +137,9 @@ export class AleoRecordScanner {
     return false;
   }
 
-  private async ensureRegistered(): Promise<void> {
-    this.revoked = false;
+  /** @param since `revocations` when the caller began. */
+  private async ensureRegistered(since: number): Promise<void> {
+    if (this.revocations !== since) throw new AleoError("cancelled");
     if (!this.registration) {
       const registration = (async () => {
         const res = await this.scanner.registerEncrypted(this.parsedViewKey, this.startBlock);
@@ -146,6 +149,11 @@ export class AleoRecordScanner {
             undefined,
             `HTTP ${res.status ?? "error"}: ${res.error?.message ?? "registration failed"}`,
           );
+        }
+        if (this.revocations !== since) {
+          // Revoked before there was anything to revoke.
+          await this.scanner.revoke?.().catch(() => undefined);
+          throw new AleoError("cancelled");
         }
         const uuid =
           res.data?.uuid ?? (typeof this.scanner.uuid === "string" ? this.scanner.uuid : null);
@@ -174,10 +182,17 @@ export class AleoRecordScanner {
     signal?: AbortSignal;
     onProgress?: (progress: AleoScanProgress) => void;
   } = {}): Promise<void> {
-    await this.ensureRegistered();
+    return this.waitUntilSynced(this.revocations, options);
+  }
+
+  private async waitUntilSynced(
+    since: number,
+    options: Parameters<AleoRecordScanner["waitForSync"]>[0] & object,
+  ): Promise<void> {
+    const deadline = Date.now() + (options.timeoutMs ?? 90_000);
+    await this.ensureRegistered(since);
     if (typeof this.scanner.status !== "function") return;
 
-    const deadline = Date.now() + (options.timeoutMs ?? 90_000);
     const pollMs = options.pollIntervalMs ?? 1500;
     let reregistered = false;
     let transientRetries = 0;
@@ -188,10 +203,10 @@ export class AleoRecordScanner {
       }
       const status = await this.scanner.status();
       // Registering again would hand the view key over once more.
-      if (options.signal?.aborted || this.revoked) throw new AleoError("cancelled");
-      if (!status.ok && status.status === 422 && !reregistered) {
+      if (options.signal?.aborted || this.revocations !== since) throw new AleoError("cancelled");
+      if (!status.ok && status.status === 422 && !reregistered && Date.now() < deadline) {
         this.registration = null;
-        await this.ensureRegistered();
+        await this.ensureRegistered(since);
         reregistered = true;
         continue;
       }
@@ -232,9 +247,10 @@ export class AleoRecordScanner {
   ): Promise<AleoOwnedRecord[]> {
     // Registering hands over the view key.
     if (options.signal?.aborted) throw new AleoError("cancelled");
-    await this.ensureRegistered();
+    const since = this.revocations;
+    await this.ensureRegistered(since);
     if (options.waitForSync) {
-      await this.waitForSync({
+      await this.waitUntilSynced(since, {
         timeoutMs: options.syncTimeoutMs,
         signal: options.signal,
         onProgress: options.onScanProgress,
@@ -272,10 +288,18 @@ export class AleoRecordScanner {
             break;
           }
           lastError = `HTTP ${res.status ?? "error"}: ${res.error?.message ?? "scan failed"}`;
+          if (options.signal?.aborted || this.revocations !== since) throw new AleoError("cancelled");
+          if (res.status === 422 && attempt === 0) {
+            // The scanner forgot the registration.
+            this.registration = null;
+            await this.ensureRegistered(since);
+            continue;
+          }
           if (res.status && res.status < 500 && res.status !== 429) {
             break;
           }
         } catch (err) {
+          if (err instanceof AleoError && err.code === "cancelled") throw err;
           lastError = err instanceof Error ? err.message : String(err);
         }
         if (attempt < MAX_ATTEMPTS - 1) {
