@@ -5,7 +5,7 @@
 // Exits with 1 when results differ, or when a server returns other blocks than blocks.json names.
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:http2";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -152,6 +152,7 @@ function webAssembly(pack) {
 mkdirSync(join(build, "blocks"), { recursive: true });
 const list = join(root, "blocks.json");
 const ranges = JSON.parse(readFileSync(list, "utf8"));
+const compared = [];
 const table = ["| Blocks | Target | Scan | Rust | Blood | Blood / Rust |", "|---|---|---|--:|--:|--:|"];
 for (const range of ranges) {
   const name = `${range.from} to ${range.to}`;
@@ -166,10 +167,12 @@ for (const range of ranges) {
     encoding: "utf8",
   });
   if (native.status !== 0) throw new Error(`blocks ${name}\n${native.stdout}${native.stderr}`);
-  console.log(`${name}: ${native.stdout.split("\n")[0]}`);
+  compared.push(`- ${name}: ${native.stdout.split("\n")[0]}`);
   const rows = [...native.stdout.matchAll(/^(separate|gathered) +([\d.]+) +([\d.]+) +([\d.]+)$/gm)].map((row) => ["native", ...row.slice(1)]);
   if (!args.includes("--native-only")) rows.push(...webAssembly(readFileSync(`${file}.pack`)).map((row) => ["WebAssembly", ...row]));
   for (const [target, scan, rust, blood, ratio] of rows) table.push(`| ${name} | ${target} | ${scan} | ${rust} | ${blood} | ${Number(ratio).toFixed(2)} |`);
 }
 writeFileSync(list, `[\n${ranges.map((range) => `  ${JSON.stringify(range)}`).join(",\n")}\n]\n`);
-console.log(["", ...table, "", "Microseconds for each output with four keys on one core."].join("\n"));
+const lines = [...compared, "", ...table, "", "Microseconds for each output with four keys on one core."].join("\n");
+console.log(lines);
+if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Real blocks on ${process.platform} ${process.arch}\n\n${lines}\n`);

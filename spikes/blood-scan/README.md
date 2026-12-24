@@ -18,8 +18,9 @@ Every result can be compared byte for byte.
 
 ## When Blood takes over
 
-`node gate.mjs` decides the first three points for the machine it runs on, and the `blood-parity` workflow runs it on
-x86-64, ARM and Apple silicon. Blood may replace Rust on a target when all of these hold there:
+`node gate.mjs` decides the first three points for the machine it runs on, and `node blocks.mjs` the fourth. The
+`blood-parity` workflow runs both on x86-64, ARM and Apple silicon. Blood may replace Rust on a target when
+all of these hold there:
 
 1. **Same results.** Byte for byte on every test payment: ordinary, tampered, malformed, sealed for the other pool, and
    sealed with an ephemeral key that the note does not lead to. The same number found, and the same arguments refused.
