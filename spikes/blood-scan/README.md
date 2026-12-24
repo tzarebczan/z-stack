@@ -18,8 +18,9 @@ Every result can be compared byte for byte.
 
 ## When Blood takes over
 
-`node gate.mjs` decides the first three points for the machine it runs on, and the `blood-parity` workflow runs it on
-x86-64, ARM and Apple silicon. Blood may replace Rust on a target when all of these hold there:
+`node gate.mjs` checks the first three points for the machine it runs on. `node blocks.mjs` checks only the
+trial-decryption part of the fourth. The `blood-parity` workflow runs both on x86-64, ARM and Apple silicon.
+Blood may replace Rust on a target when all of these hold there:
 
 1. **Same results.** Byte for byte on every test payment: ordinary, tampered, malformed, sealed for the other pool, and
    sealed with an ephemeral key that the note does not lead to. The same number found, and the same arguments refused.
@@ -77,6 +78,36 @@ z-engine scans the outputs of one transaction at a time, as in `tx-2` and `tx-16
 native scan. `scan_cached_blocks`, which it uses near the tip, gathers 100 outputs first. These are payments between
 strangers; in `ours-2` each of the two keys gets one. What a scanner does with blocks and trees is left out on both
 sides.
+
+### On real blocks
+
+`blocks.mjs` scans four ranges of 2,000 mainnet blocks: Orchard's first, some of 2024, the change to Ironwood, and
+recent ones. The extracts contain 31,320 Orchard and 18,021 Ironwood outputs. Neither side finds a payment to
+the test wallet in those 49,341 outputs. With payments inserted, both sides find all 1,231 insertions and agree
+byte for byte. Native Rust checks their fixture positions, keys and values, then sums receipts by account. The
+fixtures restart from the same seed in each range. These are not 1,231 distinct payments or a wallet balance.
+The comparison ran natively on all three machines and in WebAssembly on both Linux machines.
+
+`blocks.json` pins the extracted bytes and the complete native scan pack, including the inserted payments and
+expected results for both batch layouts. On a fresh fetch, the script also checks the last block hash and compares
+output counts with the tree growth reported by the same server. This does not independently verify the chain.
+A cache hit checks the extracts, not block hashes. Pass `--server https://zec.rocks:443` to fetch again.
+
+[Measured on GitHub](https://github.com/tzarebczan/z-stack/actions/runs/51630432315) on the unmodified blocks,
+with four keys for two accounts. Each transaction contributes one record per pool it uses. Gathering stops after
+a record brings a pool to at least 100 outputs, or at the end of the range. Ratios are Blood time / shipping Rust time.
+
+| Machine | One record at a time | Gathered by pool |
+|---|--:|--:|
+| x86-64 server, native | 0.62 to 0.66 | 0.70 to 0.72 |
+| ARM server, native | 0.94 to 0.96 | 0.86 to 0.89 |
+| Mac with Apple silicon, native | 0.83 to 0.96 | 0.83 to 1.01 |
+| x86-64 server, WebAssembly | 0.85 to 0.88 | 0.82 to 0.85 |
+| ARM server, WebAssembly | 0.82 to 0.86 | 0.85 to 0.88 |
+
+This is the scan only. What a wallet does with it afterwards, such as finding spent notes, is not part of the port.
+
+### Which Rust
 
 Which Rust to compare with matters:
 
