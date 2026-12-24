@@ -47,3 +47,8 @@ packages/sdk/src/generated-mt/**
 
 # Private local coordination and review records.
 /coord/
+# Output of scripts/build-aleo-prover.mjs
+packages/aleo/prover-assets/
+packages/aleo/fee-signer/
+crates/aleo-prover/target/
+crates/aleo-prover/setup/

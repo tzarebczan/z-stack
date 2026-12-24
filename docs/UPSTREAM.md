@@ -167,6 +167,28 @@ are unavoidable, keep the baseline, patch, license, tests, and removal criterion
 in this ledger. Regenerate the manifest and diff together; never edit the
 vendored tree without updating its reproducible patch.
 
+## Aleo prover
+
+`crates/aleo-prover` is a workspace of its own on snarkVM **5.1.0**. Two of its crates are patched under
+`vendor/snarkvm/`, with diffs and baseline hashes under `patches/snarkvm/`; `pnpm check:patches` covers them like the
+Zakura crates. Baseline: published 5.1.0 archives from `ProvableHQ/snarkVM` at
+`bb9b59b564ab7da133800a279868e0a9f9529650`.
+
+| Package | Changed code | Purpose |
+| --- | --- | --- |
+| `snarkvm-fields` | `fp_256.rs`, `fp_384.rs`, `wasm32.rs`, `lib.rs` | wasm32 Montgomery multiplication with 64-bit products |
+| `snarkvm-algorithms` | `msm/variable_base`, `fft/{domain,mod,wasm32}.rs` | hands large multi-scalar multiplications and transforms to `aleo-accel` on wasm32 |
+| `snarkvm-algorithms` | `snark/varuna/{known_keys,varuna,mod}.rs`, `ahp/indexer/circuit_info.rs` | derives a proving key from the setup and a known verifying key, which it checks the circuit against |
+| `snarkvm-algorithms` | `large_jobs.rs`, `polycommit/sonic_pc`, `ahp/{matrices,indexer,prover}` | computes large polynomials when needed and runs large jobs in turn on wasm32, for memory |
+
+Changes that affect results only through speed or memory are gated on wasm32 where a native build has no use for them.
+None alters the transcript, the randomness that hides a witness, or verification. `accel/check` compares the arithmetic
+with snarkVM's own; `tests/transfer.rs` and `pnpm test:aleo-prover` prove and verify a transfer natively and in Chromium.
+
+Remove `snarkvm-fields` once upstream has a competitive wasm32 multiplication, and `snarkvm-algorithms` once it can take
+an external arithmetic backend and build keys without the published ones. A snarkVM update has to come with a new
+baseline, since proofs follow the network's consensus version.
+
 ## Known gaps (workarounds in z-engine)
 
 | Gap | Workaround |

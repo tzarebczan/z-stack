@@ -108,6 +108,18 @@ test("mutually changed tree, patch and file hashes cannot pass an unchanged cach
   assert.throws(() => verifyPatches(f.root, f.cache), /cached archive baseline.*bytes differ/);
 });
 
+test("cached archives may name long paths the way GNU tar does, but not to escape", t => {
+  const f = fixture(t);
+  for (const [name, passes] of [["zakura-test-1.2.0/src/lib.rs", true], ["zakura-test-1.2.0/../lib.rs", false]]) {
+    const archive = tarArchive([["././@LongLink", `${name}\0`, "L"], ["zakura-test-1.2.0/src/li", original]]);
+    writeFileSync(f.archivePath, archive);
+    f.manifest.crates[0].sha256 = digest(archive);
+    f.save();
+    if (passes) assert.equal(verifyPatches(f.root, f.cache)[0].archiveVerified, true);
+    else assert.throws(() => verifyPatches(f.root, f.cache), /unsafe archive path/);
+  }
+});
+
 test("cached tar paths and links are rejected without extracting them", t => {
   const f = fixture(t);
   for (const entry of [["zakura-test-1.2.0/../../escape", original], ["zakura-test-1.2.0/src/lib.rs", "", "2"]]) {

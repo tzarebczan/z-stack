@@ -16,6 +16,21 @@ export {
 } from "./network";
 export type { AleoNetworkConfig, AleoNetworkName } from "./network";
 
+export { aleoLocalProvingObstacle, aleoProvingThreads, createAleoLocalProver } from "./local-prover";
+export type {
+  AleoLocalProver,
+  AleoLocalProverOptions,
+  AleoProverCallOptions,
+} from "./local-prover";
+export type {
+  AleoProgramSource,
+  AleoProofQuote,
+  AleoProofRequest,
+  AleoProverProgress,
+  AleoProverStage,
+} from "./prover-protocol";
+export type { AleoFeePayer, AleoFeeRequest, AleoLocalProving } from "./local";
+
 export { AleoError, aleoErrorMessage, aleoOperation } from "./errors";
 export type { AleoErrorCode } from "./errors";
 
@@ -78,6 +93,8 @@ export {
 } from "./usdcx";
 export type {
   UsdcxBalance,
+  UsdcxBeforeSubmit,
+  UsdcxSubmission,
   UsdcxTransferMode,
   UsdcxTransferProgress,
   UsdcxTransferResult,

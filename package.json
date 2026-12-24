@@ -4,6 +4,8 @@
   "version": "0.1.0-alpha.18",
   "description": "Zcash wallet engine and browser SDK",
   "scripts": {
+    "build:aleo-prover": "node scripts/build-aleo-prover.mjs",
+    "test:aleo-prover": "node scripts/test-aleo-prover.mjs",
     "build:engine": "cargo build -p z-engine",
     "check:engine": "cargo check -p z-engine",
     "test:engine": "cargo test -p z-engine",

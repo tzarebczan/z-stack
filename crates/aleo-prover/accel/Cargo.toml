@@ -1,0 +1,19 @@
+[package]
+name = "aleo-accel"
+version = "0.1.0"
+edition = "2024"
+description = "Vectorized BLS12-377 arithmetic for in-browser Aleo proofs"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+rayon = "1"
+snarkvm-curves = { version = "=5.1.0", default-features = false }
+snarkvm-fields = { version = "=5.1.0", default-features = false }
+snarkvm-utilities = { version = "=5.1.0", default-features = false }
+
+[features]
+bench = []

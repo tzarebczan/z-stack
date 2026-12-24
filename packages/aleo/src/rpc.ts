@@ -8,6 +8,17 @@ import {
   USDCX_DECIMALS,
   type AleoNetworkConfig,
 } from "./network";
+import type { AleoProgramSource } from "./prover-protocol";
+
+/** Attempts at broadcasting one transaction. */
+const BROADCAST_ATTEMPTS = 3;
+/** Answers that mean the network looked at a transaction and refused it. */
+const DEFINITE_REFUSALS = new Set([400, 401, 403, 404, 405, 413, 422]);
+const MAX_PROGRAMS = 32;
+
+function importsOf(source: string): string[] {
+  return Array.from(source.matchAll(/^\s*import\s+([a-z][a-z0-9_]*\.aleo)\s*;/gm), (match) => match[1]!);
+}
 
 export type FetchLike = typeof fetch;
 
@@ -230,6 +241,166 @@ export class AleoRpcClient {
       }
       return addresses;
     });
+  }
+
+  /** The latest edition of a deployed program, with its source. */
+  async getProgram(programId: string, signal?: AbortSignal): Promise<AleoProgramSource> {
+    return aleoOperation(async () => {
+      const path = `/program/${encodeURIComponent(programId)}`;
+      const [source, latest] = await Promise.all([
+        fetchJsonOrNull<string>(this.url(path), this.fetchFn, signal),
+        fetchJsonOrNull<number | string>(this.url(`${path}/latest_edition`), this.fetchFn, signal),
+      ]);
+      const edition = Number(latest);
+      if (
+        typeof source !== "string" ||
+        !source.includes(`program ${programId};`) ||
+        latest === null ||
+        !Number.isInteger(edition) ||
+        edition < 0 ||
+        edition > 65_535
+      ) {
+        throw new AleoError("invalid_response", undefined, `Invalid program ${programId}`);
+      }
+      return { source, edition };
+    });
+  }
+
+  /** A program and everything it imports, imports first. `credits.aleo` is built in and left out. */
+  async getProgramWithImports(
+    programId: string,
+    signal?: AbortSignal,
+  ): Promise<ReadonlyMap<string, AleoProgramSource>> {
+    const loaded = new Map<string, Promise<AleoProgramSource>>();
+    const load = async (id: string): Promise<void> => {
+      if (id === this.network.creditsProgram || loaded.has(id)) return;
+      if (loaded.size >= MAX_PROGRAMS) {
+        throw new AleoError("invalid_response", undefined, "Too many imported programs");
+      }
+      const program = this.getProgram(id, signal);
+      loaded.set(id, program);
+      await Promise.all(importsOf((await program).source).map(load));
+    };
+    await load(programId);
+
+    const sorted = new Map<string, AleoProgramSource>();
+    const visiting = new Set<string>();
+    const add = async (id: string): Promise<void> => {
+      if (sorted.has(id) || !loaded.has(id)) return;
+      if (visiting.has(id)) throw new AleoError("invalid_response", undefined, "Circular program imports");
+      visiting.add(id);
+      const program = await loaded.get(id)!;
+      for (const imported of importsOf(program.source)) await add(imported);
+      sorted.set(id, program);
+    };
+    await add(programId);
+    return sorted;
+  }
+
+  /**
+   * The verifying key a program was deployed with for one of its functions, or `null` if the network does not say.
+   * Proving works without it, but takes several times as long the first time.
+   */
+  async getVerifyingKey(
+    programId: string,
+    functionName: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    return aleoOperation(async () => {
+      const id = await fetchJsonOrNull<string>(
+        this.url(`/find/transactionID/deployment/${encodeURIComponent(programId)}`),
+        this.fetchFn,
+        signal,
+      );
+      if (typeof id !== "string" || !/^at1[a-z0-9]{58}$/.test(id)) return null;
+      const transaction = await fetchJsonOrNull<{ deployment?: { verifying_keys?: unknown } }>(
+        this.url(`/transaction/${id}`),
+        this.fetchFn,
+        signal,
+      );
+      const keys = transaction?.deployment?.verifying_keys;
+      if (!Array.isArray(keys)) return null;
+      for (const entry of keys as unknown[]) {
+        if (!Array.isArray(entry) || entry[0] !== functionName || !Array.isArray(entry[1])) continue;
+        const key: unknown = entry[1][0];
+        return typeof key === "string" && key.startsWith("verifier1") ? key : null;
+      }
+      return null;
+    });
+  }
+
+  /** The paths from records' commitments to the latest state root, in the given order. */
+  async getStatePaths(commitments: readonly string[], signal?: AbortSignal): Promise<string[]> {
+    return aleoOperation(async () => {
+      if (!commitments.length || !commitments.every((value) => /^\d+field$/.test(value))) {
+        throw new AleoError("invalid_response", undefined, "Invalid record commitment");
+      }
+      const value = await fetchJsonOrNull<unknown>(
+        this.url(`/statePaths?commitments=${commitments.join(",")}`),
+        this.fetchFn,
+        signal,
+      );
+      if (
+        !Array.isArray(value) ||
+        value.length !== commitments.length ||
+        !value.every((path) => typeof path === "string" && path.startsWith("path1"))
+      ) {
+        throw new AleoError("invalid_response", undefined, "Invalid state paths");
+      }
+      return value as string[];
+    });
+  }
+
+  async getLatestStateRoot(signal?: AbortSignal): Promise<string> {
+    return aleoOperation(async () => {
+      const value = await fetchJsonOrNull<string>(this.url("/stateRoot/latest"), this.fetchFn, signal);
+      if (typeof value !== "string" || !/^sr1[a-z0-9]{58}$/.test(value)) {
+        throw new AleoError("invalid_response", undefined, "Invalid state root");
+      }
+      return value;
+    });
+  }
+
+  /**
+   * Broadcasts a proven transaction. Sending the same one again is harmless, so a lost answer is retried.
+   *
+   * Throws `broadcast_failed` only if the network definitely refused it, and otherwise `submission_unknown`. Both carry
+   * the transaction's ID.
+   */
+  async broadcastTransaction(transaction: string, transactionId: string): Promise<void> {
+    let failure: unknown;
+    let seen = false;
+    for (let attempt = 0; attempt < BROADCAST_ATTEMPTS; attempt++) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** (attempt - 1)));
+      let response: Response;
+      try {
+        response = await this.fetchFn(this.url("/transaction/broadcast"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: transaction,
+        });
+      } catch (error) {
+        failure = error;
+        seen = true;
+        continue;
+      }
+      if (response.ok) return;
+      const detail = (await response.text().catch(() => "")).slice(0, 300);
+      failure = `HTTP ${response.status}: ${detail}`;
+      if (DEFINITE_REFUSALS.has(response.status)) {
+        // An earlier attempt may have got through, which makes this one a duplicate.
+        if (seen) break;
+        throw new AleoError("broadcast_failed", failure, detail, transactionId);
+      }
+      // Busy (429) means it was not taken; anything else may have been.
+      if (response.status !== 429) seen = true;
+    }
+    throw new AleoError(
+      seen ? "submission_unknown" : "broadcast_failed",
+      failure,
+      typeof failure === "string" ? failure : undefined,
+      transactionId,
+    );
   }
 
   /** Checks whether an Aleo transaction ID has been confirmed on-chain. */

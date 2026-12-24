@@ -1,0 +1,17 @@
+[package]
+name = "aleo-accel-check"
+version = "0.1.0"
+edition = "2024"
+description = "Checks and times the vectorized arithmetic against snarkVM's, in Node"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+aleo-accel = { path = ".." }
+getrandom = { version = "0.4", features = ["wasm_js"] }
+snarkvm-curves = { version = "=5.1.0", default-features = false }
+snarkvm-fields = { version = "=5.1.0", default-features = false }
+snarkvm-utilities = { version = "=5.1.0", default-features = false }

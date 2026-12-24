@@ -1,6 +1,7 @@
 import { assertValidAleoAddress, type AleoDerivedAccount } from "./account";
 import { AleoError } from "./errors";
-import { aleoExplorerTxUrl, networkEndpoint, type AleoNetworkConfig } from "./network";
+import { executeLocalProgram, type AleoLocalProving } from "./local";
+import { aleoExplorerTxUrl, networkEndpoint } from "./network";
 import type { AleoRpcClient } from "./rpc";
 import {
   AleoRecordScanner,
@@ -19,10 +20,15 @@ export interface UsdcxTransferProgress {
   readonly stage:
     | "scanning"
     | "building_proof"
+    /** Fetching proving keys, before the first proof on this device. */
+    | "downloading"
     | "proving"
     | "broadcasting"
     | "submitted";
   readonly transactionId?: string;
+  /** While downloading. */
+  readonly loadedBytes?: number;
+  readonly totalBytes?: number;
 }
 
 export interface UsdcxTransferResult {
@@ -145,30 +151,39 @@ async function resolveFreezelistProof(
 
 const DEFINITE_PROVER_REJECTION_STATUSES = new Set([400, 401, 403, 404, 422]);
 
-async function executeDelegatedProgram(options: {
+/** What is known about a transaction before it is submitted. */
+export interface UsdcxSubmission {
+  /** Known only for transactions proven on this device. */
+  readonly transactionId?: string;
+}
+
+/** Runs right before a transaction is submitted. Throw to stop it. */
+export type UsdcxBeforeSubmit = (submission: UsdcxSubmission) => void | Promise<void>;
+
+interface ProgramCall {
   sdk: ProvableSdkModule;
-  network: AleoNetworkConfig;
+  rpc: AleoRpcClient;
   account: AleoDerivedAccount;
   programName: string;
   functionName: string;
   inputs: string[];
   useFeeMaster?: boolean;
+  /** Proves on this device instead of with Provable. */
+  local?: AleoLocalProving;
   signal?: AbortSignal;
-  /** Invoked immediately before posting to the delegated prover. Throw to abort submission. */
-  beforeSubmit?: () => void | Promise<void>;
+  beforeSubmit?: UsdcxBeforeSubmit;
   onProgress?: (progress: UsdcxTransferProgress) => void;
-}): Promise<string> {
-  const {
-    sdk,
-    network,
-    account,
-    programName,
-    functionName,
-    inputs,
-    signal,
-    beforeSubmit,
-    onProgress,
-  } = options;
+}
+
+function executeProgram(options: ProgramCall): Promise<string> {
+  return options.local
+    ? executeLocalProgram({ ...options, local: options.local })
+    : executeDelegatedProgram(options);
+}
+
+async function executeDelegatedProgram(options: ProgramCall): Promise<string> {
+  const { sdk, account, programName, functionName, inputs, signal, beforeSubmit, onProgress } = options;
+  const network = options.rpc.network;
   const useFeeMaster = options.useFeeMaster ?? true;
   // ProgramManager appends `/{network}` to its host URL itself — pass bare rpcUrl.
   // AleoNetworkClient.submitProvingRequestSafe posts directly to `proverUrl`, which
@@ -215,7 +230,7 @@ async function executeDelegatedProgram(options: {
   if (signal?.aborted) {
     throw new AleoError("cancelled");
   }
-  await beforeSubmit?.();
+  await beforeSubmit?.({});
   if (signal?.aborted) {
     throw new AleoError("cancelled");
   }
@@ -288,7 +303,7 @@ async function executeDelegatedProgram(options: {
 }
 
 /**
- * Executes an ARC-22 USDCx transfer via Provable delegated proving (+ FeeMaster by default).
+ * Executes an ARC-22 USDCx transfer, proven by Provable (+ FeeMaster by default) or, with `local`, on this device.
  *
  * Supported modes:
  * - `"private"`: `transfer_private(recipient, amount, tokenRecord, complianceProof)`
@@ -303,11 +318,14 @@ export async function executeUsdcxTransfer(options: {
   mode: UsdcxTransferMode;
   recipient: string;
   amount: bigint;
+  /** Whether Provable pays the fee of a transaction it proves. */
   useFeeMaster?: boolean;
+  /** Proves on this device instead, and says who pays the fee. */
+  local?: AleoLocalProving;
   /** Optional pre-scanned unspent private Token records (avoids an extra scan round-trip). */
   records?: readonly AleoUsdcxTokenRecord[];
   signal?: AbortSignal;
-  beforeSubmit?: () => void | Promise<void>;
+  beforeSubmit?: UsdcxBeforeSubmit;
   onScannerRegistered?: (uuid: string) => void;
   onProgress?: (progress: UsdcxTransferProgress) => void;
 }): Promise<UsdcxTransferResult> {
@@ -364,14 +382,15 @@ export async function executeUsdcxTransfer(options: {
     inputs = [recipient, amountLiteral, chosen.recordPlaintext, complianceProof];
   }
 
-  const transactionId = await executeDelegatedProgram({
+  const transactionId = await executeProgram({
     sdk,
-    network,
+    rpc,
     account,
     programName: network.usdcxProgram,
     functionName,
     inputs,
     useFeeMaster: options.useFeeMaster ?? true,
+    local: options.local,
     signal,
     beforeSubmit,
     onProgress,
@@ -392,23 +411,25 @@ export async function executeUsdcxTransfer(options: {
  */
 export async function joinUsdcxRecords(options: {
   sdk: ProvableSdkModule;
-  network: AleoNetworkConfig;
+  rpc: AleoRpcClient;
   account: AleoDerivedAccount;
   firstRecord: AleoUsdcxTokenRecord;
   secondRecord: AleoUsdcxTokenRecord;
   useFeeMaster?: boolean;
+  local?: AleoLocalProving;
   signal?: AbortSignal;
-  beforeSubmit?: () => void | Promise<void>;
+  beforeSubmit?: UsdcxBeforeSubmit;
   onProgress?: (progress: UsdcxTransferProgress) => void;
 }): Promise<{ transactionId: string; combinedAmount: bigint; explorerUrl: string }> {
-  const transactionId = await executeDelegatedProgram({
+  const transactionId = await executeProgram({
     sdk: options.sdk,
-    network: options.network,
+    rpc: options.rpc,
     account: options.account,
-    programName: options.network.usdcxProgram,
+    programName: options.rpc.network.usdcxProgram,
     functionName: "join",
     inputs: [options.firstRecord.recordPlaintext, options.secondRecord.recordPlaintext],
     useFeeMaster: options.useFeeMaster ?? true,
+    local: options.local,
     signal: options.signal,
     beforeSubmit: options.beforeSubmit,
     onProgress: options.onProgress,
@@ -417,6 +438,6 @@ export async function joinUsdcxRecords(options: {
   return {
     transactionId,
     combinedAmount: options.firstRecord.amount + options.secondRecord.amount,
-    explorerUrl: aleoExplorerTxUrl(options.network, transactionId),
+    explorerUrl: aleoExplorerTxUrl(options.rpc.network, transactionId),
   };
 }

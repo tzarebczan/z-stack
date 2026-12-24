@@ -1,0 +1,67 @@
+/** What the page and the prover's worker say to each other. */
+
+export interface AleoProgramSource {
+  /** The program's source, as the network returns it. */
+  readonly source: string;
+  readonly edition: number;
+}
+
+export interface AleoProofQuote {
+  /** The execution a fee has to name. */
+  readonly executionId: string;
+  /** The least the network accepts as a fee. */
+  readonly microcredits: bigint;
+  /** Commitments of the spent records. Proving needs their state paths. */
+  readonly commitments: readonly string[];
+}
+
+export interface AleoProofRequest {
+  readonly authorization: string;
+  /** A signed call of `credits.aleo/fee_public` that names the authorization's execution. */
+  readonly fee: string;
+  /** The current height, which decides the proof's version. */
+  readonly height: number;
+  /** Needed only when no record is spent; state paths name their own root. */
+  readonly stateRoot?: string;
+  readonly statePaths: readonly string[];
+}
+
+export type AleoProverStage = "downloading" | "preparing" | "proving";
+
+export interface AleoProverProgress {
+  readonly stage: AleoProverStage;
+  /** Bytes of proving keys fetched so far, and all there are to fetch, while downloading. */
+  readonly loadedBytes?: number;
+  readonly totalBytes?: number;
+}
+
+export interface ProverStart {
+  readonly assetsUrl: string;
+  readonly setupUrl: string;
+  readonly threads: number;
+}
+
+export type ProverCall =
+  | { readonly call: "start"; readonly options: ProverStart }
+  | {
+      readonly call: "load";
+      /** Imports come before the programs that import them. */
+      readonly programs: readonly AleoProgramSource[];
+      readonly verifyingKeys: readonly string[];
+    }
+  | { readonly call: "quote"; readonly authorization: string; readonly height: number }
+  | { readonly call: "prove"; readonly request: AleoProofRequest }
+  | { readonly call: "verifyingKey"; readonly program: string; readonly function: string };
+
+export interface ProverResults {
+  start: void;
+  load: void;
+  quote: AleoProofQuote;
+  prove: string;
+  verifyingKey: string;
+}
+
+export type ProverMessage =
+  | { readonly id: number; readonly progress: AleoProverProgress }
+  | { readonly id: number; readonly result: unknown }
+  | { readonly id: number; readonly error: string };

@@ -54,6 +54,21 @@ export interface ProvableProgramManagerInstance {
     feeRecord?: string;
     privateKey?: unknown;
   }): Promise<{ toString(): string } | string>;
+  /** Signs a call without proving it. */
+  buildAuthorization?(options: {
+    programName: string;
+    functionName: string;
+    inputs: string[];
+    programSource?: string;
+    programImports?: Record<string, string>;
+    edition?: number;
+  }): Promise<{ toString(): string }>;
+  /** Signs a call of `credits.aleo/fee_public`. */
+  buildFeeAuthorization?(options: {
+    deploymentOrExecutionId: string;
+    baseFeeCredits: number;
+    priorityFeeCredits?: number;
+  }): Promise<{ toString(): string }>;
 }
 
 export interface ProvableNetworkClientInstance {
