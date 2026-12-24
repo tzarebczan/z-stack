@@ -1,0 +1,104 @@
+namespace zscan
+
+/// Slow and simple: doubles and adds in Jacobian coordinates.
+fn multiple(p: Affine, k: Fq) -> Point {
+    let r = IDENTITY
+    for w in [k.d, k.c, k.b, k.a] {
+        for bit in 0..64 {
+            r = r.double()
+            if (w >> (63 - bit)) & 1 == 1 { r = r.add_affine(p) }
+        }
+    }
+    r
+}
+
+fn sample_scalar(i: u64) -> Fq {
+    if i < 20 { return Fq { a: i, b: 0, c: 0, d: 0 } }
+    if i < 24 { return Fq { a: i - 19, b: 0, c: 0, d: 0 }.neg() }
+    if i < 28 { return small_multiple(LAMBDA, i.to_i64() - 23) }
+    let x = sample_fp(i).to_raw()
+    fq_canonical(x.a, x.b, x.c, x.d)
+}
+
+test "blake2b without a personalization is the standard one" {
+    let none: [u8; 16] = [0u8; 16]
+    let zeros: [u8; 256] = [0u8; 256]
+    for n in [0u64, 1, 127, 128, 129, 200, 256] {
+        let h = std.crypto.Blake2b.new()
+        h.update(zeros[0..n])
+        let expected = h.finish()
+        let got = blake2b(64, none, zeros[0..n])
+        for i in 0..8 { assert got[i] == load_u64(expected, 8 * i) }
+    }
+}
+
+test "the constants follow from the hash to the curve" {
+    assert hash_to_curve("z.cash:SinsemillaQ", "z.cash:Orchard-NoteCommit-M").to_affine() == Option.Some(NOTE_COMMIT_Q)
+    assert hash_to_curve("z.cash:Orchard-NoteCommit-r", "").to_affine() == Option.Some(NOTE_COMMIT_R)
+    for j in 0..1024 {
+        let word: [u8; 4] = [(j & 255).to_u8(), (j >> 8).to_u8(), 0, 0]
+        assert SINSEMILLA_S[j].is_on_curve()
+        assert hash_to_curve("z.cash:SinsemillaS", word).to_affine() == Option.Some(SINSEMILLA_S[j])
+    }
+}
+
+test "additions handle every case" {
+    let p = NOTE_COMMIT_Q.to_point()
+    let q = p.double().add(p)
+    assert p.add(p).to_affine() == p.double().to_affine()
+    assert p.add_affine(NOTE_COMMIT_Q).to_affine() == p.double().to_affine()
+    assert q.add(q).to_affine() == q.double().to_affine()
+    assert p.add_affine(NOTE_COMMIT_Q.neg()).to_affine() is .None
+    assert q.add(IDENTITY).to_affine() == q.to_affine()
+    assert IDENTITY.add(q).to_affine() == q.to_affine()
+    assert IDENTITY.add_affine(NOTE_COMMIT_Q).to_affine() == Option.Some(NOTE_COMMIT_Q)
+    assert multiple(NOTE_COMMIT_Q, FQ_ONE.neg()).add(p).to_affine() is .None
+    assert multiple(NOTE_COMMIT_Q, LAMBDA).to_affine() == Option.Some(NOTE_COMMIT_Q.endo())
+}
+
+test "digits add up to the scalar" {
+    for i in 0..200 {
+        let k = sample_scalar(i)
+        let d = k.digits()
+        let sum = FQ_ZERO
+        let at = d.len
+        while at > 0 {
+            at -= 1
+            sum = sum.add(sum).add(CODE_SCALARS[d.codes[at].to_u64()])
+        }
+        assert sum == k
+        assert (d.len == 0) == (k == FQ_ZERO)
+    }
+}
+
+test "both ladders agree with doubling and adding" {
+    let points: Vec<Affine> = []
+    for i in 0..40 { points.push(SINSEMILLA_S[i]) }
+    let w = Windows.new(points)
+    for orbit in 0..8 {
+        for e in 0..3 {
+            let k = CODE_SCALARS[1 + 6 * orbit + 2 * e]
+            for i in [0u64, 39] {
+                let p = Affine { x: w.xs[(8 * e + orbit) * 40 + i], y: w.ys[orbit * 40 + i] }
+                assert multiple(points[i], k).to_affine() == Option.Some(p)
+            }
+        }
+    }
+    for i in 1..60 {
+        let k = sample_scalar(i)
+        let d = k.digits()
+        let slow = w.multiply_jacobian(d)
+        assert multiple(points[i % 40], k).to_affine() == Option.Some(slow[i % 40])
+        let fast = w.multiply(d)
+        for j in 0..40 { assert fast[j] == slow[j] }
+    }
+    assert sample_scalar(100).digits().affine_safe
+    // 2P + P has D = P.
+    assert !Digits { codes: digit_codes([1, 1]), len: 2, affine_safe: false }.is_affine_safe()
+}
+
+fn digit_codes(low: [u8]) -> [u8; 132] {
+    let r: [u8; 132] = [0u8; 132]
+    for i in 0..low.len() { r[i] = low[i] }
+    r
+}

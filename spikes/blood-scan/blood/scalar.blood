@@ -1,0 +1,224 @@
+/// Scalars of Pallas, and their digits for the ladder.
+namespace zscan
+
+/// An integer below q = 2^254 + 0x224698fc0994a8dd8c46eb2100000001, limbs little-endian.
+@derive(Copy, Eq)
+struct Fq { a: u64, b: u64, c: u64, d: u64 }
+
+const Q0: u64 = 0x8c46eb2100000001
+const Q1: u64 = 0x224698fc0994a8dd
+const Q3: u64 = 0x4000000000000000
+
+const FQ_ZERO: Fq = Fq { a: 0, b: 0, c: 0, d: 0 }
+const FQ_ONE: Fq = Fq { a: 1, b: 0, c: 0, d: 0 }
+const FQ_R: Fq = Fq { a: 0x5b2b3e9cfffffffd, b: 0x992c350be3420567, c: 0xffffffffffffffff, d: 0x3fffffffffffffff }
+const FQ_R2: Fq = Fq { a: 0xfc9678ff0000000f, b: 0x67bb433d891a16e3, c: 0x7fae231004ccf590, d: 0x096d41af7ccfdaa9 }
+/// The cube root of unity that Affine.endo multiplies by.
+const LAMBDA: Fq = Fq { a: 0x2aa9d2e050aa0e4f, b: 0x0fed467d47c033af, c: 0x511db4d81cf70f5a, d: 0x06819a58283e528e }
+
+@overflow(wrap)
+fn fq_canonical(a: u64, b: u64, c: u64, d: u64) -> Fq {
+    let (ra, k) = std.u64.sub_borrow(a, Q0, 0)
+    let (rb, k) = std.u64.sub_borrow(b, Q1, k)
+    let (rc, k) = std.u64.sub_borrow(c, 0, k)
+    let (rd, k) = std.u64.sub_borrow(d, Q3, k)
+    if k == 1 { Fq { a, b, c, d } } else { Fq { a: ra, b: rb, c: rc, d: rd } }
+}
+
+@overflow(wrap)
+fn Fq.add(x: Fq, y: Fq) -> Fq {
+    let (a, k) = std.u64.add_carry(x.a, y.a, 0)
+    let (b, k) = std.u64.add_carry(x.b, y.b, k)
+    let (c, k) = std.u64.add_carry(x.c, y.c, k)
+    fq_canonical(a, b, c, x.d + y.d + k)
+}
+
+@overflow(wrap)
+fn Fq.neg(x: Fq) -> Fq {
+    if x == FQ_ZERO { return x }
+    let (a, k) = std.u64.sub_borrow(Q0, x.a, 0)
+    let (b, k) = std.u64.sub_borrow(Q1, x.b, k)
+    let (c, k) = std.u64.sub_borrow(0, x.c, k)
+    Fq { a, b, c, d: Q3 - x.d - k }
+}
+
+/// `x * y / 2^256`. `y` must be reduced; `x` may be any 256-bit value.
+@overflow(wrap)
+fn Fq.mul_montgomery(x: Fq, y: Fq) -> Fq {
+    let t0: u64 = 0
+    let t1: u64 = 0
+    let t2: u64 = 0
+    let t3: u64 = 0
+    for w in [x.a, x.b, x.c, x.d] {
+        let (s0, k) = mac(w, y.a, t0, 0)
+        let (s1, k) = mac(w, y.b, t1, k)
+        let (s2, k) = mac(w, y.c, t2, k)
+        let (s3, s4) = mac(w, y.d, t3, k)
+        let m = s0 * 0x8c46eb20ffffffff
+        let (_, k) = mac(m, Q0, s0, 0)
+        let (r0, k) = mac(m, Q1, s1, k)
+        let (r1, k) = std.u64.add_carry(s2, k, 0)
+        let (r2, k) = std.u64.add_carry(s3, m << 62, k)
+        t0 = r0
+        t1 = r1
+        t2 = r2
+        t3 = s4 + (m >> 2) + k
+    }
+    fq_canonical(t0, t1, t2, t3)
+}
+
+/// The 64 little-endian bytes in `w`, modulo q.
+fn Fq.from_wide(w: [u64; 8]) -> Fq {
+    let lo = Fq { a: w[0], b: w[1], c: w[2], d: w[3] }
+    let hi = Fq { a: w[4], b: w[5], c: w[6], d: w[7] }
+    lo.mul_montgomery(FQ_R).add(hi.mul_montgomery(FQ_R2))
+}
+
+const MAX_DIGITS: u64 = 132
+
+/// A scalar as a sum of `2^i * digit`, lowest first. Code 0 is the digit 0 and code
+/// `1 + 6 * orbit + unit` is ORBITS[orbit] times the unit (1, -1, w, -w, w^2, -w^2), where w = LAMBDA.
+/// Digits other than 0 are at least three places apart.
+struct Digits {
+    codes: [u8; 132]
+    len: u64
+    /// Whether no step of the affine ladder can meet a point equal or opposite to its own.
+    affine_safe: bool
+}
+
+/// The digits up to units, as `a + b w`.
+const ORBITS: [(i64, i64); 8] = [(1, 0), (1, -1), (2, -1), (1, -2), (3, 0), (3, -1), (1, -3), (2, -3)]
+
+@derive(Copy)
+struct Digit { a: i64, b: i64, code: u8 }
+
+/// The digit congruent to `a + b w` modulo 8, at index `(a mod 8) * 8 + b mod 8`.
+const RESIDUE_DIGITS: [Digit; 64] = residue_digits()
+/// The value of each code modulo q.
+const CODE_SCALARS: [Fq; 49] = code_scalars()
+
+fn code_digit(orbit: u64, unit: u64) -> Digit {
+    let (a, b) = ORBITS[orbit]
+    for _ in 0..unit / 2 {
+        // (a + b w) w = -b + (a - b) w
+        let next = a - b
+        a = -b
+        b = next
+    }
+    if unit % 2 == 1 {
+        a = -a
+        b = -b
+    }
+    Digit { a, b, code: (1 + 6 * orbit + unit).to_u8() }
+}
+
+fn residue_digits() -> [Digit; 64] {
+    let t: [Digit; 64] = [Digit { a: 0, b: 0, code: 0 }; 64]
+    for orbit in 0..8 {
+        for unit in 0..6 {
+            let d = code_digit(orbit, unit)
+            t[((d.a & 7) << 3 | d.b & 7).to_u64()] = d
+        }
+    }
+    t
+}
+
+fn code_scalars() -> [Fq; 49] {
+    let t: [Fq; 49] = [FQ_ZERO; 49]
+    for orbit in 0..8 {
+        for unit in 0..6 {
+            let d = code_digit(orbit, unit)
+            t[1 + 6 * orbit + unit] = small_multiple(FQ_ONE, d.a).add(small_multiple(LAMBDA, d.b))
+        }
+    }
+    t
+}
+
+fn small_multiple(x: Fq, n: i64) -> Fq {
+    let r = FQ_ZERO
+    for _ in 0..n.unsigned_abs() { r = r.add(x) }
+    if n < 0 { r.neg() } else { r }
+}
+
+/// `round(g * k / 2^384)`, below 2^128, as (low, high).
+@overflow(wrap)
+fn round_shift_384(g: [u64; 5], k: Fq) -> (u64, u64) {
+    let r: [u64; 9] = [0u64; 9]
+    let k = [k.a, k.b, k.c, k.d]
+    for i in 0..5 {
+        let carry: u64 = 0
+        for j in 0..4 {
+            let (lo, hi) = mac(g[i], k[j], r[i + j], carry)
+            r[i + j] = lo
+            carry = hi
+        }
+        r[i + 4] = carry
+    }
+    let (lo, k) = std.u64.add_carry(r[6], r[5] >> 63, 0);
+    (lo, r[7] + k)
+}
+
+/// `x - c * v` modulo 2^128, each as (low, high).
+@overflow(wrap)
+fn sub_product_128(x: (u64, u64), c: (u64, u64), v: (u64, u64)) -> (u64, u64) {
+    let p = c.0.mul_wide(v.0)
+    let (lo, k) = std.u64.sub_borrow(x.0, p.lo, 0);
+    (lo, x.1 - p.hi - c.0 * v.1 - c.1 * v.0 - k)
+}
+
+/// `k = k1 + k2 * LAMBDA` with both halves below 2^127 in size, in two's complement.
+fn Fq.split(k: Fq) -> ((u64, u64), (u64, u64)) {
+    // The nearest point to (k, 0) in the lattice of pairs that stand for zero.
+    let c1 = round_shift_384([0x111f686111afc293, 0xc35fbd4d086862e0, 0x31f0256800000002, 0x4f34e8b2066389a4, 2], k)
+    let c2 = round_shift_384([0x4a95a2d972171db4, 0x61afdea68480fa55, 0x32c49e4bffffffff, 0x279a745902a2654e, 1], k)
+    let v1a: (u64, u64) = (0x7fcae1c700000001, 0x49e69d1640f04915)
+    let v2a: (u64, u64) = (0x8cb1279300000000, 0x49e69d1640a89953)
+    let v2b: (u64, u64) = (0x0c7c095a00000001, 0x93cd3a2c8198e269)
+    let k1 = sub_product_128(sub_product_128((k.a, k.b), c1, v1a), c2, v2a)
+    let minus_k2 = sub_product_128((0, 0), c1, v2a)
+    let k2 = sub_product_128((0, 0), c2, v2b);
+    (k1, sub_128(k2, minus_k2))
+}
+
+@overflow(wrap)
+fn sub_128(x: (u64, u64), y: (u64, u64)) -> (u64, u64) {
+    let (lo, k) = std.u64.sub_borrow(x.0, y.0, 0);
+    (lo, x.1 - y.1 - k)
+}
+
+/// `(x - digit) / 2` for a digit congruent to x modulo 2.
+@inline(always)
+@overflow(wrap)
+fn sub_halve(x: (u64, u64), digit: i64) -> (u64, u64) {
+    let half = (digit >> 1).to_u64()
+    sub_128((x.0 >> 1 | x.1 << 63, sar(x.1, 1)), (half, sar(half, 63)))
+}
+
+fn Fq.digits(k: Fq) -> Digits {
+    let r = Digits { codes: [0u8; 132], len: 0, affine_safe: false }
+    let (a, b) = k.split()
+    while a.0 | a.1 | b.0 | b.1 != 0 {
+        let d = RESIDUE_DIGITS[(a.0 & 7) << 3 | b.0 & 7]
+        r.codes[r.len] = d.code
+        r.len += 1
+        a = sub_halve(a, d.a)
+        b = sub_halve(b, d.b)
+    }
+    r.affine_safe = r.len > 0 && r.is_affine_safe()
+    r
+}
+
+/// The affine ladder divides by zero exactly when a step computes 2P + D with D = P or D = -2P.
+/// That depends on the scalar alone, so one check covers every point.
+fn Digits.is_affine_safe(k: Digits) -> bool {
+    let s = CODE_SCALARS[k.codes[k.len - 1].to_u64()]
+    let i = k.len - 1
+    while i > 0 {
+        i -= 1
+        let twice = s.add(s)
+        let d = CODE_SCALARS[k.codes[i].to_u64()]
+        if k.codes[i] != 0 && (d == s || d == twice.neg()) { return false }
+        s = twice.add(d)
+    }
+    true
+}

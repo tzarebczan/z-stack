@@ -1,0 +1,1 @@
+{ "allow": ["shadowed_param", "large_copy_struct"] }

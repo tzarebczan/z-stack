@@ -1,0 +1,89 @@
+/// Montgomery multiplication for processors with a 64x64 to 128 bit multiply.
+namespace zscan
+
+/// `a * b + acc + carry` as (low, high). It cannot overflow.
+@inline(always)
+@overflow(wrap)
+fn mac(a: u64, b: u64, acc: u64, carry: u64) -> (u64, u64) {
+    let p = a.mul_wide(b)
+    let (lo, c0) = std.u64.add_carry(p.lo, acc, 0)
+    let (lo, c1) = std.u64.add_carry(lo, carry, 0);
+    (lo, p.hi + c0 + c1)
+}
+
+/// One Montgomery round: adds the multiple of `p` that clears `t0`, and drops that limb.
+/// `p` has two whole limbs, zero, and 2^62, so the last product is a shift.
+@inline(always)
+@overflow(wrap)
+fn fp_round(t0: u64, t1: u64, t2: u64, t3: u64, t4: u64) -> (u64, u64, u64, u64) {
+    let m = t0 * 0x992d30ecffffffff
+    let (_, k) = mac(m, P0, t0, 0)
+    let (r0, k) = mac(m, P1, t1, k)
+    let (r1, k) = std.u64.add_carry(t2, k, 0)
+    let (r2, k) = std.u64.add_carry(t3, m << 62, k);
+    (r0, r1, r2, t4 + (m >> 2) + k)
+}
+
+@inline(always)
+@overflow(wrap)
+fn fp_mul64(x: Fp, y: Fp) -> Fp {
+    let (t0, k) = mac(x.a, y.a, 0, 0)
+    let (t1, k) = mac(x.a, y.b, 0, k)
+    let (t2, k) = mac(x.a, y.c, 0, k)
+    let (t3, t4) = mac(x.a, y.d, 0, k)
+    let (t0, t1, t2, t3) = fp_round(t0, t1, t2, t3, t4)
+    let (t0, k) = mac(x.b, y.a, t0, 0)
+    let (t1, k) = mac(x.b, y.b, t1, k)
+    let (t2, k) = mac(x.b, y.c, t2, k)
+    let (t3, t4) = mac(x.b, y.d, t3, k)
+    let (t0, t1, t2, t3) = fp_round(t0, t1, t2, t3, t4)
+    let (t0, k) = mac(x.c, y.a, t0, 0)
+    let (t1, k) = mac(x.c, y.b, t1, k)
+    let (t2, k) = mac(x.c, y.c, t2, k)
+    let (t3, t4) = mac(x.c, y.d, t3, k)
+    let (t0, t1, t2, t3) = fp_round(t0, t1, t2, t3, t4)
+    let (t0, k) = mac(x.d, y.a, t0, 0)
+    let (t1, k) = mac(x.d, y.b, t1, k)
+    let (t2, k) = mac(x.d, y.c, t2, k)
+    let (t3, t4) = mac(x.d, y.d, t3, k)
+    let (t0, t1, t2, t3) = fp_round(t0, t1, t2, t3, t4)
+    fp_canonical(t0, t1, t2, t3)
+}
+
+@inline(always)
+@overflow(wrap)
+fn fp_square64(x: Fp) -> Fp {
+    let (r1, k) = mac(x.a, x.b, 0, 0)
+    let (r2, k) = mac(x.a, x.c, 0, k)
+    let (r3, r4) = mac(x.a, x.d, 0, k)
+    let (r3, k) = mac(x.b, x.c, r3, 0)
+    let (r4, r5) = mac(x.b, x.d, r4, k)
+    let (r5, r6) = mac(x.c, x.d, r5, 0)
+    let r7 = r6 >> 63
+    let r6 = r6 << 1 | r5 >> 63
+    let r5 = r5 << 1 | r4 >> 63
+    let r4 = r4 << 1 | r3 >> 63
+    let r3 = r3 << 1 | r2 >> 63
+    let r2 = r2 << 1 | r1 >> 63
+    let r1 = r1 << 1
+    let (r0, h) = mac(x.a, x.a, 0, 0)
+    let (r1, k) = std.u64.add_carry(r1, h, 0)
+    let s = x.b.mul_wide(x.b)
+    let (r2, k) = std.u64.add_carry(r2, s.lo, k)
+    let (r3, k) = std.u64.add_carry(r3, s.hi, k)
+    let s = x.c.mul_wide(x.c)
+    let (r4, k) = std.u64.add_carry(r4, s.lo, k)
+    let (r5, k) = std.u64.add_carry(r5, s.hi, k)
+    let s = x.d.mul_wide(x.d)
+    let (r6, k) = std.u64.add_carry(r6, s.lo, k)
+    let r7 = r7 + s.hi + k
+    let (t0, t1, t2, t3) = fp_round(r0, r1, r2, r3, 0)
+    let (t0, t1, t2, t3) = fp_round(t0, t1, t2, t3, 0)
+    let (t0, t1, t2, t3) = fp_round(t0, t1, t2, t3, 0)
+    let (t0, t1, t2, t3) = fp_round(t0, t1, t2, t3, 0)
+    // The reduced low half is at most p and the high half below p / 4.
+    let (t0, k) = std.u64.add_carry(t0, r4, 0)
+    let (t1, k) = std.u64.add_carry(t1, r5, k)
+    let (t2, k) = std.u64.add_carry(t2, r6, k)
+    fp_canonical(t0, t1, t2, t3 + r7 + k)
+}
