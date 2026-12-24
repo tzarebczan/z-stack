@@ -142,6 +142,16 @@ test "both ladders agree with doubling and adding" {
     assert !Digits { codes: digit_codes([1, 1]), len: 2, affine_safe: false }.is_affine_safe()
 }
 
+test "windows are the same in either coordinates" {
+    let points: Vec<Affine> = []
+    for i in 0..9 { points.push(SINSEMILLA_S[i]) }
+    let affine = Windows.new(points)
+    let projective = Windows { n: 9, xs: Vec.filled(9 * 24, FP_ZERO), ys: Vec.filled(9 * 8, FP_ZERO) }
+    projective.fill_projective(points)
+    for i in 0..affine.xs.len() { assert affine.xs[i] == projective.xs[i] }
+    for i in 0..affine.ys.len() { assert affine.ys[i] == projective.ys[i] }
+}
+
 fn digit_codes(low: [u8]) -> [u8; 132] {
     let r: [u8; 132] = [0u8; 132]
     for i in 0..low.len() { r[i] = low[i] }

@@ -8,6 +8,9 @@ struct Windows { n: u64, xs: Vec<Fp>, ys: Vec<Fp> }
 /// From this many points on, affine steps that share an inversion beat Jacobian ones.
 const MIN_AFFINE_POINTS: u64 = 32
 
+/// The same for building the windows, which takes five inversions in affine coordinates.
+const MIN_AFFINE_WINDOWS: u64 = 5
+
 /// Fills new vectors. It is not a point.
 const AFFINE_ZERO: Affine = Affine { x: FP_ZERO, y: FP_ZERO }
 
@@ -22,6 +25,10 @@ fn Windows.set(mut w: Windows, orbit: u64, i: u64, p: Affine) {
 fn Windows.new(points: [Affine]) -> Windows {
     let n = points.len()
     let w = Windows { n, xs: Vec.filled(24 * n, FP_ZERO), ys: Vec.filled(8 * n, FP_ZERO) }
+    if n < MIN_AFFINE_WINDOWS {
+        w.fill_projective(points)
+        return w
+    }
     let inverses = Vec.filled(n, FP_ZERO)
     let scratch = Vec.filled(n, FP_ZERO)
     let sums = Vec.filled(n, AFFINE_ZERO)
@@ -70,6 +77,48 @@ fn Windows.new(points: [Affine]) -> Windows {
     w
 }
 
+/// The same multiples as in Windows.new, in Jacobian coordinates until one inversion at the end.
+fn Windows.fill_projective(mut w: Windows, points: [Affine]) {
+    let n = points.len()
+    let zs = Vec.filled(5 * n, FP_ZERO)
+    let sums = Vec.filled(7 * n, IDENTITY)
+    for i in 0..n {
+        let p = points[i].to_point()
+        let e = points[i].endo()
+        let d = p.add_same_z(p.endo().neg())
+        // -3w^2, as there.
+        let s = d.add_same_z(d.endo().neg()).endo()
+        let minus_3 = s.endo()
+        let (a, b) = minus_3.add_and_sub(e)
+        let (f, g) = s.add_and_sub(e)
+        let h = f.add_affine(e)
+        sums[7 * i] = d
+        sums[7 * i + 1] = minus_3.neg()
+        sums[7 * i + 2] = a.neg()
+        sums[7 * i + 3] = b.endo().neg()
+        sums[7 * i + 4] = f.endo().endo()
+        sums[7 * i + 5] = g.endo()
+        sums[7 * i + 6] = h.endo().endo()
+        zs[5 * i] = d.z
+        zs[5 * i + 1] = minus_3.z
+        zs[5 * i + 2] = a.z
+        zs[5 * i + 3] = f.z
+        zs[5 * i + 4] = h.z
+    }
+    let scratch = Vec.filled(5 * n, FP_ZERO)
+    invert_all(mut zs, mut scratch)
+    for i in 0..n {
+        w.set(0, i, points[i])
+        w.set(1, i, sums[7 * i].scale(zs[5 * i]))
+        w.set(4, i, sums[7 * i + 1].scale(zs[5 * i + 1]))
+        w.set(5, i, sums[7 * i + 2].scale(zs[5 * i + 2]))
+        w.set(3, i, sums[7 * i + 3].scale(zs[5 * i + 2]))
+        w.set(6, i, sums[7 * i + 4].scale(zs[5 * i + 3]))
+        w.set(2, i, sums[7 * i + 5].scale(zs[5 * i + 3]))
+        w.set(7, i, sums[7 * i + 6].scale(zs[5 * i + 4]))
+    }
+}
+
 /// Where a nonzero code finds its multiples: the columns of `xs` and `ys`, and whether to negate y.
 fn code_columns(code: u8) -> (u64, u64, bool) {
     let c = code.to_u64() - 1
@@ -101,15 +150,47 @@ fn jacobian_ladder(xs: [Fp], ys: [Fp], n: u64, i: u64, k: Digits) -> Point {
     p
 }
 
+/// The same for points `i` and `i + 1`.
+@inline(always)
+fn jacobian_ladder_pair(w: Windows, i: u64, k: Digits) -> (Point, Point) {
+    let p0 = IDENTITY
+    let p1 = IDENTITY
+    let at = k.len
+    while at > 0 {
+        at -= 1
+        if at + 1 < k.len {
+            let (d0, d1) = double_pair(p0, p1)
+            p0 = d0
+            p1 = d1
+        }
+        if k.codes[at] != 0 {
+            let (cx, cy, negate) = code_columns(k.codes[at])
+            let xs = w.xs[cx * w.n + i..cx * w.n + i + 2]
+            let ys = w.ys[cy * w.n + i..cy * w.n + i + 2]
+            let y0 = if negate { ys[0].neg() } else { ys[0] }
+            let y1 = if negate { ys[1].neg() } else { ys[1] }
+            let (s0, s1) = add_affine_pair(p0, Affine { x: xs[0], y: y0 }, p1, Affine { x: xs[1], y: y1 })
+            p0 = s0
+            p1 = s1
+        }
+    }
+    (p0, p1)
+}
+
 fn Windows.multiply_jacobian(w: Windows, k: Digits) -> Vec<Affine> {
     let n = w.n
     let points = Vec.filled(n, IDENTITY)
     let inverses = Vec.filled(n, FP_ZERO)
     let scratch = Vec.filled(n, FP_ZERO)
-    for i in 0..n {
-        points[i] = jacobian_ladder(w.xs, w.ys, n, i, k)
-        inverses[i] = points[i].z
+    // WebAssembly has too few registers to gain from pairs.
+    let paired: u64 = if std.os.target() is .Wasm { 0 } else { n - n % 2 }
+    for half in 0..paired / 2 {
+        let (p0, p1) = jacobian_ladder_pair(w, 2 * half, k)
+        points[2 * half] = p0
+        points[2 * half + 1] = p1
     }
+    for i in paired..n { points[i] = jacobian_ladder(w.xs, w.ys, n, i, k) }
+    for i in 0..n { inverses[i] = points[i].z }
     invert_all(mut inverses, mut scratch)
     let r = Vec.with_capacity(n)
     for i in 0..n { r.push(points[i].scale(inverses[i])) }
@@ -122,6 +203,7 @@ fn Windows.multiply_affine(w: Windows, k: Digits) -> Vec<Affine> {
     let inverses = Vec.filled(n, FP_ZERO)
     let scratch = Vec.filled(n, FP_ZERO)
     let hh = Vec.filled(n, FP_ZERO)
+    let slopes = Vec.filled(n, FP_ZERO)
     let at = k.len - 1
     let (cx, cy, negate) = code_columns(k.codes[at])
     for i in 0..n {
@@ -146,24 +228,28 @@ fn Windows.multiply_affine(w: Windows, k: Digits) -> Vec<Affine> {
         let (cx, cy, negate) = code_columns(k.codes[at])
         let us = w.xs[cx * n..cx * n + n]
         let vs = w.ys[cy * n..cy * n + n]
+        // One multiplication at a time for all points, so that the processor can overlap them. With
+        // h = u - x and a = y / denominator, b = a h, c = b h^2 and slope = c - (v - y), the sum is
+        // (u + 4 b slope, -y - (1 + 4 a slope) (slope + c)).
+        for i in 0..n { hh[i] = us[i].sub(r[i].x).square() }
         for i in 0..n {
-            let p = r[i]
             let v = if negate { vs[i].neg() } else { vs[i] }
-            hh[i] = us[i].sub(p.x).square()
-            inverses[i] = hh[i].mul(p.x.double().add(us[i])).sub(v.sub(p.y).square())
+            let dy = v.sub(r[i].y)
+            slopes[i] = dy
+            inverses[i] = hh[i].mul(r[i].x.double().add(us[i])).sub(dy.square())
         }
         invert_all(mut inverses, mut scratch)
+        for i in 0..n { inverses[i] = inverses[i].mul(r[i].y) }
+        for i in 0..n { scratch[i] = inverses[i].mul(us[i].sub(r[i].x)) }
         for i in 0..n {
-            let p = r[i]
-            let v = if negate { vs[i].neg() } else { vs[i] }
-            let a = p.y.mul(inverses[i])
-            let b = a.mul(us[i].sub(p.x))
-            let c = b.mul(hh[i])
-            let slope = c.sub(v.sub(p.y))
-            let x = us[i].add(b.mul(slope).double().double())
-            let y = FP_ONE.add(a.mul(slope).double().double()).mul(slope.add(c)).add(p.y).neg()
-            r[i] = Affine { x, y }
+            hh[i] = hh[i].mul(scratch[i])
+            slopes[i] = hh[i].sub(slopes[i])
         }
+        for i in 0..n {
+            r[i].x = us[i].add(scratch[i].mul(slopes[i]).double().double())
+            inverses[i] = FP_ONE.add(inverses[i].mul(slopes[i]).double().double())
+        }
+        for i in 0..n { r[i].y = inverses[i].mul(slopes[i].add(hh[i])).add(r[i].y).neg() }
     }
     r
 }

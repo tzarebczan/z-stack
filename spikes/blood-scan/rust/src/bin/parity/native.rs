@@ -229,11 +229,9 @@ fn bench(blood: &Blood) {
 
         let mut other = results.clone();
         let mut rust = || {
-            results[0] = UNTOUCHED;
             assert_eq!(call(rust_scan, black_box(&fixture), &mut results), found);
         };
         let mut port = || {
-            other[0] = UNTOUCHED;
             assert_eq!(blood.scan(black_box(&fixture), &mut other), found);
         };
         let rounds = ((0.05 / time(1, &mut rust)) as usize).max(1);
@@ -245,7 +243,11 @@ fn bench(blood: &Blood) {
                 ((first + time(rounds, &mut rust)) / 2.0, blood)
             })
             .collect();
-        // The last round, and not only the first, did the work.
+        // Both still do all the work after so many rounds.
+        results.fill(UNTOUCHED);
+        other.fill(UNTOUCHED);
+        assert_eq!(call(rust_scan, &fixture, &mut results), found);
+        assert_eq!(blood.scan(&fixture, &mut other), found);
         assert_eq!(results, wanted, "{name}: Rust after timing");
         assert_eq!(other, wanted, "{name}: Blood after timing");
 

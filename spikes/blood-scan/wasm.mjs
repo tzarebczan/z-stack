@@ -18,16 +18,26 @@ function load(path, prefix) {
   exports.__wasm_call_ctors?.();
   const alloc = (length) => (prefix === "blood" ? exports.blood_alloc(length || 1, 16) : exports.rust_alloc(length)) >>> 0;
   return {
-    /** Copies a fixture in once, and returns a function that scans it. */
-    prepare({ pool, keys, outputs, results }) {
+    /** Copies a fixture in once, and returns functions that scan it, and that also compare the results. */
+    prepare({ name, pool, keys, outputs, found, results }) {
       const [k, o, r] = [keys, outputs, results].map((bytes) => alloc(bytes.length));
       const memory = () => new Uint8Array(exports.memory.buffer);
       memory().set(keys, k);
       memory().set(outputs, o);
-      // As rust/src/bin/parity/native.rs fills it, to notice results that are never written.
-      memory().fill(0xaa, r, r + results.length);
-      const run = () => exports[`${prefix}_scan`](pool, k, keys.length, o, outputs.length, r, results.length) >>> 0;
-      return { run, results: () => memory().slice(r, r + results.length) };
+      const run = () => {
+        if (exports[`${prefix}_scan`](pool, k, keys.length, o, outputs.length, r, results.length) >>> 0 !== found) {
+          throw new Error(`${name}: ${prefix} in WebAssembly does not return ${found}`);
+        }
+      };
+      const check = () => {
+        // As rust/src/bin/parity/native.rs fills it, to notice results that are never written.
+        memory().fill(0xaa, r, r + results.length);
+        run();
+        if (Buffer.compare(memory().slice(r, r + results.length), results) !== 0) {
+          throw new Error(`${name}: ${prefix} in WebAssembly differs from native Rust`);
+        }
+      };
+      return { run, check };
     },
   };
 }
@@ -55,20 +65,15 @@ function time(run, rounds) {
 
 const median = (values) => values.sort((a, b) => a - b)[values.length >> 1];
 const sides = { rust: load(rustPath, "rust"), blood: load(bloodPath, "blood") };
+/** At least these must be there, whatever wrote the fixtures. */
+const REQUIRED = ["pool 2 no key", "pool 3 one key", "pool 3 255 keys", "pool 2 count 300 Hostile", "pool 3 count 300 Hostile", "count 600", "unknown pool", "no results"];
 const table = [];
 const all = readdirSync(fixtures).sort().map(read);
 if (all.length === 0 || all.length !== Number(count)) throw new Error(`${all.length} fixtures instead of ${count}`);
+for (const part of REQUIRED) if (!all.some(({ name }) => name.includes(part))) throw new Error(`no fixture for ${part}`);
 for (const fixture of all) {
-  const both = ["rust", "blood"].map((side) => {
-    const { run, results } = sides[side].prepare(fixture);
-    const check = () => {
-      if (run() !== fixture.found || Buffer.compare(results(), fixture.results) !== 0) {
-        throw new Error(`${fixture.name}: ${side} in WebAssembly differs from native Rust`);
-      }
-    };
-    check();
-    return { run, check };
-  });
+  const both = ["rust", "blood"].map((side) => sides[side].prepare(fixture));
+  for (const { check } of both) check();
   if (!fixture.name.startsWith("bench ")) continue;
   const [rust, blood] = both.map(({ run }) => run);
   // Long enough for V8 to have replaced its baseline code. Then as in rust/src/bin/parity/native.rs.

@@ -12,7 +12,7 @@ fn mac(a: u64, b: u64, acc: u64, carry: u64) -> (u64, u64) {
     (lo, p.hi + c0 + c1)
 }
 
-/// `t + w * y`, five limbs of which cannot overflow for t below 2^255 and y below p.
+/// `t + w * y` for t below 2p and y below p, which fits five limbs.
 @inline(always)
 @overflow(wrap)
 fn fp_row(t0: u64, t1: u64, t2: u64, t3: u64, w: u64, y: Fp) -> (u64, u64, u64, u64, u64) {
@@ -43,11 +43,11 @@ fn fp_round(t0: u64, t1: u64, t2: u64, t3: u64, t4: u64) -> (u64, u64, u64, u64)
     let (t1, k) = std.u64.add_carry(t1, p1.lo, k)
     let (t2, k) = std.u64.add_carry(t2, 0, k)
     let (t3, k) = std.u64.add_carry(t3, m << 62, k)
-    let t4 = t4 + k
+    let t4 = t4 + (m >> 2) + k
     let (r0, k) = std.u64.add_carry(t1, p0.hi, 0)
     let (r1, k) = std.u64.add_carry(t2, p1.hi, k)
     let (r2, k) = std.u64.add_carry(t3, 0, k);
-    (r0, r1, r2, t4 + (m >> 2) + k)
+    (r0, r1, r2, t4 + k)
 }
 
 @inline(always)

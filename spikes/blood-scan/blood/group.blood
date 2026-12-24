@@ -91,6 +91,96 @@ fn Point.hot_add_affine(p: Point, q: Affine) -> Point {
     Point { x, y: r.hot_mul(v.sub(x)).sub(p.y.hot_mul(hhh)), z: p.z.hot_mul(h) }
 }
 
+/// Doubles two points at once. Processors that can overlap many multiplications, such as Apple's, wait for
+/// the results of each when they get only one point.
+@inline(always)
+fn double_pair(p0: Point, p1: Point) -> (Point, Point) {
+    let a0 = p0.x.hot_square()
+    let a1 = p1.x.hot_square()
+    let b0 = p0.y.hot_square()
+    let b1 = p1.y.hot_square()
+    let c0 = b0.hot_square()
+    let c1 = b1.hot_square()
+    let d0 = p0.x.hot_mul(b0).double().double()
+    let d1 = p1.x.hot_mul(b1).double().double()
+    let e0 = a0.double().add(a0)
+    let e1 = a1.double().add(a1)
+    let x0 = e0.hot_square().sub(d0.double())
+    let x1 = e1.hot_square().sub(d1.double());
+    (Point { x: x0, y: e0.hot_mul(d0.sub(x0)).sub(c0.double().double().double()), z: p0.y.hot_mul(p0.z).double() },
+        Point { x: x1, y: e1.hot_mul(d1.sub(x1)).sub(c1.double().double().double()), z: p1.y.hot_mul(p1.z).double() })
+}
+
+/// Adds an affine point to each of two points at once.
+@inline(always)
+fn add_affine_pair(p0: Point, q0: Affine, p1: Point, q1: Affine) -> (Point, Point) {
+    let zz0 = p0.z.hot_square()
+    let zz1 = p1.z.hot_square()
+    let zzz0 = zz0.hot_mul(p0.z)
+    let zzz1 = zz1.hot_mul(p1.z)
+    let h0 = q0.x.hot_mul(zz0).sub(p0.x)
+    let h1 = q1.x.hot_mul(zz1).sub(p1.x)
+    if h0.is_zero() || h1.is_zero() || p0.z.is_zero() || p1.z.is_zero() {
+        return (p0.add_affine(q0), p1.add_affine(q1))
+    }
+    let r0 = q0.y.hot_mul(zzz0).sub(p0.y)
+    let r1 = q1.y.hot_mul(zzz1).sub(p1.y)
+    let hh0 = h0.hot_square()
+    let hh1 = h1.hot_square()
+    let z0 = p0.z.hot_mul(h0)
+    let z1 = p1.z.hot_mul(h1)
+    let hhh0 = hh0.hot_mul(h0)
+    let hhh1 = hh1.hot_mul(h1)
+    let v0 = p0.x.hot_mul(hh0)
+    let v1 = p1.x.hot_mul(hh1)
+    let x0 = r0.hot_square().sub(hhh0).sub(v0.double())
+    let x1 = r1.hot_square().sub(hhh1).sub(v1.double())
+    let t0 = p0.y.hot_mul(hhh0)
+    let t1 = p1.y.hot_mul(hhh1);
+    (Point { x: x0, y: r0.hot_mul(v0.sub(x0)).sub(t0), z: z0 },
+        Point { x: x1, y: r1.hot_mul(v1.sub(x1)).sub(t1), z: z1 })
+}
+
+@inline(always)
+fn Point.neg(p: Point) -> Point {
+    Point { x: p.x, y: p.y.neg(), z: p.z }
+}
+
+@inline(always)
+fn Point.endo(p: Point) -> Point {
+    Point { x: p.x.mul(FP_ZETA), y: p.y, z: p.z }
+}
+
+/// `p + q` for points with the same z that are neither equal nor opposite.
+fn Point.add_same_z(p: Point, q: Point) -> Point {
+    let h = q.x.sub(p.x)
+    let r = q.y.sub(p.y)
+    let hh = h.square()
+    let hhh = hh.mul(h)
+    let v = p.x.mul(hh)
+    let x = r.square().sub(hhh).sub(v.double())
+    Point { x, y: r.mul(v.sub(x)).sub(p.y.mul(hhh)), z: p.z.mul(h) }
+}
+
+/// `q + p` and `q - p`, with the same z, for points that are neither equal nor opposite.
+fn Point.add_and_sub(p: Point, q: Affine) -> (Point, Point) {
+    let zz = p.z.square()
+    let h = q.x.mul(zz).sub(p.x)
+    let s = q.y.mul(zz).mul(p.z)
+    let hh = h.square()
+    let hhh = hh.mul(h)
+    let v = p.x.mul(hh)
+    let common = hhh.add(v.double())
+    let t = p.y.mul(hhh)
+    let z = p.z.mul(h)
+    let r = s.sub(p.y)
+    let x = r.square().sub(common)
+    let sum = Point { x, y: r.mul(v.sub(x)).sub(t), z }
+    let r = s.add(p.y)
+    let x = r.square().sub(common);
+    (sum, Point { x, y: r.mul(v.sub(x)).add(t), z })
+}
+
 fn Point.add(p: Point, q: Point) -> Point {
     if p.z.is_zero() { return q }
     if q.z.is_zero() { return p }

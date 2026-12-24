@@ -8,11 +8,14 @@ on:
       - "spikes/blood-scan/**"
       - "vendor/zakura/**"
       # What the Rust side has to follow.
+      - ".cargo/config.toml"
       - "Cargo.lock"
+      - "Cargo.toml"
       - "crates/z-engine/Cargo.toml"
       - "crates/z-wasm/Cargo.toml"
       - "rust-toolchain.toml"
       - "scripts/build-wasm.mjs"
+      - "scripts/wasm-build-inputs.mjs"
   pull_request:
     paths: *paths
 
