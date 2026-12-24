@@ -41,8 +41,9 @@ await executeUsdcxTransfer({ ...transfer, local: { prover, feePayer: { kind: "se
 
 - **Preparing.** `prepareUsdcxTransfer({ rpc, mode, local: { prover }, signal })` loads the prover and builds the keys
   while the user still fills in a form, which is a third or more of the first proof's time. Abort `signal` when the form
-  closes; until then, or for five minutes, the keys stay in memory. `aleoSetupCached()` tells whether the setup files are
-  on the device already, so that a page can prepare early without a large download that may turn out to be unwanted.
+  closes; until then, or for five minutes, the keys stay in memory. `aleoSetupCached({ assetsUrl, setupUrl })` tells
+  whether the setup files are on the device already, so that a page can prepare early without a large download that may
+  turn out to be unwanted.
 - **Signing.** The prover's worker also signs the transfer, and the fee if the sender pays it, so it receives the private
   key. The SDK would do it on the page's own thread, and block that for seconds the first time. A prover without
   `authorize`, such as one in an app, leaves the signing to the SDK.

@@ -107,6 +107,7 @@ async function fetchPinnedPrograms(
   signal?: AbortSignal,
 ): Promise<PinnedPrograms> {
   const programs = await rpc.getProgramWithImports(name, signal);
+  for (const program of programs.values()) Object.freeze(program);
   const verifyingKeys: string[] = [];
   for (const [id, { source, edition }] of programs) {
     const pin = Object.hasOwn(pins, id) ? pins[id] : undefined;
@@ -121,9 +122,9 @@ async function fetchPinnedPrograms(
 }
 
 /**
- * Signs a call with the SDK, proves it on this device and broadcasts it.
+ * Signs a call, proves it on this device and broadcasts it.
  *
- * The prover gets the signed call, never the private key. The transaction's ID is known before it is broadcast, so an
+ * The prover signs too, and so gets the private key, unless it has no `authorize`: then the SDK does. The transaction's ID is known before it is broadcast, so an
  * uncertain broadcast can always be looked up.
  */
 export async function executeLocalProgram(options: {
@@ -187,11 +188,15 @@ export async function executeLocalProgram(options: {
     const sign = prover.authorize
       ? async (call: AleoCircuit & { inputs: string[] }) => {
           await loaded;
+          checkCancelled();
           return prover.authorize!({ ...call, privateKey: account.privateKey }, { signal });
         }
       : sdkSigner(sdk, rpc, account, programs, (created) => (sdkAccount = created));
-    const chain = rpc.getLatestHeight(signal);
+    // Not long before the proof, which depends on it.
+    const chain = loaded.then(() => rpc.getLatestHeight(signal));
     chain.catch(() => undefined);
+    const balance = feePayer.kind === "self" ? rpc.getPublicCreditsBalance(account.address, signal) : 0n;
+    if (balance) balance.catch(() => undefined);
     const authorization = await aleoOperation(
       () => sign({ program: programName, function: functionName, inputs }),
       "local_proving_failed",
@@ -209,8 +214,8 @@ export async function executeLocalProgram(options: {
     ledger.catch(() => undefined);
     let fee: string;
     if (feePayer.kind === "self") {
-      const balance = await rpc.getPublicCreditsBalance(account.address, signal);
-      if (balance < quote.microcredits) throw new AleoError("insufficient_fee_balance");
+      if ((await balance) < quote.microcredits) throw new AleoError("insufficient_fee_balance");
+      checkCancelled();
       const inputs = [`${quote.microcredits}u64`, "0u64", quote.executionId];
       fee = await aleoOperation(
         () => sign({ program: "credits.aleo", function: "fee_public", inputs }),

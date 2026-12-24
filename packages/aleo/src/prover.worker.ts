@@ -8,8 +8,10 @@ import {
   type AleoProverProgress,
   type AleoProverSetup,
   type ProverCall,
+  type ProverManifest,
   type ProverMessage,
   type ProverStart,
+  type SetupFile,
 } from "./prover-protocol";
 import type { GpuScope, GpuStart } from "./gpu.worker";
 
@@ -42,19 +44,6 @@ interface WasmModule {
   calibrate(): string;
   gpuControl?(): number;
   AleoProver: new () => WasmProver;
-}
-
-interface Manifest {
-  /** Pages of 64 KB each build with threads starts with. */
-  readonly initialPages: Readonly<Record<"relaxed" | "simd", number>>;
-  readonly setup: readonly SetupFile[];
-}
-
-interface SetupFile {
-  readonly name: string;
-  readonly size: number;
-  /** The smallest circuits that need it. */
-  readonly exponent: number;
 }
 
 /** Setup files fetched at a time, and the most bytes of them held in memory until their turn. */
@@ -122,9 +111,13 @@ function within<T>(ms: number, promise: Promise<T>, otherwise: string): Promise<
 }
 
 async function start(options: ProverStart, report: (progress: AleoProverProgress) => void): Promise<AleoProverSetup> {
+  // This code gets private keys.
+  if (new URL(options.assetsUrl, self.origin).origin !== self.origin) {
+    throw new Error("The prover's files have to come from the page's own origin");
+  }
   const manifestResponse = await fetch(`${options.assetsUrl}/manifest.json`);
   if (!manifestResponse.ok) throw new Error(`The prover's files are missing (HTTP ${manifestResponse.status})`);
-  const manifest = (await manifestResponse.json()) as Manifest;
+  const manifest = (await manifestResponse.json()) as ProverManifest;
   const smaller = manifest.setup.filter((file) => file.exponent <= options.setupExponent);
   const addSetup = fetchSetup(smaller, options.setupUrl, report);
   const build = hasRelaxedSimd() ? "relaxed" : "simd";
@@ -179,8 +172,10 @@ function fetchSetup(files: readonly SetupFile[], setupUrl: string, report: (prog
   /** Ends the other downloads once one has failed. */
   const failed = new AbortController();
   /** The files that the cache has. The others are reported as they arrive. */
-  const cached = Promise.all(files.map(async ({ name }) => (await cache)?.match(`${setupUrl}/${name}`)));
-  const missing = cached.then((hits) => files.filter((_, index) => !hits[index]));
+  const cached = Promise.all(
+    // One that cannot be read is fetched again.
+    files.map(async ({ name }) => (await cache)?.match(`${setupUrl}/${name}`).catch(() => undefined)),
+  );
   let totalBytes = 0;
   let loadedBytes = 0;
   let reported = 0;
@@ -194,11 +189,16 @@ function fetchSetup(files: readonly SetupFile[], setupUrl: string, report: (prog
   };
   const load = async (index: number): Promise<{ bytes: Uint8Array<ArrayBuffer>; cached: boolean }> => {
     const file = files[index]!;
-    const hit = (await cached)[index];
+    const hits = await cached;
+    const hit = hits[index];
     if (hit) return { bytes: new Uint8Array(await hit.arrayBuffer()), cached: true };
-    totalBytes ||= (await missing).reduce((sum, { size }) => sum + size, 0);
     return { bytes: await download(`${setupUrl}/${file.name}`, file.size, count, failed.signal), cached: false };
   };
+
+  void cached.then((hits) => {
+    for (const [index, { size }] of files.entries()) if (!hits[index]) totalBytes += size;
+    if (totalBytes === 0) report({ stage: "preparing" });
+  });
 
   const pending: Array<ReturnType<typeof load>> = [];
   let running = 0;

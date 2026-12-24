@@ -93,12 +93,13 @@ try {
   for (const build of builds) {
     const result = await page.evaluate(
       async ({ build, fixture, proofs, threads, gpu }) => {
-        const { aleoLocalProvingObstacle, createAleoLocalProver } = await import("/package/local-prover.js");
+        const { aleoLocalProvingObstacle, aleoSetupCached, createAleoLocalProver } = await import("/package/local-prover.js");
         const obstacle = aleoLocalProvingObstacle();
         if (obstacle) throw new Error(obstacle);
+        const urls = { assetsUrl: `${location.origin}/${build}`, setupUrl: "/setup" };
+        const cached = [await aleoSetupCached(urls)];
         const prover = createAleoLocalProver({
-          assetsUrl: `${location.origin}/${build}`,
-          setupUrl: "/setup",
+          ...urls,
           gpu,
           threads: build.endsWith("-single") ? 1 : threads,
         });
@@ -134,7 +135,9 @@ try {
         prover.dispose();
 
         // A public transfer needs few of the files. The next visit has them all, knows the verifying key and prepares before the user is done.
-        await timed("start again", () => prover.warmUp());
+        const stages = [];
+        cached.push(await aleoSetupCached(urls));
+        await timed("start again", () => prover.warmUp({ onProgress: ({ stage }) => stages.push(stage) }));
         await prover.load(fixture.programs, Object.values(fixture.verifyingKeys));
         await timed("prepare", async () => {
           for (const step of ["inclusion", { program: "credits.aleo", function: "fee_public" }, circuit]) await prover.prepare(step);
@@ -142,11 +145,14 @@ try {
         await timed("prepared proof", () => prover.prove({ ...request, fee: fixture.fee }));
         prover.dispose();
         const ids = transactions.map(({ id }) => id);
-        return { times, setup, downloaded, microcredits: String(quote.microcredits), commitments: quote.commitments.length, refusal, malformed, gpuWindows, ids };
+        return { times, setup, downloaded, microcredits: String(quote.microcredits), commitments: quote.commitments.length, refusal, malformed, cached, stages, gpuWindows, ids };
       },
       { build, fixture, proofs, threads, gpu },
     );
     assert.equal(result.refusal, "local_proving_failed", "a fee for another transaction was accepted");
+    // The builds after the first find the files that it downloaded.
+    assert.deepEqual(result.cached, [build !== builds[0], true]);
+    assert.deepEqual(result.stages, ["preparing"], "files that are kept count as a download");
     assert.equal(result.malformed, "The private key is malformed");
     assert.equal(result.commitments, 1);
     assert.equal(result.setup.gpu, gpu === "always" && !build.endsWith("-single"), "the GPU's sums are wrong");

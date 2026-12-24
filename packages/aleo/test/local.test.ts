@@ -616,9 +616,26 @@ describe("the prover's worker", () => {
   it("tells whether setup files are on this device", async (t) => {
     const scope = globalThis as { caches?: unknown };
     t.after(() => delete scope.caches);
-    assert.equal(await aleoSetupCached(), false);
-    scope.caches = { has: async (name: string) => name === "aleo-setup-v1" };
-    assert.equal(await aleoSetupCached(), true);
+    const urls = { assetsUrl: "https://page/prover", setupUrl: "https://setup" };
+    assert.equal(await aleoSetupCached(urls), false);
+    const setup = [
+      { name: "small", exponent: 16 },
+      { name: "large", exponent: 19 },
+    ];
+    t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ setup })));
+    const has = async (name: string) => name === "aleo-setup-v1";
+    const holds = (...files: string[]) => {
+      const match = async (url: string) => (files.includes(url) ? new Response() : undefined);
+      scope.caches = { has, open: async () => ({ match }) };
+    };
+    // A download that was cancelled leaves an empty cache.
+    holds();
+    assert.equal(await aleoSetupCached(urls), false);
+    holds("https://setup/small");
+    assert.equal(await aleoSetupCached(urls), false);
+    assert.equal(await aleoSetupCached(urls, 16), true);
+    holds("https://setup/small", "https://setup/large");
+    assert.equal(await aleoSetupCached(urls), true);
   });
 
   it("says why a browser cannot prove", () => {

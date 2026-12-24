@@ -3,6 +3,20 @@
 /** The browser's cache that keeps the setup files. */
 export const SETUP_CACHE = "aleo-setup-v1";
 
+/** `manifest.json` in the prover's files. */
+export interface ProverManifest {
+  /** Pages of 64 KB each build with threads starts with. */
+  readonly initialPages: Readonly<Record<"relaxed" | "simd", number>>;
+  readonly setup: readonly SetupFile[];
+}
+
+export interface SetupFile {
+  readonly name: string;
+  readonly size: number;
+  /** The smallest circuits that need it. */
+  readonly exponent: number;
+}
+
 /** A function, which has its own circuit and keys. */
 export interface AleoCircuit {
   readonly program: string;

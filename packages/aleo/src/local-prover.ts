@@ -10,6 +10,7 @@ import {
   type AleoProverProgress,
   type AleoProverSetup,
   type ProverCall,
+  type ProverManifest,
   type ProverMessage,
   type ProverResults,
 } from "./prover-protocol";
@@ -110,13 +111,19 @@ export function aleoProvingThreads(scope: BrowserScope = globalThis as never): n
   return Math.max(1, Math.min(scope.navigator?.hardwareConcurrency || 4, MAX_THREADS));
 }
 
-/**
- * Whether setup files were kept on this device by an earlier proof. A preparation then downloads little or nothing, unless
- * that proof was for smaller circuits.
- */
-export async function aleoSetupCached(): Promise<boolean> {
+/** Whether the browser still has all setup files for circuits up to a size, so that a preparation downloads none. */
+export async function aleoSetupCached(
+  { assetsUrl, setupUrl }: Pick<AleoLocalProverOptions, "assetsUrl" | "setupUrl">,
+  setupExponent = MAX_EXPONENT,
+): Promise<boolean> {
   try {
-    return await caches.has(SETUP_CACHE);
+    // Opening it would create it.
+    if (!(await caches.has(SETUP_CACHE))) return false;
+    const [cache, manifest] = await Promise.all([caches.open(SETUP_CACHE), fetch(`${assetsUrl}/manifest.json`)]);
+    const { setup } = (await manifest.json()) as ProverManifest;
+    const files = setup.filter(({ exponent }) => exponent <= setupExponent);
+    const found = await Promise.all(files.map(({ name }) => cache.match(`${setupUrl}/${name}`)));
+    return found.every(Boolean);
   } catch {
     // Some private windows have no cache.
     return false;
