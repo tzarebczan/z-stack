@@ -38,31 +38,32 @@ Measured on 24 December 2026 on an Intel Xeon at 2.1 GHz, one core, two keys. Mi
 
 | Target | Case | Rust | Blood | Blood / Rust |
 |---|---|--:|--:|--:|
-| native, Rust as shipped | block-4 | 90.06 | 70.30 | 0.78 |
-| native, Rust as shipped | block-64 | 74.26 | 63.81 | 0.86 |
-| native, Rust as shipped | block-1024 | 73.91 | 61.14 | 0.83 |
-| native, Rust as shipped | ours-16 | 767.34 | 252.18 | 0.33 |
-| native, fastest Rust | block-4 | 84.15 | 72.33 | 0.86 |
-| native, fastest Rust | block-64 | 64.96 | 66.29 | 1.02 |
-| native, fastest Rust | block-1024 | 64.68 | 63.39 | 0.98 |
-| native, fastest Rust | ours-16 | 700.70 | 251.23 | 0.36 |
-| WebAssembly | block-1024 | 248.89 | 159.74 | 0.64 |
-| WebAssembly | block-4 | 287.49 | 184.73 | 0.64 |
-| WebAssembly | block-64 | 237.74 | 161.29 | 0.68 |
-| WebAssembly | ours-16 | 2329.28 | 636.48 | 0.27 |
-| WebAssembly | bytes | 550366 | 222144 | 0.40 |
+| native, Rust as shipped | block-4 | 89.26 | 70.90 | 0.79 |
+| native, Rust as shipped | block-64 | 75.40 | 64.42 | 0.85 |
+| native, Rust as shipped | block-1024 | 74.06 | 61.37 | 0.83 |
+| native, Rust as shipped | ours-16 | 768.75 | 248.96 | 0.32 |
+| native, fastest Rust | block-4 | 82.87 | 70.81 | 0.85 |
+| native, fastest Rust | block-64 | 64.66 | 64.24 | 0.99 |
+| native, fastest Rust | block-1024 | 63.73 | 61.01 | 0.96 |
+| native, fastest Rust | ours-16 | 697.31 | 248.31 | 0.36 |
+| WebAssembly | block-4 | 233.23 | 180.55 | 0.77 |
+| WebAssembly | block-64 | 161.48 | 160.89 | 1.00 |
+| WebAssembly | block-1024 | 160.83 | 153.87 | 0.96 |
+| WebAssembly | ours-16 | 1963.14 | 632.02 | 0.32 |
+| WebAssembly | bytes | 450787 | 222144 | 0.49 |
 
 `block-N` is a block of N payments between strangers, and in `ours-16` all 16 outputs are ours. "Fastest Rust" uses the
 crates' assembly field and targets x86-64-v3, which Blood targets by default; z-engine ships neither.
 
-Two things explain most of the difference, and neither is the language:
+On blocks of 64 payments or more, the two are level in WebAssembly and against the fastest native Rust. Two
+reasons for the rest of the gap are known, and neither is the language:
 
-- In WebAssembly the shipping Rust multiplies field elements at half the possible speed. The compiler turns the loops in
-  `vendor/zakura/zakura-pasta-curves/src/fields/wasm32.rs` into vector multiplications, which engines run slowly.
-  Writing the 17 sums out, in a scratch copy, took one multiplication from 107 ns to 54 ns and `block-64` from 238 to
-  about 163 microseconds. That leaves the two level on `block-64`, and Blood a quarter faster on `block-4`.
+- z-engine leaves the crates' assembly field off. With it on, and built for the same processor, native Rust catches up.
 - For our own payments the crates compute the commitment twice and multiply with a plain windowed ladder. The port
   computes it once and uses the endomorphism ladder there too.
+
+The WebAssembly comparison builds Rust with the flags of `scripts/build-wasm.mjs`. They matter: without
+`no-vectorize-slp`, a field multiplication in Rust takes twice as long and `block-64` takes 238 microseconds.
 
 ## Open
 

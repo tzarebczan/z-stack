@@ -51,8 +51,8 @@ await cargo(["--features", "asm"], "rust-asm", fastest);
 if (!native) {
   await run("blood", ["build", ".", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", join(build, "blood.wasm")], { cwd: join(root, "blood") });
   await cargo(["--lib", "--target", "wasm32-unknown-unknown"], "rust-wasm", {
-    // As in .cargo/config.toml, which a RUSTFLAGS from outside would replace.
-    RUSTFLAGS: "-C target-feature=+simd128,+bulk-memory,+mutable-globals",
+    // The flags of scripts/build-wasm.mjs. Without the last one, field multiplications take twice as long.
+    RUSTFLAGS: "-C target-feature=+bulk-memory,+mutable-globals,+simd128 -C no-vectorize-slp",
   });
 }
 
