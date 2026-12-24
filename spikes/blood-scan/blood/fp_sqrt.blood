@@ -1,0 +1,98 @@
+/// Square roots by Sarkar's table method (https://eprint.iacr.org/2020/1407).
+/// p - 1 = 2^32 * t with t odd, and FP_ROOT generates the subgroup of order 2^32.
+namespace zscan
+
+const FP_ROOT: Fp = Fp.from_raw(0xbdad6fabd87ea32f, 0xea322bf2b7bb7584, 0x362120830561f81a, 0x2bce74deac30ebda)
+/// Makes the top ten bits of a product tell apart the 256 powers in ROOT_POWERS_3.
+const ROOT_HASH: u32 = 0x54c11db5
+
+const ROOT_POWERS_0: [Fp; 256] = powers(FP_ROOT)
+const ROOT_POWERS_1: [Fp; 256] = powers(FP_ROOT.square_n(8))
+const ROOT_POWERS_2: [Fp; 256] = powers(FP_ROOT.square_n(16))
+const ROOT_POWERS_3: [Fp; 256] = powers(FP_ROOT.square_n(24))
+const ROOT_LOGS: [u8; 1024] = root_logs()
+
+fn powers(g: Fp) -> [Fp; 256] {
+    let t: [Fp; 256] = [FP_ONE; 256]
+    for i in 1..256 { t[i] = t[i - 1].mul(g) }
+    t
+}
+
+@overflow(wrap)
+fn root_hash(x: Fp) -> u64 {
+    ((x.a.to_u32() * ROOT_HASH) >> 22).to_u64()
+}
+
+/// For each power, the exponent that cancels it. The hash has no collisions, which a test checks.
+fn root_logs() -> [u8; 1024] {
+    let t: [u8; 1024] = [0u8; 1024]
+    for i in 0..256 { t[root_hash(ROOT_POWERS_3[i])] = ((256 - i) & 255).to_u8() }
+    t
+}
+
+@inline(always)
+fn root_log(x: Fp) -> u64 {
+    ROOT_LOGS[root_hash(x)].to_u64()
+}
+
+/// `x^((t - 1) / 2)`.
+fn Fp.pow_half_t(x: Fp) -> Fp {
+    let x2 = x.square()
+    let x3 = x2.mul(x)
+    let x6 = x3.square()
+    let x7 = x6.mul(x)
+    let x9 = x7.mul(x2)
+    let x13 = x7.mul(x6)
+    let r = x.square_n(129).mul(x)
+    r = r.square_n(7).mul(x9)
+    r = r.square_n(7).mul(x13)
+    r = r.square_n(4).mul(x3)
+    r = r.square_n(6).mul(x7)
+    r = r.square_n(3).mul(x7)
+    r = r.square_n(10).mul(x9)
+    r = r.square_n(5).mul(x9)
+    r = r.square_n(4).mul(x9)
+    r = r.square_n(3).mul(x7)
+    r = r.square_n(4).mul(x9)
+    r = r.square_n(5).mul(x3)
+    r = r.square_n(4).mul(x7)
+    r = r.square_n(4).mul(x3)
+    r = r.square_n(6).mul(x9)
+    r = r.square_n(5).mul(x13)
+    r = r.square_n(4).mul(x3)
+    r = r.square_n(7).mul(x7)
+    r.square_n(3).mul(x3).square()
+}
+
+/// Given `uv = u * v` and `v = u^((t - 1) / 2)`: a square root of `u`, or of `u * FP_ROOT` if `u` has none.
+fn root_from_power(uv: Fp, v: Fp) -> Fp {
+    let x3 = uv.mul(v)
+    let x2 = x3.square_n(8)
+    let x1 = x2.square_n(8)
+    let x0 = x1.square_n(8)
+    // Finds e with x3 * FP_ROOT^e = 1, eight bits at a time from the lowest.
+    let e = root_log(x0)
+    e |= root_log(x1.mul(ROOT_POWERS_2[e])) << 8
+    e |= root_log(x2.mul(ROOT_POWERS_1[e & 255]).mul(ROOT_POWERS_2[e >> 8])) << 16
+    e |= root_log(x3.mul(ROOT_POWERS_0[e & 255]).mul(ROOT_POWERS_1[e >> 8 & 255]).mul(ROOT_POWERS_2[e >> 16])) << 24
+    let half = (e + 1) >> 1
+    uv.mul(ROOT_POWERS_0[half & 255])
+        .mul(ROOT_POWERS_1[half >> 8 & 255])
+        .mul(ROOT_POWERS_2[half >> 16 & 255])
+        .mul(ROOT_POWERS_3[half >> 24])
+}
+
+fn Fp.sqrt(x: Fp) -> Option<Fp> {
+    let v = x.pow_half_t()
+    let r = root_from_power(x.mul(v), v)
+    if r.square() == x { .Some(r) } else { .None }
+}
+
+/// `(true, sqrt(n / d))`, or `(false, sqrt(FP_ROOT * n / d))` if n / d has no root. `d` must not be zero.
+fn sqrt_ratio(n: Fp, d: Fp) -> (bool, Fp) {
+    let s = d
+    for i in 0..5 { s = s.square_n(1 << i).mul(s) }
+    let w = s.square().mul(d).mul(n).pow_half_t().mul(s)
+    let r = root_from_power(w.mul(n), w.mul(d));
+    (r.square().mul(d) == n, r)
+}

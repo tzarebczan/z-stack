@@ -1,0 +1,148 @@
+/// Notes: what a compact ciphertext holds, and the commitment that proves it is right.
+namespace zscan
+
+const EXPAND_SEED: [u8; 16] = b"Zcash_ExpandSeed"
+
+/// `PRF^expand` of the seed over a domain byte and one 32-byte input.
+fn expand_seed(rseed: [u8], domain: u8, input: [u8]) -> [u64; 8] requires rseed.len == 32 && input.len == 32 {
+    let message: [u8; 65] = [0u8; 65]
+    copy(mut message, 0, rseed)
+    message[32] = domain
+    copy(mut message, 33, input)
+    blake2b(64, EXPAND_SEED, message)
+}
+
+fn copy(mut to: [u8], at: u64, from: [u8]) {
+    for i in 0..from.len() { to[at + i] = from[i] }
+}
+
+/// The 32 little-endian bytes of four words.
+fn to_bytes(w: [u64; 4]) -> [u8; 32] {
+    let r: [u8; 32] = [0u8; 32]
+    for i in 0..4 { std.bytes.store_u64_le_slice(mut r, 8 * i, w[i]) }
+    r
+}
+
+/// `DiversifyHash`: the base that belongs to a diversifier.
+fn diversified_base(diversifier: [u8]) -> Affine {
+    let domain = "z.cash:Orchard-gd"
+    let .Some(p) = hash_to_curve(domain, diversifier).to_affine() else {
+        // The specification replaces an identity, which nobody knows how to reach.
+        return hash_to_curve(domain, "").to_affine() ?? NOTE_COMMIT_R
+    }
+    p
+}
+
+/// The bit string that a note commitment hashes, lowest bit first.
+struct Bits { words: [u64; 18], len: u64 }
+
+/// Appends the lowest `count` bits of `w`, which must have none above them.
+fn Bits.push(mut b: Bits, w: [u64; 4], count: u64) {
+    let shift = b.len & 63
+    let at = b.len >> 6
+    for i in 0..4 {
+        b.words[at + i] |= w[i] << shift
+        if shift > 0 { b.words[at + i + 1] |= w[i] >> (64 - shift) }
+    }
+    b.len += count
+}
+
+fn Bits.word10(b: Bits, i: u64) -> u64 {
+    let bit = 10 * i
+    let shift = bit & 63
+    let at = bit >> 6
+    let low = b.words[at] >> shift;
+    (if shift > 54 { low | b.words[at + 1] << (64 - shift) } else { low }) & 1023
+}
+
+/// Sinsemilla of the bits, before blinding; `.None` where the specification has no result.
+fn sinsemilla(start: Affine, bits: Bits) -> Option<Point> {
+    let p = start.to_point()
+    for i in 0..(bits.len + 9) / 10 {
+        // (P + S) + P. The first sum rescales P to its own z, which makes the second one cheap.
+        let s = SINSEMILLA_S[bits.word10(i)]
+        let zz = p.z.square()
+        let h = s.x.mul(zz).sub(p.x)
+        if h.is_zero() { return .None }
+        let r = s.y.mul(zz).mul(p.z).sub(p.y)
+        let hh = h.square()
+        let hhh = hh.mul(h)
+        let px = p.x.mul(hh)
+        let py = p.y.mul(hhh)
+        let z = p.z.mul(h)
+        let sx = r.square().sub(hhh).sub(px.double())
+        let sy = r.mul(px.sub(sx)).sub(py)
+
+        let h = sx.sub(px)
+        if h.is_zero() { return .None }
+        let hh = h.square()
+        let v = px.mul(hh)
+        let w = sx.mul(hh)
+        let r = sy.sub(py)
+        let x = r.square().sub(v).sub(w)
+        p = Point { x, y: r.mul(v.sub(x)).sub(py.mul(w.sub(v))), z: z.mul(h) }
+    }
+    .Some(p)
+}
+
+/// What the 52 bytes of a compact plaintext mean to the owner of a key.
+struct Note { diversifier: [u8; 11], pk_d: [u8; 32], value: u64, rseed: [u8; 32] }
+
+/// Reads a plaintext, and accepts it only if it reproduces the output's commitment and ephemeral key.
+fn open_note(version: u8, ivk: Digits, plaintext: [u8; 52], nullifier: [u8], cmx: [u8], epk: [u8]) -> Option<Note> {
+    if plaintext[0] != version { return .None }
+    let note = Note { diversifier: [0u8; 11], pk_d: [0u8; 32], value: load_u64(plaintext, 12), rseed: [0u8; 32] }
+    copy(mut note.diversifier, 0, plaintext[1..12])
+    copy(mut note.rseed, 0, plaintext[20..52])
+
+    let esk = Fq.from_wide(expand_seed(note.rseed, 0x04, nullifier))
+    if esk == FQ_ZERO { return .None }
+    let base = Windows.new([diversified_base(note.diversifier)])
+    let pk_d = base.multiply(ivk)[0].encode()
+    note.pk_d = to_bytes(pk_d)
+    let g_d = Affine { x: base.xs[0], y: base.ys[0] }.encode()
+    let psi = Fp.from_wide(expand_seed(note.rseed, 0x09, nullifier)).to_raw()
+    let psi = [psi.a, psi.b, psi.c, psi.d]
+
+    let bits = Bits { words: [0u64; 18], len: 0 }
+    bits.push(g_d, 256)
+    bits.push(pk_d, 256)
+    bits.push([note.value, 0, 0, 0], 64)
+    bits.push([load_u64(nullifier, 0), load_u64(nullifier, 8), load_u64(nullifier, 16), load_u64(nullifier, 24)], 255)
+    bits.push(psi, 255)
+    let .Some(hash) = sinsemilla(NOTE_COMMIT_Q, bits) else { return .None }
+
+    let rcm = if version == 3 {
+        // ZIP 2005 binds the whole note.
+        let message: [u8; 169] = [0u8; 169]
+        copy(mut message, 0, note.rseed)
+        message[32] = 0x0b
+        copy(mut message, 33, to_bytes(g_d))
+        copy(mut message, 65, note.pk_d)
+        std.bytes.store_u64_le_slice(mut message, 97, note.value)
+        copy(mut message, 105, nullifier)
+        copy(mut message, 137, to_bytes(psi))
+        Fq.from_wide(blake2b(64, EXPAND_SEED, message))
+    } else {
+        Fq.from_wide(expand_seed(note.rseed, 0x05, nullifier))
+    }
+    let commitment = match NOTE_COMMIT_R.multiply(rcm) {
+        .Some(blind) => hash.add_affine(blind),
+        .None => hash,
+    }
+    // The identity's x is zero by convention.
+    let x = match commitment.to_affine() {
+        .Some(p) => p.x.to_raw(),
+        .None => FP_ZERO,
+    }
+    if !same(to_bytes([x.a, x.b, x.c, x.d]), cmx) { return .None }
+    if !same(to_bytes(base.multiply(esk.digits())[0].encode()), epk) { return .None }
+    .Some(note)
+}
+
+/// Whether two 32-byte strings are equal, in constant time.
+fn same(x: [u8], y: [u8]) -> bool requires x.len == 32 && y.len == 32 {
+    let d: u64 = 0
+    for i in 0..4 { d |= load_u64(x, 8 * i) ^ load_u64(y, 8 * i) }
+    d == 0
+}

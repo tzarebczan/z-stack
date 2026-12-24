@@ -1,0 +1,6 @@
+/// Trial decryption of Zcash compact outputs, ported from the crates that z-engine ships.
+Package {
+    name: "zscan"
+    caps: []
+    ffi: Ffi { symbols: ["blood_scan"] }
+}
