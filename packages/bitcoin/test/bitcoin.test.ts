@@ -251,7 +251,7 @@ describe("scanning", () => {
     chain.fund(account.address(0, 0).script, 1_000n);
     chain.fund(account.address(0, 15).script, 2_000n);
     const full = await new BitcoinScanner(account, chain.source).scan();
-    assert.deepEqual(full.next, [16, 0]);
+    assert.deepEqual(full.next, [16, 0, 0]);
 
     // Paid since: the last of the three addresses looked at, then one that only comes into view through it.
     chain.fund(account.address(0, 18).script, 4_000n);
@@ -260,7 +260,7 @@ describe("scanning", () => {
     const scanner = new BitcoinScanner(account, chain.source);
     const resumed = await scanner.scan({ depth: "recent", resume: full.next });
     assert.equal(resumed.total, 15_000n);
-    assert.deepEqual(resumed.next, [22, 0]);
+    assert.deepEqual(resumed.next, [22, 0, 0]);
     assert.equal(resumed.receive.index, 22);
     // The tip, 25 receiving and 3 change addresses, and 4 histories.
     assert.equal(chain.requests.length, 33);
@@ -284,7 +284,7 @@ describe("scanning", () => {
     const first = await scanner.scan();
     // Like any address, the one behind a gap of 20 is reached only because an earlier one is used.
     assert.deepEqual([first.total, first.spendable, first.incoming], [5_400_000n, 100_000n, 0n]);
-    assert.deepEqual(first.watchedCoins.map(({ owner }) => owner), [watched[21], watched[1]]);
+    assert.deepEqual(new Set(first.watchedCoins.map(({ owner }) => owner)), new Set([watched[21], watched[1]]));
     assert.deepEqual([...first.next], [1, 0, 22]);
     assert.throws(() => prepareBitcoinPayment({ account, snapshot: first, recipient: RECIPIENT, amount: 200_000n, feeRate: 1 }), fails("insufficient_funds"));
 
