@@ -52,6 +52,9 @@ function setupExponent(local: Pick<AleoLocalProving, "programs">, program: strin
   return Math.max(functions[name]!.setupExponent, FEE_EXPONENT, spends ? INCLUSION_EXPONENT : 0);
 }
 
+/** How long an unused preparation is good for, and holds the prover's memory. */
+const KEEP_MS = 5 * 60_000;
+
 export interface AleoLocalProving {
   readonly prover: AleoLocalProver;
   readonly feePayer: AleoFeePayer;
@@ -69,13 +72,40 @@ export function assertLocalNetwork(network: AleoNetworkConfig): void {
   }
 }
 
+interface PinnedPrograms {
+  readonly programs: ReadonlyMap<string, AleoProgramSource>;
+  readonly verifyingKeys: readonly string[];
+}
+
+/**
+ * Programs found to match their pins a moment ago. Should one be upgraded meanwhile, the network refuses the transaction,
+ * as it does when that happens during a proof.
+ */
+const recentPrograms = new WeakMap<object, Map<string, { found: PinnedPrograms; at: number }>>();
+
 /** A program with its imports, imports first, all of which match their pins, and the verifying keys of their functions. */
-async function fetchPinnedPrograms(
+async function pinnedPrograms(
   rpc: AleoRpcClient,
   name: string,
   pins: Readonly<Record<string, AleoProgramPin>> = USDCX_PROGRAMS,
   signal?: AbortSignal,
-): Promise<{ programs: ReadonlyMap<string, AleoProgramSource>; verifyingKeys: string[] }> {
+): Promise<PinnedPrograms> {
+  const recent = recentPrograms.get(pins) ?? new Map<string, { found: PinnedPrograms; at: number }>();
+  recentPrograms.set(pins, recent);
+  const key = `${rpc.network.rpcUrl} ${name}`;
+  const known = recent.get(key);
+  if (known && Math.abs(Date.now() - known.at) < KEEP_MS) return known.found;
+  const found = await fetchPinnedPrograms(rpc, name, pins, signal);
+  recent.set(key, { found, at: Date.now() });
+  return found;
+}
+
+async function fetchPinnedPrograms(
+  rpc: AleoRpcClient,
+  name: string,
+  pins: Readonly<Record<string, AleoProgramPin>>,
+  signal?: AbortSignal,
+): Promise<PinnedPrograms> {
   const programs = await rpc.getProgramWithImports(name, signal);
   const verifyingKeys: string[] = [];
   for (const [id, { source, edition }] of programs) {
@@ -143,42 +173,32 @@ export async function executeLocalProgram(options: {
       signal: ending.signal,
       onProgress(progress) {
         if (progress.stage === "downloading") onProgress({ ...progress, stage: "downloading" });
+        else onProgress({ stage: "building_proof" });
       },
     });
     // Handled below, unless something else fails before.
     warm.catch(() => undefined);
 
-    const { programs, verifyingKeys } = await fetchPinnedPrograms(rpc, programName, pins, signal);
-    const program = programs.get(programName)!;
+    const { programs, verifyingKeys } = await pinnedPrograms(rpc, programName, pins, signal);
     checkCancelled();
 
-    const manager = new sdk.ProgramManager(bareUrl(rpc.network.rpcUrl), undefined, undefined);
-    if (!manager.buildAuthorization || !manager.buildFeeAuthorization) throw new AleoError("sdk_unavailable");
-    sdkAccount = new sdk.Account({ privateKey: account.privateKey });
-    manager.setAccount(sdkAccount);
-    const programImports: Record<string, string> = {};
-    for (const [id, { source }] of programs) if (id !== programName) programImports[id] = source;
+    const loaded = warm.then(() => prover.load([...programs.values()], verifyingKeys, { signal }));
+    loaded.catch(() => undefined);
+    const sign = prover.authorize
+      ? async (call: AleoCircuit & { inputs: string[] }) => {
+          await loaded;
+          return prover.authorize!({ ...call, privateKey: account.privateKey }, { signal });
+        }
+      : sdkSigner(sdk, rpc, account, programs, (created) => (sdkAccount = created));
+    const chain = rpc.getLatestHeight(signal);
+    chain.catch(() => undefined);
     const authorization = await aleoOperation(
-      async () =>
-        String(
-          await manager.buildAuthorization!({
-            programName,
-            functionName,
-            inputs,
-            programSource: program.source,
-            programImports,
-            edition: program.edition,
-          }),
-        ),
+      () => sign({ program: programName, function: functionName, inputs }),
       "local_proving_failed",
     );
     checkCancelled();
-
-    const chain = rpc.getLatestHeight(signal);
-    chain.catch(() => undefined);
-    await warm;
     onProgress({ stage: "building_proof" });
-    await prover.load([...programs.values()], verifyingKeys, { signal });
+    await loaded;
     const height = await chain;
     const quote = await prover.quote(authorization, height, { signal });
     checkCancelled();
@@ -191,16 +211,9 @@ export async function executeLocalProgram(options: {
     if (feePayer.kind === "self") {
       const balance = await rpc.getPublicCreditsBalance(account.address, signal);
       if (balance < quote.microcredits) throw new AleoError("insufficient_fee_balance");
+      const inputs = [`${quote.microcredits}u64`, "0u64", quote.executionId];
       fee = await aleoOperation(
-        async () =>
-          String(
-            await manager.buildFeeAuthorization!({
-              deploymentOrExecutionId: quote.executionId,
-              // The SDK rounds a floating point number of credits down to microcredits.
-              baseFeeCredits: (Number(quote.microcredits) + 0.5) / 1_000_000,
-              priorityFeeCredits: 0,
-            }),
-          ),
+        () => sign({ program: "credits.aleo", function: "fee_public", inputs }),
         "local_proving_failed",
       );
     } else {
@@ -246,8 +259,44 @@ export async function executeLocalProgram(options: {
   }
 }
 
-/** How long an unused preparation holds the prover's memory. */
-const KEEP_MS = 5 * 60_000;
+/** Signs calls with the SDK, for provers that cannot. */
+function sdkSigner(
+  sdk: ProvableSdkModule,
+  rpc: AleoRpcClient,
+  account: AleoDerivedAccount,
+  programs: PinnedPrograms["programs"],
+  created: (sdkAccount: InstanceType<ProvableSdkModule["Account"]>) => void,
+): (call: AleoCircuit & { inputs: string[] }) => Promise<string> {
+  const manager = new sdk.ProgramManager(bareUrl(rpc.network.rpcUrl), undefined, undefined);
+  if (!manager.buildAuthorization || !manager.buildFeeAuthorization) throw new AleoError("sdk_unavailable");
+  const sdkAccount = new sdk.Account({ privateKey: account.privateKey });
+  created(sdkAccount);
+  manager.setAccount(sdkAccount);
+  return async ({ program, function: functionName, inputs }) => {
+    if (program === "credits.aleo" && functionName === "fee_public") {
+      const [microcredits, , executionId] = inputs;
+      const authorization = await manager.buildFeeAuthorization!({
+        deploymentOrExecutionId: executionId!,
+        // The SDK rounds a floating point number of credits down to microcredits.
+        baseFeeCredits: (parseInt(microcredits!, 10) + 0.5) / 1_000_000,
+        priorityFeeCredits: 0,
+      });
+      return String(authorization);
+    }
+    const { source, edition } = programs.get(program)!;
+    const programImports: Record<string, string> = {};
+    for (const [id, imported] of programs) if (id !== program) programImports[id] = imported.source;
+    const authorization = await manager.buildAuthorization!({
+      programName: program,
+      functionName,
+      inputs,
+      programSource: source,
+      programImports,
+      edition,
+    });
+    return String(authorization);
+  };
+}
 
 /**
  * Loads the prover and builds the keys that a call needs, so that a later {@link executeLocalProgram} only has to prove.
@@ -282,7 +331,7 @@ export async function prepareLocalProgram(options: {
   signal?.addEventListener("abort", stop, { once: true });
   try {
     const [{ programs, verifyingKeys }] = await Promise.all([
-      fetchPinnedPrograms(rpc, programName, pins, signal),
+      pinnedPrograms(rpc, programName, pins, signal),
       prover.warmUp({ setupExponent: exponent, signal, onProgress: options.onProgress }),
     ]);
     checkCancelled();

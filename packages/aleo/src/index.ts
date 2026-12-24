@@ -17,7 +17,7 @@ export {
 } from "./network";
 export type { AleoNetworkConfig, AleoNetworkName } from "./network";
 
-export { aleoLocalProvingObstacle, aleoProvingThreads, createAleoLocalProver } from "./local-prover";
+export { aleoLocalProvingObstacle, aleoProvingThreads, aleoSetupCached, createAleoLocalProver } from "./local-prover";
 export type {
   AleoLocalProver,
   AleoLocalProverOptions,
@@ -32,6 +32,7 @@ export type {
   AleoNativeRequest,
 } from "./native-prover";
 export type {
+  AleoCall,
   AleoCircuit,
   AleoGpuUse,
   AleoProgramSource,

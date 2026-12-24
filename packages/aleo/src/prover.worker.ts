@@ -2,13 +2,14 @@
  * Runs the prover's WebAssembly, whose calls block for seconds. Its files are loaded by URL rather than bundled: they are
  * large, and most users never need them.
  */
-import type {
-  AleoProofQuote,
-  AleoProverProgress,
-  AleoProverSetup,
-  ProverCall,
-  ProverMessage,
-  ProverStart,
+import {
+  SETUP_CACHE,
+  type AleoProofQuote,
+  type AleoProverProgress,
+  type AleoProverSetup,
+  type ProverCall,
+  type ProverMessage,
+  type ProverStart,
 } from "./prover-protocol";
 import type { GpuScope, GpuStart } from "./gpu.worker";
 
@@ -23,6 +24,7 @@ interface WasmProver {
   tryGpu?(always: boolean): boolean;
   gpuEnabled?(): boolean;
   gpuWindows?(): number;
+  authorize(privateKey: string, program: string, functionName: string, inputs: string[]): string;
   quote(authorization: string, height: number): string;
   prove(
     authorization: string,
@@ -55,7 +57,6 @@ interface SetupFile {
   readonly exponent: number;
 }
 
-const SETUP_CACHE = "aleo-setup-v1";
 /** Setup files fetched at a time, and the most bytes of them held in memory until their turn. */
 const DOWNLOADS = 6;
 const DOWNLOAD_BYTES = 64 * 1024 * 1024;
@@ -177,7 +178,10 @@ function fetchSetup(files: readonly SetupFile[], setupUrl: string, report: (prog
   const cache = openCache();
   /** Ends the other downloads once one has failed. */
   const failed = new AbortController();
-  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+  /** The files that the cache has. The others are reported as they arrive. */
+  const cached = Promise.all(files.map(async ({ name }) => (await cache)?.match(`${setupUrl}/${name}`)));
+  const missing = cached.then((hits) => files.filter((_, index) => !hits[index]));
+  let totalBytes = 0;
   let loadedBytes = 0;
   let reported = 0;
   const count = (bytes: number) => {
@@ -185,16 +189,15 @@ function fetchSetup(files: readonly SetupFile[], setupUrl: string, report: (prog
     if (performance.now() - reported < PROGRESS_MS && loadedBytes < totalBytes) return;
     reported = performance.now();
     report({ stage: "downloading", loadedBytes, totalBytes });
+    // What is left takes a moment: checking them, and trying the GPU.
+    if (loadedBytes === totalBytes) report({ stage: "preparing" });
   };
-  const load = async (file: SetupFile): Promise<{ bytes: Uint8Array<ArrayBuffer>; cached: boolean }> => {
-    const url = `${setupUrl}/${file.name}`;
-    const hit = await (await cache)?.match(url);
-    if (hit) {
-      const bytes = new Uint8Array(await hit.arrayBuffer());
-      count(file.size);
-      return { bytes, cached: true };
-    }
-    return { bytes: await download(url, file.size, count, failed.signal), cached: false };
+  const load = async (index: number): Promise<{ bytes: Uint8Array<ArrayBuffer>; cached: boolean }> => {
+    const file = files[index]!;
+    const hit = (await cached)[index];
+    if (hit) return { bytes: new Uint8Array(await hit.arrayBuffer()), cached: true };
+    totalBytes ||= (await missing).reduce((sum, { size }) => sum + size, 0);
+    return { bytes: await download(`${setupUrl}/${file.name}`, file.size, count, failed.signal), cached: false };
   };
 
   const pending: Array<ReturnType<typeof load>> = [];
@@ -208,7 +211,7 @@ function fetchSetup(files: readonly SetupFile[], setupUrl: string, report: (prog
       if (!room && heldBytes > 0) return;
       running++;
       heldBytes += file.size;
-      const next = load(file);
+      const next = load(pending.length);
       pending.push(next);
       next.then(
         () => {
@@ -342,6 +345,10 @@ async function run(message: ProverCall, report: (progress: AleoProverProgress) =
       for (const key of message.verifyingKeys) prover.addVerifyingKey(key);
       for (const program of message.programs) prover.addProgram(program.source, program.edition);
       return undefined;
+    case "authorize": {
+      const { privateKey, program, function: name, inputs } = message.request;
+      return prover.authorize(privateKey, program, name, [...inputs]);
+    }
     case "quote": {
       const quote = JSON.parse(prover.quote(message.authorization, message.height)) as {
         executionId: string;

@@ -1,5 +1,8 @@
 /** What the page and the prover's worker say to each other. */
 
+/** The browser's cache that keeps the setup files. */
+export const SETUP_CACHE = "aleo-setup-v1";
+
 /** A function, which has its own circuit and keys. */
 export interface AleoCircuit {
   readonly program: string;
@@ -10,6 +13,13 @@ export interface AleoProgramSource {
   /** The program's source, as the network returns it. */
   readonly source: string;
   readonly edition: number;
+}
+
+/** A call to sign. */
+export interface AleoCall extends AleoCircuit {
+  readonly privateKey: string;
+  /** With their types, such as `5u64`. */
+  readonly inputs: readonly string[];
 }
 
 export interface AleoProofQuote {
@@ -72,6 +82,7 @@ export type ProverCall =
       readonly programs: readonly AleoProgramSource[];
       readonly verifyingKeys: readonly string[];
     }
+  | { readonly call: "authorize"; readonly request: AleoCall }
   | { readonly call: "quote"; readonly authorization: string; readonly height: number }
   | { readonly call: "prove"; readonly request: AleoProofRequest }
   | { readonly call: "prepare"; readonly circuit: AleoCircuit | "inclusion" };
@@ -80,6 +91,7 @@ export interface ProverResults {
   start: AleoProverSetup;
   setup: void;
   load: void;
+  authorize: string;
   quote: AleoProofQuote;
   prove: string;
   prepare: void;

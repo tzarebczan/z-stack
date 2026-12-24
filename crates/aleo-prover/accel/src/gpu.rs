@@ -5,7 +5,9 @@
 //!
 //! The GPU adds points into buckets for some windows while the threads work on the others. It reduces the buckets of each
 //! window in chunks, to a plain and a weighted sum per chunk, which the threads put together. How many windows it gets
-//! follows from how long both took the last time, per size. A GPU that is too slow to help ends up with none.
+//! follows from how long both took the last time, per size. A GPU that is too slow to help ends up with none,
+//! unless it is `always` to be used.
+
 use crate::{
     P64, geq,
     kernel::Kernel,

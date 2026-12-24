@@ -1,15 +1,17 @@
 import { AleoError } from "./errors";
-import type {
-  AleoCircuit,
-  AleoGpuUse,
-  AleoProgramSource,
-  AleoProofQuote,
-  AleoProofRequest,
-  AleoProverProgress,
-  AleoProverSetup,
-  ProverCall,
-  ProverMessage,
-  ProverResults,
+import {
+  SETUP_CACHE,
+  type AleoCall,
+  type AleoCircuit,
+  type AleoGpuUse,
+  type AleoProgramSource,
+  type AleoProofQuote,
+  type AleoProofRequest,
+  type AleoProverProgress,
+  type AleoProverSetup,
+  type ProverCall,
+  type ProverMessage,
+  type ProverResults,
 } from "./prover-protocol";
 
 /** Proves transactions on this device. */
@@ -22,6 +24,11 @@ export interface AleoLocalProver {
     verifyingKeys?: readonly string[],
     options?: AleoProverCallOptions,
   ): Promise<void>;
+  /**
+   * Signs a call without proving it, and returns the authorization as JSON. The program has to be loaded first. The SDK
+   * signs instead where this is missing, which blocks the page for seconds the first time.
+   */
+  authorize?(call: AleoCall, options?: AleoProverCallOptions): Promise<string>;
   quote(authorization: string, height: number, options?: AleoProverCallOptions): Promise<AleoProofQuote>;
   /** Proves a transaction and its fee, verifies both, and returns the transaction as JSON. */
   prove(request: AleoProofRequest, options?: AleoProverCallOptions): Promise<string>;
@@ -101,6 +108,19 @@ export function aleoLocalProvingObstacle(
 export function aleoProvingThreads(scope: BrowserScope = globalThis as never): number {
   if (!scope.crossOriginIsolated || typeof scope.SharedArrayBuffer === "undefined") return 1;
   return Math.max(1, Math.min(scope.navigator?.hardwareConcurrency || 4, MAX_THREADS));
+}
+
+/**
+ * Whether setup files were kept on this device by an earlier proof. A preparation then downloads little or nothing, unless
+ * that proof was for smaller circuits.
+ */
+export async function aleoSetupCached(): Promise<boolean> {
+  try {
+    return await caches.has(SETUP_CACHE);
+  } catch {
+    // Some private windows have no cache.
+    return false;
+  }
 }
 
 /** How long a start may go without news: it compiles, tests the GPU and downloads, and only the last reports progress. */
@@ -383,6 +403,7 @@ export function createAleoLocalProver(options: AleoLocalProverOptions): AleoLoca
         for (const key of newKeys) session.verifyingKeys.add(key);
       });
     },
+    authorize: (call, options) => request({ call: "authorize", request: call }, options),
     quote: (authorization, height, call) => request({ call: "quote", authorization, height }, call),
     prove: (proof, call) => request({ call: "prove", request: proof }, call),
     prepare: (circuit, call) => request({ call: "prepare", circuit }, call),

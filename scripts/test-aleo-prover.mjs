@@ -115,6 +115,10 @@ try {
         await timed("load", () => prover.load(fixture.programs));
         const quote = await timed("quote", () => prover.quote(fixture.authorization, fixture.height));
         const request = { height: fixture.height, authorization: fixture.authorization, statePaths: fixture.paths };
+        const malformed = await prover.authorize({ privateKey: "APrivateKey1zkpNotAKey", program: "usdcx_like.aleo", function: "mint", inputs: [] }).then(
+          () => "none",
+          (error) => error.detail,
+        );
         const circuit = { program: "usdcx_like.aleo", function: "transfer_private" };
         const transactions = [];
         let gpuWindows = 0;
@@ -138,11 +142,12 @@ try {
         await timed("prepared proof", () => prover.prove({ ...request, fee: fixture.fee }));
         prover.dispose();
         const ids = transactions.map(({ id }) => id);
-        return { times, setup, downloaded, microcredits: String(quote.microcredits), commitments: quote.commitments.length, refusal, gpuWindows, ids };
+        return { times, setup, downloaded, microcredits: String(quote.microcredits), commitments: quote.commitments.length, refusal, malformed, gpuWindows, ids };
       },
       { build, fixture, proofs, threads, gpu },
     );
     assert.equal(result.refusal, "local_proving_failed", "a fee for another transaction was accepted");
+    assert.equal(result.malformed, "The private key is malformed");
     assert.equal(result.commitments, 1);
     assert.equal(result.setup.gpu, gpu === "always" && !build.endsWith("-single"), "the GPU's sums are wrong");
     assert.equal(result.gpuWindows > 0, result.setup.gpu, "the GPU took no part, or one that was off did");
