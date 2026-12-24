@@ -1,15 +1,18 @@
 import { AleoError } from "./errors";
-import type {
-  AleoCircuit,
-  AleoGpuUse,
-  AleoProgramSource,
-  AleoProofQuote,
-  AleoProofRequest,
-  AleoProverProgress,
-  AleoProverSetup,
-  ProverCall,
-  ProverMessage,
-  ProverResults,
+import {
+  SETUP_CACHE,
+  type AleoCall,
+  type AleoCircuit,
+  type AleoGpuUse,
+  type AleoProgramSource,
+  type AleoProofQuote,
+  type AleoProofRequest,
+  type AleoProverProgress,
+  type AleoProverSetup,
+  type ProverCall,
+  type ProverManifest,
+  type ProverMessage,
+  type ProverResults,
 } from "./prover-protocol";
 
 /** Proves transactions on this device. */
@@ -22,6 +25,12 @@ export interface AleoLocalProver {
     verifyingKeys?: readonly string[],
     options?: AleoProverCallOptions,
   ): Promise<void>;
+  /**
+   * Signs a call without proving it, and returns the authorization as JSON. The program has to be loaded first. A call
+   * that waits for its turn is not started once `signal` is aborted. The SDK signs instead where this is missing, which
+   * blocks the page for seconds the first time.
+   */
+  authorize?(call: AleoCall, options?: AleoProverCallOptions): Promise<string>;
   quote(authorization: string, height: number, options?: AleoProverCallOptions): Promise<AleoProofQuote>;
   /** Proves a transaction and its fee, verifies both, and returns the transaction as JSON. */
   prove(request: AleoProofRequest, options?: AleoProverCallOptions): Promise<string>;
@@ -60,7 +69,7 @@ export interface AleoLocalProverOptions {
   gpu?: AleoGpuUse;
   /** How long to keep the prover's memory after its last call, in milliseconds. Defaults to 30 seconds. */
   idleMs?: number;
-  /** Replaces the worker, in tests and for provers outside the browser. */
+  /** Replaces the worker, in tests and for provers outside the browser. It is not sent private keys. */
   createWorker?: () => Worker;
 }
 
@@ -101,6 +110,26 @@ export function aleoLocalProvingObstacle(
 export function aleoProvingThreads(scope: BrowserScope = globalThis as never): number {
   if (!scope.crossOriginIsolated || typeof scope.SharedArrayBuffer === "undefined") return 1;
   return Math.max(1, Math.min(scope.navigator?.hardwareConcurrency || 4, MAX_THREADS));
+}
+
+/** Whether the browser still has all setup files for circuits up to a size, so that a preparation downloads none. */
+export async function aleoSetupCached(
+  { assetsUrl, setupUrl }: Pick<AleoLocalProverOptions, "assetsUrl" | "setupUrl">,
+  setupExponent = MAX_EXPONENT,
+): Promise<boolean> {
+  try {
+    // Opening it would create it.
+    if (!(await caches.has(SETUP_CACHE))) return false;
+    const [cache, manifest] = await Promise.all([caches.open(SETUP_CACHE), fetch(`${assetsUrl}/manifest.json`)]);
+    if (!manifest.ok) return false;
+    const { setup } = (await manifest.json()) as ProverManifest;
+    const files = setup.filter(({ exponent }) => exponent <= setupExponent);
+    const found = await Promise.all(files.map(({ name }) => cache.match(`${setupUrl}/${name}`)));
+    return found.length > 0 && found.every(Boolean);
+  } catch {
+    // Some private windows have no cache.
+    return false;
+  }
 }
 
 /** How long a start may go without news: it compiles, tests the GPU and downloads, and only the last reports progress. */
@@ -145,6 +174,8 @@ export function createAleoLocalProver(options: AleoLocalProverOptions): AleoLoca
   const createWorker =
     options.createWorker ??
     (() => new Worker(new URL("./prover.worker.ts", import.meta.url), { type: "module", name: "aleo-prover" }));
+  /** Only this package's own worker gets private keys. */
+  const signs = !options.createWorker;
   const threads = Math.max(1, Math.min(options.threads ?? aleoProvingThreads(), MAX_THREADS));
   const gpu = options.gpu ?? "auto";
   const idleMs = options.idleMs ?? DEFAULT_IDLE_MS;
@@ -383,6 +414,10 @@ export function createAleoLocalProver(options: AleoLocalProverOptions): AleoLoca
         for (const key of newKeys) session.verifyingKeys.add(key);
       });
     },
+    ...(signs && {
+      authorize: (call: AleoCall, options?: AleoProverCallOptions) =>
+        request({ call: "authorize", request: call }, options),
+    }),
     quote: (authorization, height, call) => request({ call: "quote", authorization, height }, call),
     prove: (proof, call) => request({ call: "prove", request: proof }, call),
     prepare: (circuit, call) => request({ call: "prepare", circuit }, call),

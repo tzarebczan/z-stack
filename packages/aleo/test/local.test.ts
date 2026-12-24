@@ -6,12 +6,14 @@ import {
   AleoRpcClient,
   aleoLocalProvingObstacle,
   aleoProvingThreads,
+  aleoSetupCached,
   ALEO_TESTNET,
   createAleoLocalProver,
   executeUsdcxTransfer,
   joinUsdcxRecords,
   prepareUsdcxTransfer,
   USDCX_PROGRAMS,
+  type AleoCall,
   type AleoFeePayer,
   type AleoLocalProver,
   type AleoProgramPin,
@@ -208,6 +210,41 @@ describe("proving USDCx transfers on this device", () => {
     assert.equal(proofs.length, 1);
   });
 
+  it("signs with the prover where it can, without the SDK or a request", async () => {
+    const { requests, rpc } = network();
+    const { instance, proofs, loaded } = prover();
+    const signed: AleoCall[] = [];
+    const signing: AleoLocalProver = {
+      ...instance,
+      async authorize(call) {
+        assert.equal(loaded.length, 1);
+        signed.push(call);
+        return JSON.stringify({ requests: [], transitions: transitionsOf(call.function) });
+      },
+    };
+    const local = { prover: signing, feePayer: { kind: "self" }, programs } as const;
+    await send({ sdk: {} as ProvableSdkModule, rpc, local });
+    const { privateKey } = account as { privateKey: string };
+    assert.deepEqual(signed, [
+      {
+        privateKey,
+        program: "usdcx_stablecoin.aleo",
+        function: "transfer_public",
+        inputs: [RECIPIENT, "1000000u128"],
+      },
+      { privateKey, program: "credits.aleo", function: "fee_public", inputs: ["4199u64", "0u64", "7field"] },
+    ]);
+    assert.equal(proofs[0]!.fee, JSON.stringify({ requests: [], transitions: transitionsOf("fee_public") }));
+    assert.ok(!JSON.stringify(requests).includes("secret"));
+
+    const refusing = { ...signing, authorize: () => Promise.reject(new AleoError("local_proving_failed")) };
+    await assert.rejects(
+      send({ sdk: sdk().module, rpc, local: { ...local, prover: refusing } }),
+      failsWith("local_proving_failed"),
+    );
+    assert.equal(proofs.length, 1);
+  });
+
   it("proves that spent records exist", async () => {
     const { requests, rpc } = network();
     const { instance, proofs, exponents } = prover(["11field", "12field"]);
@@ -247,7 +284,7 @@ describe("proving USDCx transfers on this device", () => {
   it("prepares a transfer ahead, and stops when it is no longer wanted", async () => {
     const { requests, rpc } = network();
     const { instance, proofs, loaded, prepared, kept } = prover();
-    const local = { prover: instance, programs };
+    const local = { prover: instance, programs: { ...programs } };
     const open = new AbortController();
     await prepareUsdcxTransfer({ rpc, mode: "public", local, signal: open.signal });
     const [fee, transfer] = [
@@ -261,6 +298,15 @@ describe("proving USDCx transfers on this device", () => {
     assert.ok(kept());
     open.abort();
     assert.ok(!kept());
+
+    // The transfer itself does not fetch the programs again for a while, unless it goes by other pins.
+    const fetched = () => requests.filter(({ path }) => path.startsWith("/program/usdcx") && !path.includes("/mapping/")).length;
+    const before = fetched();
+    const feePayer = { kind: "self" } as const;
+    await send({ sdk: sdk().module, rpc, local: { ...local, feePayer } });
+    assert.equal(fetched(), before);
+    await send({ sdk: sdk().module, rpc, local: { ...local, programs: { ...programs }, feePayer } });
+    assert.equal(fetched(), 2 * before);
 
     // Spending a record takes another proof. Closing the form skips what has not begun.
     prepared.length = 0;
@@ -400,6 +446,12 @@ describe("the prover's worker", () => {
       createWorker: () => new FakeWorker(answer) as unknown as Worker,
     });
   };
+
+  it("signs only in this package's own worker", () => {
+    const urls = { assetsUrl: "/aleo-prover", setupUrl: "/setup" };
+    assert.equal(typeof createAleoLocalProver(urls).authorize, "function");
+    assert.equal(create(() => undefined).authorize, undefined);
+  });
 
   it("starts once, loads each program once and frees its memory when idle", async () => {
     const local = create(() => ({ result: "done" }), 5);
@@ -565,6 +617,31 @@ describe("the prover's worker", () => {
     await local.quote("d", 1);
     assert.deepEqual(FakeWorker.all[3]!.calls.map(({ call }) => call), ["start", "quote"]);
     local.dispose();
+  });
+
+  it("tells whether setup files are on this device", async (t) => {
+    const scope = globalThis as { caches?: unknown };
+    t.after(() => delete scope.caches);
+    const urls = { assetsUrl: "https://page/prover", setupUrl: "https://setup" };
+    assert.equal(await aleoSetupCached(urls), false);
+    const setup = [
+      { name: "small", exponent: 16 },
+      { name: "large", exponent: 19 },
+    ];
+    t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ setup })));
+    const has = async (name: string) => name === "aleo-setup-v1";
+    const holds = (...files: string[]) => {
+      const match = async (url: string) => (files.includes(url) ? new Response() : undefined);
+      scope.caches = { has, open: async () => ({ match }) };
+    };
+    // A download that was cancelled leaves an empty cache.
+    holds();
+    assert.equal(await aleoSetupCached(urls), false);
+    holds("https://setup/small");
+    assert.equal(await aleoSetupCached(urls), false);
+    assert.equal(await aleoSetupCached(urls, 16), true);
+    holds("https://setup/small", "https://setup/large");
+    assert.equal(await aleoSetupCached(urls), true);
   });
 
   it("says why a browser cannot prove", () => {

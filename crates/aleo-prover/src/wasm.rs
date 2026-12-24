@@ -195,6 +195,18 @@ impl AleoProver {
         self.0.prepare_inclusion().map_err(js)
     }
 
+    /// Signs a call without proving it, and returns the authorization as JSON. The program has to be added first.
+    pub fn authorize(
+        &self,
+        private_key: &str,
+        program: &str,
+        function: &str,
+        inputs: Vec<String>,
+    ) -> Result<String, JsError> {
+        let authorization = self.0.authorize(private_key, program, function, &inputs, &mut rand::rng()).map_err(js)?;
+        Ok(authorization.to_string())
+    }
+
     /// What an authorization needs, as JSON: `{ executionId, microcredits, commitments }`.
     pub fn quote(&self, authorization: &str, height: u32) -> Result<String, JsError> {
         let run = || -> Result<String> {

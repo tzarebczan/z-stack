@@ -2,13 +2,16 @@
  * Runs the prover's WebAssembly, whose calls block for seconds. Its files are loaded by URL rather than bundled: they are
  * large, and most users never need them.
  */
-import type {
-  AleoProofQuote,
-  AleoProverProgress,
-  AleoProverSetup,
-  ProverCall,
-  ProverMessage,
-  ProverStart,
+import {
+  SETUP_CACHE,
+  type AleoProofQuote,
+  type AleoProverProgress,
+  type AleoProverSetup,
+  type ProverCall,
+  type ProverManifest,
+  type ProverMessage,
+  type ProverStart,
+  type SetupFile,
 } from "./prover-protocol";
 import type { GpuScope, GpuStart } from "./gpu.worker";
 
@@ -23,6 +26,7 @@ interface WasmProver {
   tryGpu?(always: boolean): boolean;
   gpuEnabled?(): boolean;
   gpuWindows?(): number;
+  authorize(privateKey: string, program: string, functionName: string, inputs: string[]): string;
   quote(authorization: string, height: number): string;
   prove(
     authorization: string,
@@ -34,7 +38,7 @@ interface WasmProver {
 }
 
 interface WasmModule {
-  default(options: { module_or_path: string; memory?: WebAssembly.Memory }): Promise<unknown>;
+  default(options: { module_or_path: Promise<Response>; memory?: WebAssembly.Memory }): Promise<unknown>;
   /** Only in the builds with threads. */
   initThreadPool?(threads: number): Promise<void>;
   calibrate(): string;
@@ -42,20 +46,6 @@ interface WasmModule {
   AleoProver: new () => WasmProver;
 }
 
-interface Manifest {
-  /** Pages of 64 KB each build with threads starts with. */
-  readonly initialPages: Readonly<Record<"relaxed" | "simd", number>>;
-  readonly setup: readonly SetupFile[];
-}
-
-interface SetupFile {
-  readonly name: string;
-  readonly size: number;
-  /** The smallest circuits that need it. */
-  readonly exponent: number;
-}
-
-const SETUP_CACHE = "aleo-setup-v1";
 /** Setup files fetched at a time, and the most bytes of them held in memory until their turn. */
 const DOWNLOADS = 6;
 const DOWNLOAD_BYTES = 64 * 1024 * 1024;
@@ -121,17 +111,24 @@ function within<T>(ms: number, promise: Promise<T>, otherwise: string): Promise<
 }
 
 async function start(options: ProverStart, report: (progress: AleoProverProgress) => void): Promise<AleoProverSetup> {
-  const manifestResponse = await fetch(`${options.assetsUrl}/manifest.json`);
+  // This code gets private keys. The page's CSP keeps the module's import from being redirected elsewhere.
+  const assets = new URL(options.assetsUrl, self.location.href);
+  if (!/^https?:$/.test(assets.protocol) || assets.origin !== self.origin) {
+    throw new Error("The prover's files have to come from the page's own origin");
+  }
+  const assetsUrl = assets.href.replace(/\/$/, "");
+  const manifestResponse = await fetch(`${assetsUrl}/manifest.json`, { redirect: "error" });
   if (!manifestResponse.ok) throw new Error(`The prover's files are missing (HTTP ${manifestResponse.status})`);
-  const manifest = (await manifestResponse.json()) as Manifest;
+  const manifest = (await manifestResponse.json()) as ProverManifest;
   const smaller = manifest.setup.filter((file) => file.exponent <= options.setupExponent);
   const addSetup = fetchSetup(smaller, options.setupUrl, report);
   const build = hasRelaxedSimd() ? "relaxed" : "simd";
   const single = options.threads === 1;
-  const directory = `${options.assetsUrl}/${build}${single ? "-single" : ""}`;
+  const directory = `${assetsUrl}/${build}${single ? "-single" : ""}`;
   const wasm = (await import(/* @vite-ignore */ /* webpackIgnore: true */ `${directory}/aleo_prover.js`)) as WasmModule;
   const memory = single ? undefined : reserveMemory(manifest.initialPages[build]);
-  await wasm.default({ module_or_path: `${directory}/aleo_prover_bg.wasm`, memory });
+  const binary = fetch(`${directory}/aleo_prover_bg.wasm`, { redirect: "error" });
+  await wasm.default({ module_or_path: binary, memory });
   if (!single) await within(THREADS_MS, wasm.initThreadPool!(options.threads), "The prover's threads did not start");
   wasm.calibrate();
   const gpu = memory && options.gpu !== "off" ? startGpu({ memory, control: wasm.gpuControl!() }) : undefined;
@@ -177,7 +174,12 @@ function fetchSetup(files: readonly SetupFile[], setupUrl: string, report: (prog
   const cache = openCache();
   /** Ends the other downloads once one has failed. */
   const failed = new AbortController();
-  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+  /** The files that the cache has. The others are reported as they arrive. */
+  const cached = Promise.all(
+    // One that cannot be read is fetched again.
+    files.map(async ({ name }) => (await cache)?.match(`${setupUrl}/${name}`).catch(() => undefined)),
+  );
+  let totalBytes = 0;
   let loadedBytes = 0;
   let reported = 0;
   const count = (bytes: number) => {
@@ -185,17 +187,32 @@ function fetchSetup(files: readonly SetupFile[], setupUrl: string, report: (prog
     if (performance.now() - reported < PROGRESS_MS && loadedBytes < totalBytes) return;
     reported = performance.now();
     report({ stage: "downloading", loadedBytes, totalBytes });
+    // What is left takes a moment: checking them, and trying the GPU.
+    if (loadedBytes === totalBytes) report({ stage: "preparing" });
   };
-  const load = async (file: SetupFile): Promise<{ bytes: Uint8Array<ArrayBuffer>; cached: boolean }> => {
-    const url = `${setupUrl}/${file.name}`;
-    const hit = await (await cache)?.match(url);
-    if (hit) {
-      const bytes = new Uint8Array(await hit.arrayBuffer());
-      count(file.size);
-      return { bytes, cached: true };
+  const fetchFile = (file: SetupFile) => download(`${setupUrl}/${file.name}`, file.size, count, failed.signal);
+  /** Removes a file that turned out to be useless from the cache, and fetches it. */
+  const refetch = async (file: SetupFile) => {
+    totalBytes += file.size;
+    await (await cache)?.delete(`${setupUrl}/${file.name}`).catch(() => undefined);
+    return fetchFile(file);
+  };
+  const load = async (index: number): Promise<{ bytes: Uint8Array<ArrayBuffer>; cached: boolean }> => {
+    const file = files[index]!;
+    const hits = await cached;
+    const hit = hits[index];
+    if (!hit) return { bytes: await fetchFile(file), cached: false };
+    try {
+      return { bytes: new Uint8Array(await hit.arrayBuffer()), cached: true };
+    } catch {
+      return { bytes: await refetch(file), cached: false };
     }
-    return { bytes: await download(url, file.size, count, failed.signal), cached: false };
   };
+
+  void cached.then((hits) => {
+    for (const [index, { size }] of files.entries()) if (!hits[index]) totalBytes += size;
+    if (totalBytes === 0) report({ stage: "preparing" });
+  });
 
   const pending: Array<ReturnType<typeof load>> = [];
   let running = 0;
@@ -208,7 +225,7 @@ function fetchSetup(files: readonly SetupFile[], setupUrl: string, report: (prog
       if (!room && heldBytes > 0) return;
       running++;
       heldBytes += file.size;
-      const next = load(file);
+      const next = load(pending.length);
       pending.push(next);
       next.then(
         () => {
@@ -230,14 +247,20 @@ function fetchSetup(files: readonly SetupFile[], setupUrl: string, report: (prog
       if (!pending[index]) await Promise.all(kept);
       // Nothing starts after a failure.
       if (!pending[index]) throw failed.signal.reason;
-      const { bytes, cached } = await pending[index];
+      let { bytes, cached } = await pending[index];
       pending[index] = undefined as never;
       const url = `${setupUrl}/${file.name}`;
       try {
-        created.addSetupFile(file.name, bytes);
+        try {
+          created.addSetupFile(file.name, bytes);
+        } catch (error) {
+          if (!cached || error instanceof WebAssembly.RuntimeError) throw error;
+          cached = false;
+          bytes = await refetch(file);
+          created.addSetupFile(file.name, bytes);
+        }
       } catch (error) {
         failed.abort(error);
-        if (cached) await (await cache)?.delete(url);
         throw error;
       }
       const release = () => {
@@ -342,6 +365,10 @@ async function run(message: ProverCall, report: (progress: AleoProverProgress) =
       for (const key of message.verifyingKeys) prover.addVerifyingKey(key);
       for (const program of message.programs) prover.addProgram(program.source, program.edition);
       return undefined;
+    case "authorize": {
+      const { privateKey, program, function: name, inputs } = message.request;
+      return prover.authorize(privateKey, program, name, [...inputs]);
+    }
     case "quote": {
       const quote = JSON.parse(prover.quote(message.authorization, message.height)) as {
         executionId: string;
