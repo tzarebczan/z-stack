@@ -145,7 +145,16 @@ impl<F: PrimeField, SM: SNARKMode> Circuit<F, SM> {
     /// matrices in this R1CS instance.
     pub fn interpolate_matrix_evals(&self) -> Result<impl Iterator<Item = LabeledPolynomial<F>>> {
         let mut iters = Vec::with_capacity(3);
-        for (label, evals) in [("a", &self.a_arith), ("b", &self.b_arith), ("c", &self.c_arith)] {
+        // [z-stack] See `prune_row_col_evals`.
+        let computed = match self.a_arith.row.evaluations.is_empty() {
+            true => Some(self.compute_matrix_evals()?),
+            false => None,
+        };
+        let [a, b, c] = match &computed {
+            Some([a, b, c]) => [a, b, c],
+            None => [&self.a_arith, &self.b_arith, &self.c_arith],
+        };
+        for (label, evals) in [("a", a), ("b", b), ("c", c)] {
             iters.push(MatrixArithmetization::new::<SM>(&self.id, label, evals)?.into_iter());
         }
         Ok(iters.into_iter().flatten())

@@ -1,11 +1,14 @@
 use anyhow::{Context, Result, ensure};
 use rand::CryptoRng;
 use serde::Serialize;
-use snarkvm_algorithms::snark::varuna::known_keys;
+use snarkvm_algorithms::snark::varuna::{CircuitVerifyingKey, VarunaHidingMode, known_keys};
 use snarkvm_circuit::{AleoV0, Assignment};
 use snarkvm_console::{
     network::{ConsensusVersion, MainnetV0, Network, prelude::*, varuna_version_from_consensus},
-    program::{Identifier, InputID, Locator, ProgramID, StatePath, TRANSACTION_DEPTH, TransactionLeaf},
+    program::{
+        Identifier, InputID, Locator, Plaintext, ProgramID, Record, StatePath, TRANSACTION_DEPTH, TRANSITION_DEPTH,
+        TransactionLeaf, TransitionLeaf,
+    },
     types::{Field, Group},
 };
 use snarkvm_curves::bls12_377::G1Affine;
@@ -23,8 +26,8 @@ pub type N = MainnetV0;
 type A = AleoV0;
 type StateRoot = <N as Network>::StateRoot;
 
-/// The exponent of the largest circuit domain a USDCx transfer or an inclusion proof commits over.
-const MAX_POWERS: usize = 1 << 19;
+/// The largest circuit that this proves, by [`Prover::setup_exponent`].
+pub const MAX_EXPONENT: u32 = 19;
 
 /// A part of the universal setup, as published by Provable.
 #[derive(Clone, Debug, Serialize)]
@@ -62,37 +65,55 @@ pub struct Prover {
     inclusion: Option<ProvingKey<N>>,
 }
 
+fn exponent(key: &CircuitVerifyingKey<<N as Environment>::PairingCurve>) -> Result<u32> {
+    let degree = key.circuit_info.max_committed_degree::<<N as Environment>::Field, VarunaHidingMode>()?;
+    Ok((degree + 1).next_power_of_two().ilog2())
+}
+
 impl Prover {
     pub fn new() -> Result<Self> {
         let process = Process::<N>::load()?;
         let inclusion = N::inclusion_verifying_key();
-        known_keys::insert(inclusion);
+        known_keys::insert(inclusion)?;
         for name in ["fee_public", "fee_private", "transfer_public"] {
-            known_keys::insert(N::get_credits_verifying_key(name.into())?);
+            known_keys::insert(N::get_credits_verifying_key(name.into())?)?;
         }
         let srs = process.universal_srs().clone();
         Ok(Self { process, srs, inclusion: None })
     }
 
-    /// The setup files still to be added, in the order [`Self::add_setup_file`] takes them.
-    pub fn missing_setup_files(&self) -> Result<Vec<SetupFile>> {
-        let files = self.missing()?;
+    /// The setup files still to be added for circuits up to a size, in the order [`Self::add_setup_file`] takes them.
+    ///
+    /// A circuit's size is the exponent that [`Self::setup_exponent`] gives for its verifying key.
+    pub fn missing_setup_files(&self, exponent: u32) -> Result<Vec<SetupFile>> {
+        let files = self.missing(exponent)?;
         Ok(files
             .iter()
             .map(|f| SetupFile { name: f.name().into(), size: f.size(), checksum: f.checksum().into() })
             .collect())
     }
 
-    fn missing(&self) -> Result<Vec<PowersFile>> {
-        let end = self.srs.max_degree() + 1;
-        let mut files = self.srs.missing_files_for(0..MAX_POWERS)?;
-        files.extend(self.srs.missing_files_for(end - MAX_POWERS..end)?);
+    /// How much of the setup proving a circuit takes: the first and the last 2^exponent points.
+    pub fn setup_exponent(verifying_key: &str) -> Result<u32> {
+        exponent(&*VerifyingKey::<N>::from_str(verifying_key)?)
+    }
+
+    /// The same for the circuits built into the network: that of a public fee, and that of spent records' existence.
+    pub fn builtin_setup_exponents() -> Result<[u32; 2]> {
+        Ok([exponent(N::get_credits_verifying_key("fee_public".into())?)?, exponent(N::inclusion_verifying_key())?])
+    }
+
+    fn missing(&self, exponent: u32) -> Result<Vec<PowersFile>> {
+        ensure!(exponent <= MAX_EXPONENT, "No circuit may be that large");
+        let (count, end) = (1 << exponent, self.srs.max_degree() + 1);
+        let mut files = self.srs.missing_files_for(0..count)?;
+        files.extend(self.srs.missing_files_for(end - count..end)?);
         Ok(files)
     }
 
     /// Adds a setup file, after checking its size and SHA-256 against the ones built into snarkVM.
     pub fn add_setup_file(&self, name: &str, bytes: &[u8]) -> Result<()> {
-        let files = self.missing()?;
+        let files = self.missing(MAX_EXPONENT)?;
         let file =
             files.iter().find(|f| f.name() == name).with_context(|| format!("The setup needs no file {name}"))?;
         self.srs.add_powers_file(file, bytes)
@@ -108,8 +129,7 @@ impl Prover {
     /// A key that belongs to no circuit here is never used, and with a wrong one a proof fails its verification.
     pub fn add_verifying_key(&self, key: &str) -> Result<()> {
         let key = VerifyingKey::<N>::from_str(key)?;
-        known_keys::insert(&*key);
-        Ok(())
+        known_keys::insert(&*key)
     }
 
     /// The verifying key of a function whose proving key is ready.
@@ -123,16 +143,23 @@ impl Prover {
         let program = Program::<N>::from_str(source)?;
         if self.process.contains_program(program.id()) {
             let known = self.process.get_stack(program.id())?;
-            ensure!(known.program() == &program, "Another version of {} is loaded", program.id());
+            let is_same = known.program() == &program && *known.program_edition() == edition;
+            ensure!(is_same, "Another version of {} is loaded", program.id());
             return Ok(());
         }
         self.process.lock().add_program_with_edition(&program, edition)?;
         Ok(())
     }
 
-    /// Builds the proving key of a function ahead of its first proof.
+    /// Builds the proving keys of a function, and of those it calls, ahead of its first proof.
     pub fn prepare(&self, program: &str, function: &str, rng: &mut impl CryptoRng) -> Result<()> {
         self.process.synthesize_key::<A, _>(&ProgramID::from_str(program)?, &Identifier::from_str(function)?, rng)?;
+        Ok(())
+    }
+
+    /// Builds the proving key that shows spent records exist, ahead of the first proof that spends one.
+    pub fn prepare_inclusion(&mut self) -> Result<()> {
+        self.inclusion_key(&sample_inclusion()?.to_circuit_assignment::<A>()?)?;
         Ok(())
     }
 
@@ -250,6 +277,33 @@ fn spends(authorization: &Authorization<N>) -> HashMap<Field<N>, (Field<N>, Grou
         _ => None,
     })
     .collect()
+}
+
+/// The inclusion of a made-up record in a made-up transaction. All inclusions have the same circuit.
+fn sample_inclusion() -> Result<InclusionAssignment<N>> {
+    let (commitment, gamma, tcm) = (Field::one(), Group::generator(), Field::zero());
+    let transition_leaf = TransitionLeaf::new(0, 3, commitment);
+    let transition_tree = N::merkle_tree_bhp::<TRANSITION_DEPTH>(&[transition_leaf.to_bits_le()])?;
+    let transition_root = *transition_tree.root();
+    let transition_path = transition_tree.prove(0, &transition_leaf.to_bits_le())?;
+
+    let transaction_leaf = TransactionLeaf::new_execution(0, N::hash_bhp512(&(transition_root, tcm).to_bits_le())?);
+    let transaction_tree = N::merkle_tree_bhp::<TRANSACTION_DEPTH>(&[transaction_leaf.to_bits_le()])?;
+    let transaction_path = transaction_tree.prove(0, &transaction_leaf.to_bits_le())?;
+    let local_root: <N as Network>::TransactionID = (*transaction_tree.root()).into();
+
+    let path = StatePath::new_local(
+        Field::<N>::zero().into(),
+        local_root,
+        transaction_path,
+        transaction_leaf,
+        transition_root,
+        tcm,
+        transition_path,
+        transition_leaf,
+    )?;
+    let serial_number = Record::<N, Plaintext<N>>::serial_number_from_gamma(&gamma, commitment)?;
+    Ok(InclusionAssignment::new(path, commitment, gamma, serial_number, false, 0, local_root, false))
 }
 
 /// The inclusion circuits of a transaction, as `Trace::prepare` makes them, and the state root they share.

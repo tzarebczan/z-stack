@@ -118,10 +118,10 @@ for (const name of built) {
 }
 
 /** The licence texts of every crate compiled into a build, which have to accompany it. */
-function licences(packageName) {
+function licences(packageName, args) {
   const tree = execFileSync(
     "cargo",
-    ["tree", "--locked", "--package", packageName, "--target", "wasm32-unknown-unknown", "--edges", "normal", "--prefix", "none", "--format", "{p}"],
+    ["tree", "--locked", "--package", packageName, ...args, "--target", "wasm32-unknown-unknown", "--edges", "normal", "--prefix", "none", "--format", "{p}"],
     { cwd: crate, encoding: "utf8", maxBuffer: 1 << 26 },
   );
   const used = new Set(tree.split("\n").map((line) => line.split(" ").slice(0, 2).join("@").replace("@v", "@")));
@@ -169,7 +169,7 @@ for (const directory of [assets, signer]) {
   if (names.length === 0) continue;
   writeFileSync(
     join(directory, "THIRD_PARTY_LICENSES.txt"),
-    licences(directory === assets ? "aleo-prover" : "aleo-fee-signer"),
+    directory === assets ? licences("aleo-prover", ["--features", "multicore"]) : licences("aleo-fee-signer", []),
   );
   const path = join(directory, "manifest.json");
   const previous = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
@@ -177,6 +177,8 @@ for (const directory of [assets, signer]) {
   for (const name of names) builds[name] = { revision, sources };
   const manifest = { builds, files: Object.fromEntries(hashes(directory)) };
   if (directory === assets) {
+    // Lets the worker fetch these while it compiles.
+    manifest.setup = JSON.parse(readFileSync(join(crate, "setup-files.json"), "utf8"));
     manifest.initialPages = {};
     for (const build of ["relaxed", "simd"]) {
       if (!existsSync(join(assets, build))) continue;

@@ -13,7 +13,7 @@ use crate::{
 use core::{
     arch::wasm32::{memory_atomic_notify, memory_atomic_wait32},
     mem::size_of_val,
-    sync::atomic::{AtomicBool, AtomicI32, Ordering},
+    sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering},
 };
 use rayon::prelude::*;
 use std::sync::{Mutex, MutexGuard};
@@ -52,6 +52,8 @@ static ALWAYS: AtomicBool = AtomicBool::new(false);
 /// The share of windows the GPU gets, by the logarithm of the number of points. Also keeps requests apart.
 static SHARES: Mutex<[f64; 32]> = Mutex::new([0.0; 32]);
 
+static WINDOWS: AtomicUsize = AtomicUsize::new(0);
+
 /// Smaller sums are over before a GPU gets going.
 const MIN_LOG: u32 = 15;
 /// Points one invocation adds up. Longer buckets are split, so that a few of them do not hold up the rest.
@@ -77,6 +79,11 @@ pub fn enable(share: f64, always: bool) {
 
 pub fn disable() {
     ENABLED.store(false, Ordering::Relaxed);
+}
+
+/// How many windows the GPU has done so far.
+pub fn windows() -> usize {
+    WINDOWS.load(Ordering::Relaxed)
 }
 
 /// How long the GPU took for its last request.
@@ -227,6 +234,7 @@ impl Request {
             // Two points with the same x coordinate met. The threads can handle that.
             return None;
         };
+        WINDOWS.fetch_add(self.turn.windows, Ordering::Relaxed);
         Some(Sums { points, windows: self.parts })
     }
 }

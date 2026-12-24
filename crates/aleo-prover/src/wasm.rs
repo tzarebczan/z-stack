@@ -97,10 +97,10 @@ impl AleoProver {
         Prover::new().map(Self).map_err(js)
     }
 
-    /// The setup files to add, in order, as JSON: `[{ name, size, checksum }]`.
+    /// The setup files still to add for circuits up to a size, in order, as JSON: `[{ name, size, checksum }]`.
     #[wasm_bindgen(js_name = missingSetupFiles)]
-    pub fn missing_setup_files(&self) -> Result<String, JsError> {
-        let files: Vec<SetupFile> = self.0.missing_setup_files().map_err(js)?;
+    pub fn missing_setup_files(&self, exponent: u32) -> Result<String, JsError> {
+        let files: Vec<SetupFile> = self.0.missing_setup_files(exponent).map_err(js)?;
         Ok(serde_json::to_string(&files)?)
     }
 
@@ -140,6 +140,13 @@ impl AleoProver {
         Ok(aleo_accel::gpu::enabled())
     }
 
+    /// How many windows of sums the GPU has done so far.
+    #[cfg(target_feature = "atomics")]
+    #[wasm_bindgen(js_name = gpuWindows)]
+    pub fn gpu_windows(&self) -> usize {
+        aleo_accel::gpu::windows()
+    }
+
     #[wasm_bindgen(js_name = addVerifyingKey)]
     pub fn add_verifying_key(&self, key: &str) -> Result<(), JsError> {
         self.0.add_verifying_key(key).map_err(js)
@@ -155,8 +162,15 @@ impl AleoProver {
         self.0.add_program(source, edition).map_err(js)
     }
 
+    /// Builds the proving keys of a function and those it calls. Proving does so too, but this can happen earlier.
     pub fn prepare(&self, program: &str, function: &str) -> Result<(), JsError> {
         self.0.prepare(program, function, &mut rand::rng()).map_err(js)
+    }
+
+    /// Builds the proving key for spending records.
+    #[wasm_bindgen(js_name = prepareInclusion)]
+    pub fn prepare_inclusion(&mut self) -> Result<(), JsError> {
+        self.0.prepare_inclusion().map_err(js)
     }
 
     /// What an authorization needs, as JSON: `{ executionId, microcredits, commitments }`.
@@ -190,10 +204,14 @@ impl AleoProver {
             let ledger = Ledger { height, state_root, paths };
             #[cfg(target_feature = "atomics")]
             if aleo_accel::gpu::enabled() {
-                // Proofs are verified, so a wrong sum ends here. The threads get them right.
-                match self.0.prove(authorization.clone(), fee.clone(), &ledger, &mut rand::rng()) {
+                let before = aleo_accel::gpu::windows();
+                // Proving uses up an authorization, which clones share.
+                let copies = (authorization.replicate(), fee.as_ref().map(|fee| fee.replicate()));
+                match self.0.prove(copies.0, copies.1, &ledger, &mut rand::rng()) {
                     Ok(transaction) => return Ok(transaction.to_string()),
-                    Err(_) => aleo_accel::gpu::disable(),
+                    // Proofs are verified, so a wrong sum ends here. The threads get it right.
+                    Err(_) if aleo_accel::gpu::windows() > before => aleo_accel::gpu::disable(),
+                    Err(error) => return Err(error),
                 }
             }
             Ok(self.0.prove(authorization, fee, &ledger, &mut rand::rng())?.to_string())

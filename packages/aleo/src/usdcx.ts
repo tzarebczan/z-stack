@@ -1,6 +1,7 @@
 import { assertValidAleoAddress, type AleoDerivedAccount } from "./account";
 import { AleoError } from "./errors";
-import { executeLocalProgram, type AleoLocalProving } from "./local";
+import { assertLocalNetwork, executeLocalProgram, prepareLocalProgram, type AleoLocalProving } from "./local";
+import type { AleoProverProgress } from "./prover-protocol";
 import { aleoExplorerTxUrl, networkEndpoint } from "./network";
 import type { AleoRpcClient } from "./rpc";
 import {
@@ -167,11 +168,13 @@ interface ProgramCall {
   programName: string;
   functionName: string;
   inputs: string[];
+  spendsRecords: boolean;
   useFeeMaster?: boolean;
   /** Proves on this device instead of with Provable. */
   local?: AleoLocalProving;
   signal?: AbortSignal;
   beforeSubmit?: UsdcxBeforeSubmit;
+  maySubmit?: () => boolean;
   onProgress?: (progress: UsdcxTransferProgress) => void;
 }
 
@@ -302,6 +305,39 @@ async function executeDelegatedProgram(options: ProgramCall): Promise<string> {
   return txId;
 }
 
+const USDCX_FUNCTIONS = {
+  public: "transfer_public",
+  shield: "transfer_public_to_private",
+  private: "transfer_private",
+  unshield: "transfer_private_to_public",
+  join: "join",
+} as const satisfies Record<UsdcxTransferMode | "join", string>;
+
+const spendsRecords = (mode: UsdcxTransferMode | "join") =>
+  mode === "private" || mode === "unshield" || mode === "join";
+
+/**
+ * Loads the prover and builds the keys for a USDCx transfer or join on this device, for example while the user fills in a
+ * form. A later one with the same `local.prover` then only has to prove. It needs no account.
+ *
+ * The keys are kept for five minutes, or until `signal` is aborted.
+ */
+export async function prepareUsdcxTransfer(options: {
+  rpc: AleoRpcClient;
+  mode: UsdcxTransferMode | "join";
+  local: Pick<AleoLocalProving, "prover" | "programs">;
+  signal?: AbortSignal;
+  onProgress?: (progress: AleoProverProgress) => void;
+}): Promise<void> {
+  const { mode, ...rest } = options;
+  await prepareLocalProgram({
+    ...rest,
+    programName: options.rpc.network.usdcxProgram,
+    functionName: USDCX_FUNCTIONS[mode],
+    spendsRecords: spendsRecords(mode),
+  });
+}
+
 /**
  * Executes an ARC-22 USDCx transfer, proven by Provable (+ FeeMaster by default) or, with `local`, on this device.
  *
@@ -324,8 +360,15 @@ export async function executeUsdcxTransfer(options: {
   local?: AleoLocalProving;
   /** Optional pre-scanned unspent private Token records (avoids an extra scan round-trip). */
   records?: readonly AleoUsdcxTokenRecord[];
+  /** Finds the records if they are not given. Defaults to a new scanner. */
+  scanner?: AleoRecordScanner;
   signal?: AbortSignal;
   beforeSubmit?: UsdcxBeforeSubmit;
+  /**
+   * Asked throughout a transfer proven on this device, last right before each attempt to submit it. Returning `false`
+   * cancels it if nothing was submitted, and stops further attempts otherwise.
+   */
+  maySubmit?: () => boolean;
   onScannerRegistered?: (uuid: string) => void;
   onProgress?: (progress: UsdcxTransferProgress) => void;
 }): Promise<UsdcxTransferResult> {
@@ -337,8 +380,9 @@ export async function executeUsdcxTransfer(options: {
   }
 
   const network = rpc.network;
+  if (options.local) assertLocalNetwork(network);
+  if (signal?.aborted) throw new AleoError("cancelled");
   const amountLiteral = `${amount.toString()}u128`;
-  let functionName: string;
   let inputs: string[];
 
   if (mode === "public") {
@@ -346,26 +390,26 @@ export async function executeUsdcxTransfer(options: {
     if (publicBal < amount) {
       throw new AleoError("insufficient_funds");
     }
-    functionName = "transfer_public";
     inputs = [recipient, amountLiteral];
   } else if (mode === "shield") {
     const publicBal = await rpc.getPublicUsdcxBalance(account.address, signal);
     if (publicBal < amount) {
       throw new AleoError("insufficient_funds");
     }
-    functionName = "transfer_public_to_private";
     inputs = [recipient, amountLiteral];
   } else {
     // Private or unshield: requires an unspent Token record + Sealance freezelist proof.
     let records = options.records;
     if (!records) {
       onProgress?.({ stage: "scanning" });
-      const scanner = new AleoRecordScanner({
-        sdk,
-        network,
-        viewKey: account.viewKey,
-        onRegistered: onScannerRegistered,
-      });
+      const scanner =
+        options.scanner ??
+        new AleoRecordScanner({
+          sdk,
+          network,
+          viewKey: account.viewKey,
+          onRegistered: onScannerRegistered,
+        });
       records = await scanner.findUnspentUsdcxRecords(network.usdcxProgram, {
         waitForSync: true,
         signal,
@@ -377,8 +421,6 @@ export async function executeUsdcxTransfer(options: {
     onProgress?.({ stage: "building_proof" });
     const complianceProof = await resolveFreezelistProof(sdk, rpc, account.address, signal);
 
-    functionName =
-      mode === "private" ? "transfer_private" : "transfer_private_to_public";
     inputs = [recipient, amountLiteral, chosen.recordPlaintext, complianceProof];
   }
 
@@ -387,12 +429,14 @@ export async function executeUsdcxTransfer(options: {
     rpc,
     account,
     programName: network.usdcxProgram,
-    functionName,
+    functionName: USDCX_FUNCTIONS[mode],
     inputs,
+    spendsRecords: spendsRecords(mode),
     useFeeMaster: options.useFeeMaster ?? true,
     local: options.local,
     signal,
     beforeSubmit,
+    maySubmit: options.maySubmit,
     onProgress,
   });
 
@@ -419,6 +463,7 @@ export async function joinUsdcxRecords(options: {
   local?: AleoLocalProving;
   signal?: AbortSignal;
   beforeSubmit?: UsdcxBeforeSubmit;
+  maySubmit?: () => boolean;
   onProgress?: (progress: UsdcxTransferProgress) => void;
 }): Promise<{ transactionId: string; combinedAmount: bigint; explorerUrl: string }> {
   const transactionId = await executeProgram({
@@ -426,12 +471,14 @@ export async function joinUsdcxRecords(options: {
     rpc: options.rpc,
     account: options.account,
     programName: options.rpc.network.usdcxProgram,
-    functionName: "join",
+    functionName: USDCX_FUNCTIONS.join,
     inputs: [options.firstRecord.recordPlaintext, options.secondRecord.recordPlaintext],
+    spendsRecords: true,
     useFeeMaster: options.useFeeMaster ?? true,
     local: options.local,
     signal: options.signal,
     beforeSubmit: options.beforeSubmit,
+    maySubmit: options.maySubmit,
     onProgress: options.onProgress,
   });
 

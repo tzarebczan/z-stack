@@ -13,7 +13,7 @@ index 87ec2c5..2d28933 100644
  version = "1.3.3"
  
 diff --git a/snarkvm-algorithms/src/fft/domain.rs b/snarkvm-algorithms/src/fft/domain.rs
-index c097198..d85d062 100644
+index c097198..72f0299 100644
 --- a/snarkvm-algorithms/src/fft/domain.rs
 +++ b/snarkvm-algorithms/src/fft/domain.rs
 @@ -221,6 +221,12 @@ impl<F: FftField> EvaluationDomain<F> {
@@ -29,7 +29,20 @@ index c097198..d85d062 100644
          let min_parallel_chunk_size = 1024;
          let num_cpus_available = max_available_threads();
          let num_elem_per_thread = core::cmp::max(coeffs.len() / num_cpus_available, min_parallel_chunk_size);
-@@ -654,6 +660,12 @@ impl<F: FftField> EvaluationDomain<F> {
+@@ -377,6 +383,12 @@ impl<F: FftField> EvaluationDomain<F> {
+ 
+     /// Computes the FFT and IFFT precomputations on the calling thread.
+     pub(crate) fn precompute_serial(&self) -> (FFTPrecomputation<F>, IFFTPrecomputation<F>) {
++        // [z-stack] The vectorized transforms have tables of their own, so only shorter ones will ask for these.
++        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++        if self.size() > aleo_accel::MIN_TRANSFORM && is_vectorized::<F, F>(self.size()) {
++            return Self::new(aleo_accel::MIN_TRANSFORM).expect("a small domain").precompute_serial();
++        }
++
+         let half = self.size() / 2;
+         let fft = FFTPrecomputation { roots: compute_powers_serial(half, self.group_gen), domain: *self };
+         let ifft = IFFTPrecomputation { inverse_roots: compute_powers_serial(half, self.group_gen_inv), domain: *self };
+@@ -654,6 +666,12 @@ impl<F: FftField> EvaluationDomain<F> {
          ord: FFTOrder,
          pre_comp: &FFTPrecomputation<F>,
      ) {
@@ -42,7 +55,7 @@ index c097198..d85d062 100644
          use FFTOrder::*;
          let pc = pre_comp.precomputation_for_subdomain(self).unwrap();
  
-@@ -679,6 +691,12 @@ impl<F: FftField> EvaluationDomain<F> {
+@@ -679,6 +697,12 @@ impl<F: FftField> EvaluationDomain<F> {
          ord: FFTOrder,
          pre_comp: &IFFTPrecomputation<F>,
      ) {
@@ -55,7 +68,7 @@ index c097198..d85d062 100644
          use FFTOrder::*;
          let pc = pre_comp.precomputation_for_subdomain(self).unwrap();
  
-@@ -887,7 +905,16 @@ pub(super) fn bitrev(a: u64, log_len: u32) -> u64 {
+@@ -887,7 +911,16 @@ pub(super) fn bitrev(a: u64, log_len: u32) -> u64 {
      a.reverse_bits() >> (64 - log_len)
  }
  
@@ -223,7 +236,7 @@ index 118264a..680beab 100644
              let seed = rng.as_mut().map(|r| {
                  let mut seed = [0u8; 32];
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/indexer/circuit.rs b/snarkvm-algorithms/src/snark/varuna/ahp/indexer/circuit.rs
-index 332556b..519e58a 100644
+index 332556b..c9da2a3 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/indexer/circuit.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/ahp/indexer/circuit.rs
 @@ -27,13 +27,14 @@ use crate::{
@@ -243,7 +256,25 @@ index 332556b..519e58a 100644
  
  #[derive(Copy, Clone, Debug, PartialEq, Eq, Ord, PartialOrd, CanonicalSerialize, CanonicalDeserialize)]
  pub struct CircuitId(pub [u8; 32]);
-@@ -156,6 +157,33 @@ impl<F: PrimeField, SM: SNARKMode> Circuit<F, SM> {
+@@ -144,7 +145,16 @@ impl<F: PrimeField, SM: SNARKMode> Circuit<F, SM> {
+     /// matrices in this R1CS instance.
+     pub fn interpolate_matrix_evals(&self) -> Result<impl Iterator<Item = LabeledPolynomial<F>>> {
+         let mut iters = Vec::with_capacity(3);
+-        for (label, evals) in [("a", &self.a_arith), ("b", &self.b_arith), ("c", &self.c_arith)] {
++        // [z-stack] See `prune_row_col_evals`.
++        let computed = match self.a_arith.row.evaluations.is_empty() {
++            true => Some(self.compute_matrix_evals()?),
++            false => None,
++        };
++        let [a, b, c] = match &computed {
++            Some([a, b, c]) => [a, b, c],
++            None => [&self.a_arith, &self.b_arith, &self.c_arith],
++        };
++        for (label, evals) in [("a", a), ("b", b), ("c", c)] {
+             iters.push(MatrixArithmetization::new::<SM>(&self.id, label, evals)?.into_iter());
+         }
+         Ok(iters.into_iter().flatten())
+@@ -156,6 +166,33 @@ impl<F: PrimeField, SM: SNARKMode> Circuit<F, SM> {
          self.a_arith.row_col = None;
          self.b_arith.row_col = None;
          self.c_arith.row_col = None;
@@ -314,11 +345,95 @@ index 7f40a07..4281ede 100644
  impl ToBytes for CircuitInfo {
      fn write_le<W: Write>(&self, mut w: W) -> Result<(), io::Error> {
          (self.num_public_inputs as u64).write_le(&mut w)?;
+diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/indexer/indexer.rs b/snarkvm-algorithms/src/snark/varuna/ahp/indexer/indexer.rs
+index 6fe2984..21bc5ba 100644
+--- a/snarkvm-algorithms/src/snark/varuna/ahp/indexer/indexer.rs
++++ b/snarkvm-algorithms/src/snark/varuna/ahp/indexer/indexer.rs
+@@ -60,7 +60,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+ 
+             index_info,
+             id,
+-        } = Self::index_helper(c).map_err(|e| anyhow!("{e:?}"))?;
++        } = Self::index_helper(c, Self::needs_evals).map_err(|e| anyhow!("{e:?}"))?;
+ 
+         let (fft_precomputation, ifft_precomputation) = {
+             let _fft_precomp_time = timing_span!("Precomputing roots of unity", circuit = %id).entered();
+@@ -119,9 +119,21 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+         ids.flat_map(move |id| matrices.iter().flat_map(move |matrix| Self::index_polynomial_labels_single(matrix, id)))
+     }
+ 
++    /// [z-stack] Whether to evaluate the matrices of a circuit to prove with. Where memory is short, that is only for the
++    /// commitments of an unknown verifying key: see `Circuit::prune_row_col_evals`.
++    fn needs_evals(#[allow(unused)] id: &CircuitId) -> bool {
++        #[cfg(target_arch = "wasm32")]
++        return !crate::snark::varuna::known_keys::contains(id);
++        #[cfg(not(target_arch = "wasm32"))]
++        true
++    }
++
+     /// Generate the indexed circuit evaluations for this constraint system.
+     /// Used by both the Prover and Verifier
+-    pub(crate) fn index_helper<C: ConstraintSynthesizer<F>>(c: &C) -> Result<IndexerState<F>> {
++    pub(crate) fn index_helper<C: ConstraintSynthesizer<F>>(
++        c: &C,
++        needs_evals: impl FnOnce(&CircuitId) -> bool,
++    ) -> Result<IndexerState<F>> {
+         let _index_time = timing_span!("AHP::Index").entered();
+ 
+         let mut ics = {
+@@ -188,10 +200,13 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+         let non_zero_b_domain = EvaluationDomain::new(num_non_zero_b).ok_or(SynthesisError::PolyTooLarge)?;
+         let non_zero_c_domain = EvaluationDomain::new(num_non_zero_c).ok_or(SynthesisError::PolyTooLarge)?;
+ 
+-        let constraint_domain_elements = constraint_domain.elements().collect::<Vec<_>>();
+-        let variable_domain_elements = variable_domain.elements().collect::<Vec<_>>();
++        let id = Circuit::<F, SM>::hash(&index_info, &a, &b, &c)?;
++
++        // [z-stack] The evaluations can be left out.
++        let [a_arith, b_arith, c_arith] = if needs_evals(&id) {
++            let constraint_domain_elements = constraint_domain.elements().collect::<Vec<_>>();
++            let variable_domain_elements = variable_domain.elements().collect::<Vec<_>>();
+ 
+-        let [a_arith, b_arith, c_arith]: [_; 3] =
+             cfg_into_iter!([(&a, &non_zero_a_domain), (&b, &non_zero_b_domain), (&c, &non_zero_c_domain)])
+                 .map(|(matrix, non_zero_domain)| {
+                     matrix_evals(
+@@ -205,9 +220,10 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+                 })
+                 .collect::<Result<Vec<_>, _>>()?
+                 .try_into()
+-                .unwrap();
+-
+-        let id = Circuit::<F, SM>::hash(&index_info, &a, &b, &c)?;
++                .unwrap()
++        } else {
++            [non_zero_a_domain, non_zero_b_domain, non_zero_c_domain].map(MatrixEvals::empty)
++        };
+ 
+         Ok(IndexerState {
+             constraint_domain,
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/matrices.rs b/snarkvm-algorithms/src/snark/varuna/ahp/matrices.rs
-index 3fdacd1..665e07b 100644
+index 3fdacd1..d5af9e1 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/matrices.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/ahp/matrices.rs
-@@ -279,22 +279,10 @@ impl<F: PrimeField> MatrixArithmetization<F> {
+@@ -124,6 +124,16 @@ pub struct MatrixEvals<F: PrimeField> {
+ }
+ 
+ impl<F: PrimeField> MatrixEvals<F> {
++    /// [z-stack] What `Circuit::prune_row_col_evals` leaves where memory is short.
++    pub(crate) fn empty(domain: EvaluationDomain<F>) -> Self {
++        let evals = || {
++            let mut evals = EvaluationsOnDomain::from_vec_and_domain(vec![], domain);
++            evals.evaluations = vec![];
++            evals
++        };
++        Self { row: evals(), col: evals(), row_col: None, row_col_val: evals() }
++    }
++
+     pub(crate) fn evaluate(&self, lagrange_coefficients_at_point: &[F]) -> Result<[F; 4]> {
+         Ok([
+             self.row.evaluate_with_coeffs(lagrange_coefficients_at_point),
+@@ -279,22 +289,10 @@ impl<F: PrimeField> MatrixArithmetization<F> {
      }
  }
  
@@ -711,10 +826,10 @@ index d62364e..63da57e 100644
          let z_m_at_alpha_time = timing_span!("Compute z_m_at_alpha", matrix = %matrix_label).entered();
 diff --git a/snarkvm-algorithms/src/snark/varuna/known_keys.rs b/snarkvm-algorithms/src/snark/varuna/known_keys.rs
 new file mode 100644
-index 0000000..694eb02
+index 0000000..7cacf93
 --- /dev/null
 +++ b/snarkvm-algorithms/src/snark/varuna/known_keys.rs
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,43 @@
 +// Copyright (c) 2026 the z-stack contributors.
 +// SPDX-License-Identifier: Apache-2.0
 +
@@ -725,6 +840,7 @@ index 0000000..694eb02
 +//! resulting proof does not verify against the right key.
 +
 +use crate::snark::varuna::{CircuitId, CircuitVerifyingKey};
++use anyhow::{Result, ensure};
 +use snarkvm_curves::PairingEngine;
 +use snarkvm_utilities::{FromBytes, ToBytes};
 +
@@ -735,10 +851,21 @@ index 0000000..694eb02
 +
 +static KEYS: LazyLock<RwLock<HashMap<[u8; 32], Vec<u8>>>> = LazyLock::new(Default::default);
 +
-+/// Remembers `key` for the next set-up of its circuit.
-+pub fn insert<E: PairingEngine>(key: &CircuitVerifyingKey<E>) {
-+    let bytes = key.to_bytes_le().expect("a verifying key serializes");
-+    KEYS.write().unwrap().insert(key.id.0, bytes);
++/// Commitments in a verifying key: four for each of the three matrices.
++const COMMITMENTS: usize = 12;
++
++/// Remembers `key` for the next set-up of its circuit. The first key for a circuit stays.
++pub fn insert<E: PairingEngine>(key: &CircuitVerifyingKey<E>) -> Result<()> {
++    ensure!(key.circuit_commitments.len() == COMMITMENTS, "A verifying key has {COMMITMENTS} commitments");
++    let bytes = key.to_bytes_le()?;
++    KEYS.write().unwrap().entry(key.id.0).or_insert(bytes);
++    Ok(())
++}
++
++/// Whether [`get`] has a key for the circuit `id`.
++#[cfg(target_arch = "wasm32")]
++pub(super) fn contains(id: &CircuitId) -> bool {
++    KEYS.read().unwrap().contains_key(&id.0)
 +}
 +
 +/// The verifying key of the circuit `id`, if it is known.
@@ -761,7 +888,7 @@ index 4a7cd08..e00a1ac 100644
  pub use data_structures::*;
  
 diff --git a/snarkvm-algorithms/src/snark/varuna/varuna.rs b/snarkvm-algorithms/src/snark/varuna/varuna.rs
-index 62a293f..24f264a 100644
+index 62a293f..e113bed 100644
 --- a/snarkvm-algorithms/src/snark/varuna/varuna.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/varuna.rs
 @@ -86,7 +86,9 @@ impl<E: PairingEngine, FS: AlgebraicSponge<E::Fq, 2>, SM: SNARKMode> VarunaSNARK
@@ -795,3 +922,12 @@ index 62a293f..24f264a 100644
              let mut circuit_commitments = {
                  let _commit_time = timing_span!("Commit to index polynomials", circuit = %indexed_circuit.id).entered();
                  let setup_rng = None::<&mut dyn Rng>; // We do not randomize the commitments
+@@ -302,7 +317,7 @@ where
+     ) -> Result<bool> {
+         // Ensure the VerifyingKey encodes the expected circuit.
+         let circuit_id = &verifying_key.id;
+-        let state = AHPForR1CS::<E::Fr, SM>::index_helper(circuit)?;
++        let state = AHPForR1CS::<E::Fr, SM>::index_helper(circuit, |_| true)?;
+         if state.index_info != verifying_key.circuit_info {
+             bail!("Circuit info mismatch, expected {:?}, got {:?}", verifying_key.circuit_info, state.index_info);
+         }

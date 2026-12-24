@@ -383,6 +383,12 @@ impl<F: FftField> EvaluationDomain<F> {
 
     /// Computes the FFT and IFFT precomputations on the calling thread.
     pub(crate) fn precompute_serial(&self) -> (FFTPrecomputation<F>, IFFTPrecomputation<F>) {
+        // [z-stack] The vectorized transforms have tables of their own, so only shorter ones will ask for these.
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        if self.size() > aleo_accel::MIN_TRANSFORM && is_vectorized::<F, F>(self.size()) {
+            return Self::new(aleo_accel::MIN_TRANSFORM).expect("a small domain").precompute_serial();
+        }
+
         let half = self.size() / 2;
         let fft = FFTPrecomputation { roots: compute_powers_serial(half, self.group_gen), domain: *self };
         let ifft = IFFTPrecomputation { inverse_roots: compute_powers_serial(half, self.group_gen_inv), domain: *self };

@@ -60,7 +60,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
 
             index_info,
             id,
-        } = Self::index_helper(c).map_err(|e| anyhow!("{e:?}"))?;
+        } = Self::index_helper(c, Self::needs_evals).map_err(|e| anyhow!("{e:?}"))?;
 
         let (fft_precomputation, ifft_precomputation) = {
             let _fft_precomp_time = timing_span!("Precomputing roots of unity", circuit = %id).entered();
@@ -119,9 +119,21 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         ids.flat_map(move |id| matrices.iter().flat_map(move |matrix| Self::index_polynomial_labels_single(matrix, id)))
     }
 
+    /// [z-stack] Whether to evaluate the matrices of a circuit to prove with. Where memory is short, that is only for the
+    /// commitments of an unknown verifying key: see `Circuit::prune_row_col_evals`.
+    fn needs_evals(#[allow(unused)] id: &CircuitId) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        return !crate::snark::varuna::known_keys::contains(id);
+        #[cfg(not(target_arch = "wasm32"))]
+        true
+    }
+
     /// Generate the indexed circuit evaluations for this constraint system.
     /// Used by both the Prover and Verifier
-    pub(crate) fn index_helper<C: ConstraintSynthesizer<F>>(c: &C) -> Result<IndexerState<F>> {
+    pub(crate) fn index_helper<C: ConstraintSynthesizer<F>>(
+        c: &C,
+        needs_evals: impl FnOnce(&CircuitId) -> bool,
+    ) -> Result<IndexerState<F>> {
         let _index_time = timing_span!("AHP::Index").entered();
 
         let mut ics = {
@@ -188,10 +200,13 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         let non_zero_b_domain = EvaluationDomain::new(num_non_zero_b).ok_or(SynthesisError::PolyTooLarge)?;
         let non_zero_c_domain = EvaluationDomain::new(num_non_zero_c).ok_or(SynthesisError::PolyTooLarge)?;
 
-        let constraint_domain_elements = constraint_domain.elements().collect::<Vec<_>>();
-        let variable_domain_elements = variable_domain.elements().collect::<Vec<_>>();
+        let id = Circuit::<F, SM>::hash(&index_info, &a, &b, &c)?;
 
-        let [a_arith, b_arith, c_arith]: [_; 3] =
+        // [z-stack] The evaluations can be left out.
+        let [a_arith, b_arith, c_arith] = if needs_evals(&id) {
+            let constraint_domain_elements = constraint_domain.elements().collect::<Vec<_>>();
+            let variable_domain_elements = variable_domain.elements().collect::<Vec<_>>();
+
             cfg_into_iter!([(&a, &non_zero_a_domain), (&b, &non_zero_b_domain), (&c, &non_zero_c_domain)])
                 .map(|(matrix, non_zero_domain)| {
                     matrix_evals(
@@ -205,9 +220,10 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
                 })
                 .collect::<Result<Vec<_>, _>>()?
                 .try_into()
-                .unwrap();
-
-        let id = Circuit::<F, SM>::hash(&index_info, &a, &b, &c)?;
+                .unwrap()
+        } else {
+            [non_zero_a_domain, non_zero_b_domain, non_zero_c_domain].map(MatrixEvals::empty)
+        };
 
         Ok(IndexerState {
             constraint_domain,

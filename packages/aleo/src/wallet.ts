@@ -66,6 +66,8 @@ export interface AleoWallet {
     records?: readonly AleoUsdcxTokenRecord[];
     signal?: AbortSignal;
     beforeSubmit?: UsdcxBeforeSubmit;
+    /** See {@link executeUsdcxTransfer}. */
+    maySubmit?: () => boolean;
     onScannerRegistered?: (uuid: string) => void;
     onProgress?: (progress: UsdcxTransferProgress) => void;
   }): Promise<UsdcxTransferResult>;
@@ -76,6 +78,8 @@ export interface AleoWallet {
     local?: AleoLocalProving;
     signal?: AbortSignal;
     beforeSubmit?: UsdcxBeforeSubmit;
+    /** See {@link executeUsdcxTransfer}. */
+    maySubmit?: () => boolean;
     onProgress?: (progress: UsdcxTransferProgress) => void;
   }): Promise<UsdcxTransferResult>;
   /** Consolidates two private Token records into one via `usdcx_stablecoin.aleo/join`. */
@@ -86,6 +90,8 @@ export interface AleoWallet {
     local?: AleoLocalProving;
     signal?: AbortSignal;
     beforeSubmit?: UsdcxBeforeSubmit;
+    /** See {@link executeUsdcxTransfer}. */
+    maySubmit?: () => boolean;
     onProgress?: (progress: UsdcxTransferProgress) => void;
   }): Promise<{ transactionId: string; combinedAmount: bigint; explorerUrl: string }>;
   /** Revokes any active remote scanner registration. */
@@ -111,7 +117,11 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
 
   let cachedSdk: Promise<ProvableSdkModule> | null = null;
   let cachedAddress: string | undefined = options.cachedAddress;
-  let cachedScanner: { viewKey: string; instance: AleoRecordScanner } | null = null;
+  let cachedScanner: {
+    viewKey: string;
+    instance: AleoRecordScanner;
+    listeners: Set<(uuid: string) => void>;
+  } | null = null;
 
   async function getSdk(): Promise<ProvableSdkModule> {
     if (!cachedSdk) {
@@ -130,6 +140,31 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
     const account = await deriveAleoAccountWithSdk(mnemonic, sdk, options.derivation);
     cachedAddress = account.address;
     return fn(account, sdk);
+  }
+
+  /** One for each view key, so that {@link AleoWallet.revokeScanner} covers every registration made here. */
+  function scannerFor(
+    account: AleoDerivedAccount,
+    sdk: ProvableSdkModule,
+    onRegistered?: (uuid: string) => void,
+  ): AleoRecordScanner {
+    if (!cachedScanner || cachedScanner.viewKey !== account.viewKey) {
+      const listeners = new Set<(uuid: string) => void>();
+      const instance = new AleoRecordScanner({
+        sdk,
+        network,
+        viewKey: account.viewKey,
+        onRegistered: (uuid) => listeners.forEach((listener) => listener(uuid)),
+      });
+      cachedScanner = { viewKey: account.viewKey, instance, listeners };
+    }
+    const { instance, listeners } = cachedScanner;
+    if (onRegistered) {
+      const uuid = instance.getUuid();
+      if (uuid) onRegistered(uuid);
+      listeners.add(onRegistered);
+    }
+    return instance;
   }
 
   return {
@@ -166,21 +201,8 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
           .then((value) => ({ ok: true as const, value }))
           .catch((error) => ({ ok: false as const, error }));
 
-        if (!cachedScanner || cachedScanner.viewKey !== account.viewKey) {
-          cachedScanner = {
-            viewKey: account.viewKey,
-            instance: new AleoRecordScanner({
-              sdk,
-              network,
-              viewKey: account.viewKey,
-              onRegistered: opts.onRegistered,
-            }),
-          };
-        } else if (opts.onRegistered && cachedScanner.instance.getUuid()) {
-          opts.onRegistered(cachedScanner.instance.getUuid()!);
-        }
-
-        const records = await cachedScanner.instance.findUnspentUsdcxRecords(
+        const scanner = scannerFor(account, sdk, opts.onRegistered);
+        const records = await scanner.findUnspentUsdcxRecords(
           network.usdcxProgram,
           {
             waitForSync: opts.waitForSync ?? true,
@@ -200,12 +222,13 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
           totalUsdcx: publicUsdcx + privateUsdcx,
           records,
           privateScanned: true,
-          scannerUuid: cachedScanner.instance.getUuid(),
+          scannerUuid: scanner.getUuid(),
         };
       });
     },
 
     async transferUsdcx(params): Promise<UsdcxTransferResult> {
+      const spends = params.mode === "private" || params.mode === "unshield";
       return withDerivedAccount((account, sdk) =>
         executeUsdcxTransfer({
           sdk,
@@ -217,8 +240,10 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
           useFeeMaster: params.useFeeMaster,
           local: params.local,
           records: params.records,
+          scanner: spends && !params.records ? scannerFor(account, sdk, params.onScannerRegistered) : undefined,
           signal: params.signal,
           beforeSubmit: params.beforeSubmit,
+          maySubmit: params.maySubmit,
           onScannerRegistered: params.onScannerRegistered,
           onProgress: params.onProgress,
         }),
@@ -238,6 +263,7 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
           local: params.local,
           signal: params.signal,
           beforeSubmit: params.beforeSubmit,
+          maySubmit: params.maySubmit,
           onProgress: params.onProgress,
         }),
       );
@@ -255,6 +281,7 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
           local: params.local,
           signal: params.signal,
           beforeSubmit: params.beforeSubmit,
+          maySubmit: params.maySubmit,
           onProgress: params.onProgress,
         }),
       );

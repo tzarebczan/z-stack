@@ -124,6 +124,16 @@ pub struct MatrixEvals<F: PrimeField> {
 }
 
 impl<F: PrimeField> MatrixEvals<F> {
+    /// [z-stack] What `Circuit::prune_row_col_evals` leaves where memory is short.
+    pub(crate) fn empty(domain: EvaluationDomain<F>) -> Self {
+        let evals = || {
+            let mut evals = EvaluationsOnDomain::from_vec_and_domain(vec![], domain);
+            evals.evaluations = vec![];
+            evals
+        };
+        Self { row: evals(), col: evals(), row_col: None, row_col_val: evals() }
+    }
+
     pub(crate) fn evaluate(&self, lagrange_coefficients_at_point: &[F]) -> Result<[F; 4]> {
         Ok([
             self.row.evaluate_with_coeffs(lagrange_coefficients_at_point),

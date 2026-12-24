@@ -8,6 +8,7 @@
 //! resulting proof does not verify against the right key.
 
 use crate::snark::varuna::{CircuitId, CircuitVerifyingKey};
+use anyhow::{Result, ensure};
 use snarkvm_curves::PairingEngine;
 use snarkvm_utilities::{FromBytes, ToBytes};
 
@@ -18,10 +19,21 @@ use std::{
 
 static KEYS: LazyLock<RwLock<HashMap<[u8; 32], Vec<u8>>>> = LazyLock::new(Default::default);
 
-/// Remembers `key` for the next set-up of its circuit.
-pub fn insert<E: PairingEngine>(key: &CircuitVerifyingKey<E>) {
-    let bytes = key.to_bytes_le().expect("a verifying key serializes");
-    KEYS.write().unwrap().insert(key.id.0, bytes);
+/// Commitments in a verifying key: four for each of the three matrices.
+const COMMITMENTS: usize = 12;
+
+/// Remembers `key` for the next set-up of its circuit. The first key for a circuit stays.
+pub fn insert<E: PairingEngine>(key: &CircuitVerifyingKey<E>) -> Result<()> {
+    ensure!(key.circuit_commitments.len() == COMMITMENTS, "A verifying key has {COMMITMENTS} commitments");
+    let bytes = key.to_bytes_le()?;
+    KEYS.write().unwrap().entry(key.id.0).or_insert(bytes);
+    Ok(())
+}
+
+/// Whether [`get`] has a key for the circuit `id`.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn contains(id: &CircuitId) -> bool {
+    KEYS.read().unwrap().contains_key(&id.0)
 }
 
 /// The verifying key of the circuit `id`, if it is known.

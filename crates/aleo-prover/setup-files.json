@@ -1,0 +1,9 @@
+[
+  { "name": "powers-of-beta-16.usrs.84631bc", "size": 3145736, "exponent": 16 },
+  { "name": "powers-of-beta-17.usrs.7c27308", "size": 6291464, "exponent": 17 },
+  { "name": "powers-of-beta-18.usrs.7a12bcb", "size": 12582920, "exponent": 18 },
+  { "name": "powers-of-beta-19.usrs.e535d44", "size": 25165832, "exponent": 19 },
+  { "name": "shifted-powers-of-beta-17.usrs.2025178", "size": 6291464, "exponent": 17 },
+  { "name": "shifted-powers-of-beta-18.usrs.9a1859e", "size": 12582920, "exponent": 18 },
+  { "name": "shifted-powers-of-beta-19.usrs.662e343", "size": 25165832, "exponent": 19 }
+]

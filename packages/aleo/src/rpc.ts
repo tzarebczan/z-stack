@@ -10,11 +10,26 @@ import {
 } from "./network";
 import type { AleoProgramSource } from "./prover-protocol";
 
-/** Attempts at broadcasting one transaction. */
+/** Attempts at broadcasting one transaction, and how long each may take. */
 const BROADCAST_ATTEMPTS = 3;
+const BROADCAST_MS = 30_000;
 /** Answers that mean the network looked at a transaction and refused it. */
 const DEFINITE_REFUSALS = new Set([400, 401, 403, 404, 405, 413, 422]);
 const MAX_PROGRAMS = 32;
+
+/** Waits, but not once `signal` is aborted. */
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    if (signal?.aborted) done();
+    else signal?.addEventListener("abort", done, { once: true });
+  });
+}
 
 function importsOf(source: string): string[] {
   return Array.from(source.matchAll(/^\s*import\s+([a-z][a-z0-9_]*\.aleo)\s*;/gm), (match) => match[1]!);
@@ -297,38 +312,6 @@ export class AleoRpcClient {
     return sorted;
   }
 
-  /**
-   * The verifying key a program was deployed with for one of its functions, or `null` if the network does not say.
-   * Proving works without it, but takes several times as long the first time.
-   */
-  async getVerifyingKey(
-    programId: string,
-    functionName: string,
-    signal?: AbortSignal,
-  ): Promise<string | null> {
-    return aleoOperation(async () => {
-      const id = await fetchJsonOrNull<string>(
-        this.url(`/find/transactionID/deployment/${encodeURIComponent(programId)}`),
-        this.fetchFn,
-        signal,
-      );
-      if (typeof id !== "string" || !/^at1[a-z0-9]{58}$/.test(id)) return null;
-      const transaction = await fetchJsonOrNull<{ deployment?: { verifying_keys?: unknown } }>(
-        this.url(`/transaction/${id}`),
-        this.fetchFn,
-        signal,
-      );
-      const keys = transaction?.deployment?.verifying_keys;
-      if (!Array.isArray(keys)) return null;
-      for (const entry of keys as unknown[]) {
-        if (!Array.isArray(entry) || entry[0] !== functionName || !Array.isArray(entry[1])) continue;
-        const key: unknown = entry[1][0];
-        return typeof key === "string" && key.startsWith("verifier1") ? key : null;
-      }
-      return null;
-    });
-  }
-
   /** The paths from records' commitments to the latest state root, in the given order. */
   async getStatePaths(commitments: readonly string[], signal?: AbortSignal): Promise<string[]> {
     return aleoOperation(async () => {
@@ -364,28 +347,56 @@ export class AleoRpcClient {
   /**
    * Broadcasts a proven transaction. Sending the same one again is harmless, so a lost answer is retried.
    *
-   * Throws `broadcast_failed` only if the network definitely refused it, and otherwise `submission_unknown`. Both carry
-   * the transaction's ID.
+   * Throws `broadcast_failed` only if the network definitely did not take it, and otherwise `submission_unknown`. Both
+   * carry the transaction's ID.
+   *
+   * @param options.mayContinue Asked before every attempt. Once it says no, or `signal` is aborted, nothing more is sent.
    */
-  async broadcastTransaction(transaction: string, transactionId: string): Promise<void> {
+  async broadcastTransaction(
+    transaction: string,
+    transactionId: string,
+    options: { signal?: AbortSignal; mayContinue?: () => boolean } = {},
+  ): Promise<void> {
+    const { signal, mayContinue } = options;
+    const stopped = () => signal?.aborted === true || mayContinue?.() === false;
     let failure: unknown;
     let seen = false;
     for (let attempt = 0; attempt < BROADCAST_ATTEMPTS; attempt++) {
-      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** (attempt - 1)));
+      if (attempt > 0) await pause(1000 * 2 ** (attempt - 1), signal);
+      if (stopped()) {
+        if (seen) break;
+        throw new AleoError("cancelled", failure);
+      }
       let response: Response;
+      let body: string;
+      const timeout = new AbortController();
+      const abort = () => timeout.abort();
+      const timer = setTimeout(abort, BROADCAST_MS);
+      signal?.addEventListener("abort", abort, { once: true });
       try {
         response = await this.fetchFn(this.url("/transaction/broadcast"), {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "application/json" },
           body: transaction,
+          signal: timeout.signal,
         });
+        body = await response.text();
       } catch (error) {
         failure = error;
         seen = true;
         continue;
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
       }
-      if (response.ok) return;
-      const detail = (await response.text().catch(() => "")).slice(0, 300);
+      if (response.ok) {
+        // The network answers with the ID. Any other answer may come from something in between.
+        if (body.trim().replace(/^"|"$/g, "") === transactionId) return;
+        failure = `HTTP ${response.status} without the transaction's ID`;
+        seen = true;
+        continue;
+      }
+      const detail = body.slice(0, 300);
       failure = `HTTP ${response.status}: ${detail}`;
       if (DEFINITE_REFUSALS.has(response.status)) {
         // An earlier attempt may have got through, which makes this one a duplicate.

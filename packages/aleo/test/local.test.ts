@@ -1,15 +1,20 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { describe, it } from "node:test";
 import {
   AleoError,
   AleoRpcClient,
   aleoLocalProvingObstacle,
   aleoProvingThreads,
+  ALEO_TESTNET,
   createAleoLocalProver,
   executeUsdcxTransfer,
   joinUsdcxRecords,
+  prepareUsdcxTransfer,
+  USDCX_PROGRAMS,
   type AleoFeePayer,
   type AleoLocalProver,
+  type AleoProgramPin,
   type AleoProofRequest,
   type AleoUsdcxTokenRecord,
   type ProvableSdkModule,
@@ -19,7 +24,6 @@ import {
 const SENDER = "aleo1rhgdu77hgyqd3xjj8ucu3jj9r2krwz6mnzyd80gncr5fxcwlh5rsvzp9px";
 const RECIPIENT = "aleo1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq3ljyzc";
 const TRANSACTION = `at1${"q".repeat(58)}`;
-const DEPLOYMENT = `at1${"p".repeat(58)}`;
 const STATE_ROOT = `sr1${"z".repeat(58)}`;
 const account = { privateKey: "APrivateKey1secret", viewKey: "AViewKey1secret", address: SENDER } as never;
 const PROGRAMS: Record<string, string> = {
@@ -28,6 +32,14 @@ const PROGRAMS: Record<string, string> = {
   "usdcx_freezelist.aleo": "import merkle_tree.aleo;\nprogram usdcx_freezelist.aleo;\n",
   "merkle_tree.aleo": "program merkle_tree.aleo;\n",
 };
+
+const programs: Record<string, AleoProgramPin> = Object.fromEntries(
+  Object.entries(PROGRAMS).map(([id, source]) => {
+    const sha256 = createHash("sha256").update(source).digest("hex");
+    return [id, { ...USDCX_PROGRAMS[id]!, edition: 1, sha256 }];
+  }),
+);
+const verifyingKeys = Object.values(programs["usdcx_stablecoin.aleo"]!.functions).map((pin) => pin.verifyingKey);
 
 /** A call that itself makes one in another program. */
 const transitionsOf = (name: string) => [
@@ -51,15 +63,6 @@ function network(answers: Record<string, () => Answer> = {}) {
     if (program) return json(program[2] ? 1 : PROGRAMS[program[1]!]);
     if (path.includes("/mapping/balances/")) return json("10000000u128");
     if (path.includes("/mapping/account/")) return json("5000u64");
-    if (path.startsWith("/find/transactionID/deployment/")) return json(DEPLOYMENT);
-    if (path === `/transaction/${DEPLOYMENT}`) {
-      const keys = [
-        ["join", ["verifier1join", "certificate1"]],
-        ["transfer_public", ["verifier1public", "certificate1"]],
-        ["check", ["verifier1check", "certificate1"]],
-      ];
-      return json({ type: "deploy", deployment: { verifying_keys: keys } });
-    }
     if (path === "/block/height/latest") return json(22_500_000);
     if (path === "/stateRoot/latest") return json(STATE_ROOT);
     if (path.startsWith("/statePaths?")) return json(["path1a", "path1b"]);
@@ -98,9 +101,15 @@ function sdk() {
 function prover(commitments: string[] = []) {
   const proofs: AleoProofRequest[] = [];
   const loaded: Array<{ sources: string[]; keys: readonly string[] }> = [];
+  /** What was prepared, and whether the memory is kept. */
+  const prepared: unknown[] = [];
+  const exponents: unknown[] = [];
+  let keepers = 0;
   const instance: AleoLocalProver = {
-    async warmUp(onProgress) {
+    async warmUp({ onProgress, setupExponent } = {}) {
+      exponents.push(setupExponent);
       onProgress?.({ stage: "downloading", loadedBytes: 1, totalBytes: 2 });
+      return { threads: 2, gpu: false };
     },
     async load(programs, keys = []) {
       loaded.push({ sources: programs.map((program) => program.source), keys });
@@ -112,12 +121,16 @@ function prover(commitments: string[] = []) {
       proofs.push(request);
       return JSON.stringify({ type: "execute", id: TRANSACTION });
     },
-    async verifyingKey() {
-      return "verifier1computed";
+    async prepare(circuit) {
+      prepared.push(circuit);
+    },
+    keep() {
+      keepers++;
+      return () => void keepers--;
     },
     dispose() {},
   };
-  return { instance, proofs, loaded };
+  return { instance, proofs, loaded, prepared, exponents, kept: () => keepers > 0 };
 }
 
 const send = (
@@ -136,7 +149,7 @@ describe("proving USDCx transfers on this device", () => {
   it("lets a sponsor pay without showing it anything private", async () => {
     const { requests, rpc } = network();
     const { module, authorizations } = sdk();
-    const { instance, proofs, loaded } = prover();
+    const { instance, proofs, loaded, exponents, kept } = prover();
     const asked: unknown[] = [];
     const feePayer: AleoFeePayer = {
       kind: "sponsor",
@@ -150,7 +163,7 @@ describe("proving USDCx transfers on this device", () => {
     const result = await send({
       sdk: module,
       rpc,
-      local: { prover: instance, feePayer },
+      local: { prover: instance, feePayer, programs },
       beforeSubmit: (submission) => {
         assert.ok(!requests.some(({ method }) => method === "POST"));
         submissions.push(submission);
@@ -167,7 +180,6 @@ describe("proving USDCx transfers on this device", () => {
     assert.equal(proofs[0]!.height, 22_500_000);
     // Imports come first, and the program built into the prover not at all.
     const order = ["merkle_tree.aleo", "usdcx_freezelist.aleo", "usdcx_stablecoin.aleo"];
-    const verifyingKeys = ["verifier1check", "verifier1public"];
     assert.deepEqual(loaded[0], { sources: order.map((id) => PROGRAMS[id]), keys: verifyingKeys });
     assert.equal(authorizations[0]!.functionName, "transfer_public");
     assert.deepEqual(Object.keys(authorizations[0]!.programImports as object), order.slice(0, 2));
@@ -176,6 +188,8 @@ describe("proving USDCx transfers on this device", () => {
     assert.ok(stages.includes("downloading"));
     const broadcast = requests.filter(({ method }) => method === "POST");
     assert.deepEqual(broadcast.map(({ path }) => path), ["/transaction/broadcast"]);
+    assert.deepEqual(exponents, [16]);
+    assert.ok(!kept());
     // No request reveals a key.
     assert.ok(!JSON.stringify(requests).includes("secret"));
   });
@@ -183,7 +197,7 @@ describe("proving USDCx transfers on this device", () => {
   it("pays from the sender's public ALEO, and says so when there is not enough", async () => {
     const { module, fees } = sdk();
     const { instance, proofs } = prover();
-    const local = { prover: instance, feePayer: { kind: "self" } } as const;
+    const local = { prover: instance, feePayer: { kind: "self" }, programs } as const;
     await send({ sdk: module, rpc: network().rpc, local });
     assert.equal(fees[0]!.deploymentOrExecutionId, "7field");
     assert.equal(Math.floor(fees[0]!.baseFeeCredits * 1_000_000), 4199);
@@ -194,37 +208,74 @@ describe("proving USDCx transfers on this device", () => {
     assert.equal(proofs.length, 1);
   });
 
-  it("proves that spent records exist, and remembers verifying keys", async () => {
+  it("proves that spent records exist", async () => {
     const { requests, rpc } = network();
-    const { instance, proofs, loaded } = prover(["11field", "12field"]);
-    const store = new Map<string, string>();
-    const keys = {
-      get: async (id: string) => store.get(id),
-      set: async (id: string, key: string) => void store.set(id, key),
-    };
+    const { instance, proofs, exponents } = prover(["11field", "12field"]);
     const record = { amount: 1n, recordPlaintext: "{ secret }" } as unknown as AleoUsdcxTokenRecord;
-    const join = () =>
-      joinUsdcxRecords({
-        sdk: sdk().module,
-        rpc,
-        account,
-        firstRecord: record,
-        secondRecord: record,
-        local: { prover: instance, feePayer: { kind: "self" }, keys },
-      });
-    await join();
+    await joinUsdcxRecords({
+      sdk: sdk().module,
+      rpc,
+      account,
+      firstRecord: record,
+      secondRecord: record,
+      local: { prover: instance, feePayer: { kind: "self" }, programs },
+    });
     assert.ok(requests.some(({ path }) => path === "/statePaths?commitments=11field,12field"));
     assert.deepEqual(proofs[0]!.statePaths, ["path1a", "path1b"]);
     assert.equal(proofs[0]!.stateRoot, undefined);
-    assert.deepEqual([...store], [
-      ["mainnet/merkle_tree.aleo/1/check", "verifier1computed"],
-      ["mainnet/usdcx_stablecoin.aleo/1/join", "verifier1computed"],
-    ]);
+    assert.deepEqual(exponents, [19]);
+  });
 
-    requests.length = 0;
-    await join();
-    assert.deepEqual(loaded.at(-1)!.keys, ["verifier1computed", "verifier1computed"]);
-    assert.ok(!requests.some(({ path }) => path.startsWith("/find/")));
+  it("proves only with the programs it was reviewed with, and only for mainnet", async () => {
+    const { module, authorizations } = sdk();
+    const { instance } = prover();
+    const local = { prover: instance, feePayer: { kind: "self" } } as const;
+    const id = "merkle_tree.aleo";
+    const others = [{ sha256: "00" }, { edition: 2 }].map((change) => ({ ...programs, [id]: { ...programs[id]!, ...change } }));
+    const { [id]: _, ...unknown } = programs;
+    for (const pins of [undefined, ...others, unknown]) {
+      const attempt = send({ sdk: module, rpc: network().rpc, local: { ...local, programs: pins } });
+      await assert.rejects(attempt, failsWith("unsupported_program"));
+    }
+    assert.equal(authorizations.length, 0);
+
+    const testnet = new AleoRpcClient({ network: ALEO_TESTNET, fetch: () => assert.fail("a request was sent") });
+    const attempt = send({ sdk: module, rpc: testnet, local: { ...local, programs } });
+    await assert.rejects(attempt, failsWith("local_proving_unavailable"));
+  });
+
+  it("prepares a transfer ahead, and stops when it is no longer wanted", async () => {
+    const { requests, rpc } = network();
+    const { instance, proofs, loaded, prepared, kept } = prover();
+    const local = { prover: instance, programs };
+    const open = new AbortController();
+    await prepareUsdcxTransfer({ rpc, mode: "public", local, signal: open.signal });
+    const [fee, transfer] = [
+      { program: "credits.aleo", function: "fee_public" },
+      { program: "usdcx_stablecoin.aleo", function: "transfer_public" },
+    ];
+    assert.deepEqual(prepared, [fee, transfer]);
+    assert.equal(loaded.length, 1);
+    assert.equal(proofs.length, 0);
+    assert.ok(!requests.some(({ path, method }) => method === "POST" || path.includes(SENDER)));
+    assert.ok(kept());
+    open.abort();
+    assert.ok(!kept());
+
+    // Spending a record takes another proof. Closing the form skips what has not begun.
+    prepared.length = 0;
+    const closing = new AbortController();
+    const prepare = async (circuit: unknown) => {
+      prepared.push(circuit);
+      closing.abort();
+    };
+    const spending = { rpc, mode: "private", signal: closing.signal } as const;
+    await assert.rejects(
+      prepareUsdcxTransfer({ ...spending, local: { prover: { ...instance, prepare }, programs } }),
+      failsWith("cancelled"),
+    );
+    assert.deepEqual(prepared, ["inclusion"]);
+    assert.ok(!kept());
   });
 
   it("sends nothing when a sponsor refuses, a proof fails or the caller objects", async () => {
@@ -245,7 +296,7 @@ describe("proving USDCx transfers on this device", () => {
       },
     };
     const attempt = (prover: AleoLocalProver, feePayer: AleoFeePayer, beforeSubmit?: () => void) =>
-      send({ sdk: module, rpc, local: { prover, feePayer }, beforeSubmit });
+      send({ sdk: module, rpc, local: { prover, feePayer, programs }, beforeSubmit });
     await assert.rejects(attempt(instance, refusing), failsWith("fee_sponsor_unavailable"));
     await assert.rejects(attempt(failing, self), failsWith("local_proving_failed"));
     await assert.rejects(
@@ -260,7 +311,7 @@ describe("proving USDCx transfers on this device", () => {
   it("rebroadcasts the same transaction, and never calls a possible success a failure", async () => {
     const { module } = sdk();
     const { instance, proofs } = prover();
-    const local = { prover: instance, feePayer: { kind: "self" } } as const;
+    const local = { prover: instance, feePayer: { kind: "self" }, programs } as const;
     const broadcasting = (...answers: Answer[]) => {
       const { requests, rpc } = network({ "/transaction/broadcast": () => answers.shift()! });
       return { sent: () => requests.filter(({ method }) => method === "POST"), result: send({ sdk: module, rpc, local }) };
@@ -278,6 +329,45 @@ describe("proving USDCx transfers on this device", () => {
     // The lost first attempt may be why the second is refused.
     const uncertain = broadcasting(new Error("reset"), new Response("duplicate", { status: 422 }));
     await assert.rejects(uncertain.result, failsWith("submission_unknown", TRANSACTION));
+
+    // A node that answers with another ID did something else.
+    const wrong = () => new Response(`"at1${"p".repeat(58)}"`);
+    const other = broadcasting(wrong(), wrong(), wrong());
+    await assert.rejects(other.result, failsWith("submission_unknown", TRANSACTION));
+  });
+
+  it("stops when it may no longer submit, but not once it has", async () => {
+    const { module } = sdk();
+    const { instance } = prover();
+    const local = { prover: instance, feePayer: { kind: "self" }, programs } as const;
+    let allowed = true;
+    const before = network();
+    const stopped = send({
+      sdk: module,
+      rpc: before.rpc,
+      local,
+      maySubmit: () => allowed,
+      beforeSubmit: () => void (allowed = false),
+    });
+    await assert.rejects(stopped, failsWith("cancelled"));
+    assert.ok(!before.requests.some(({ method }) => method === "POST"));
+
+    allowed = true;
+    const lost = network({
+      "/transaction/broadcast": () => {
+        allowed = false;
+        return new Error("reset");
+      },
+    });
+    const uncertain = send({ sdk: module, rpc: lost.rpc, local, maySubmit: () => allowed });
+    await assert.rejects(uncertain, failsWith("submission_unknown", TRANSACTION));
+    assert.equal(lost.requests.filter(({ method }) => method === "POST").length, 1);
+
+    // A listener's mistake is not the transaction's.
+    const onProgress = ({ stage }: { stage: string }) => {
+      if (stage === "submitted") throw new Error("listener");
+    };
+    assert.equal((await send({ sdk: module, rpc: network().rpc, local, onProgress })).transactionId, TRANSACTION);
   });
 });
 
@@ -326,6 +416,88 @@ describe("the prover's worker", () => {
 
     await local.load([program]);
     assert.deepEqual(FakeWorker.all[1]!.calls.map(({ call }) => call), ["start", "load"]);
+    local.dispose();
+  });
+
+  it("fetches the files for larger circuits only when they are needed", async () => {
+    const local = create(() => ({ result: "done" }));
+    await local.warmUp({ setupExponent: 16 });
+    await local.warmUp({ setupExponent: 16 });
+    await local.warmUp({ setupExponent: 19 });
+    await local.warmUp({ setupExponent: 17 });
+    const [worker] = FakeWorker.all;
+    assert.deepEqual(worker!.calls.map(({ call }) => call), ["start", "setup"]);
+    assert.equal((worker!.calls[0] as never as { options: { setupExponent: number } }).options.setupExponent, 16);
+    assert.equal((worker!.calls[1] as never as { setupExponent: number }).setupExponent, 19);
+    local.dispose();
+  });
+
+  it("runs calls in turn, skips cancelled ones and replaces a module that trapped", async () => {
+    const local = create(({ call }) => (call === "start" ? { result: null } : undefined));
+    await local.warmUp();
+    const [worker] = FakeWorker.all;
+    const cancel = new AbortController();
+    const first = local.quote("a", 1);
+    const second = local.quote("b", 1, { signal: cancel.signal });
+    const third = local.quote("c", 1);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(worker!.calls.length, 2);
+    cancel.abort();
+    await assert.rejects(second, failsWith("cancelled"));
+    worker!.onmessage!({ data: { id: 1, error: "no such function", fatal: false } });
+    await assert.rejects(first, failsWith("local_proving_failed"));
+    assert.equal(worker!.calls.length, 3);
+    assert.ok(!worker!.terminated);
+    worker!.onmessage!({ data: { id: 2, error: "unreachable", fatal: true } });
+    await assert.rejects(third, failsWith("local_proving_failed"));
+    assert.ok(worker!.terminated);
+    await local.warmUp();
+    assert.equal(FakeWorker.all.length, 2);
+    local.dispose();
+  });
+
+  it("gives up on a worker that says nothing", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const local = create(() => undefined);
+    const start = local.warmUp();
+    t.mock.timers.tick(119_000);
+    FakeWorker.all[0]!.onmessage!({ data: { id: 0, progress: { stage: "downloading" } } });
+    t.mock.timers.tick(119_000);
+    assert.ok(!FakeWorker.all[0]!.terminated);
+    t.mock.timers.tick(2_000);
+    await assert.rejects(start, failsWith("local_proving_unavailable"));
+    assert.ok(FakeWorker.all[0]!.terminated);
+  });
+
+  it("keeps its memory while asked to", async () => {
+    const local = create(() => ({ result: "done" }), 5);
+    const [first, second] = [local.keep(), local.keep()];
+    await local.warmUp();
+    first();
+    first();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(!FakeWorker.all[0]!.terminated);
+    second();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(FakeWorker.all[0]!.terminated);
+  });
+
+  it("shares a start, its progress and not its cancellation", async () => {
+    const local = create(() => undefined);
+    const ahead = local.warmUp();
+    const [worker] = FakeWorker.all;
+    const progress = { stage: "downloading", loadedBytes: 1, totalBytes: 2 };
+    worker!.onmessage!({ data: { id: 0, progress } });
+    const seen: unknown[] = [];
+    const cancel = new AbortController();
+    const waiting = local.warmUp({ onProgress: (step) => seen.push(step), signal: cancel.signal });
+    worker!.onmessage!({ data: { id: 0, progress: { ...progress, loadedBytes: 2 } } });
+    cancel.abort();
+    await assert.rejects(waiting, failsWith("cancelled"));
+    assert.deepEqual(seen, [progress, { ...progress, loadedBytes: 2 }]);
+    assert.ok(!worker!.terminated);
+    worker!.onmessage!({ data: { id: 0, result: { threads: 2, gpu: false } } });
+    assert.deepEqual(await ahead, { threads: 2, gpu: false });
     local.dispose();
   });
 

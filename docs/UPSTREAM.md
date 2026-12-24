@@ -178,7 +178,7 @@ Zakura crates. Baseline: published 5.1.0 archives from `ProvableHQ/snarkVM` at
 | --- | --- | --- |
 | `snarkvm-fields` | `fp_256.rs`, `fp_384.rs`, `wasm32.rs`, `lib.rs` | wasm32 Montgomery multiplication with 64-bit products |
 | `snarkvm-algorithms` | `msm/variable_base`, `fft/{domain,mod,wasm32}.rs` | hands large multi-scalar multiplications and transforms to `aleo-accel` on wasm32 |
-| `snarkvm-algorithms` | `snark/varuna/{known_keys,varuna,mod}.rs`, `ahp/indexer/circuit_info.rs` | derives a proving key from the setup and a known verifying key, which it checks the circuit against |
+| `snarkvm-algorithms` | `snark/varuna/{known_keys,varuna,mod}.rs`, `ahp/indexer/circuit_info.rs` | derives a proving key from the setup and a known verifying key, which it checks the circuit against; without the matrix evaluations that only the missing key's commitments need |
 | `snarkvm-algorithms` | `large_jobs.rs`, `polycommit/sonic_pc`, `ahp/{matrices,indexer,prover}` | computes large polynomials when needed and runs large jobs in turn on wasm32, for memory |
 
 Changes that affect results only through speed or memory are gated on wasm32 where a native build has no use for them.

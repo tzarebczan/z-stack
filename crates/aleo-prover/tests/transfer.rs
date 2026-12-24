@@ -1,6 +1,6 @@
 //! Proves the fixture natively. Needs the setup files that `scripts/fetch-aleo-setup.mjs` caches, and skips without them.
 
-use aleo_prover::{Ledger, N, Prover};
+use aleo_prover::{Ledger, MAX_EXPONENT, N, Prover, SetupFile};
 use snarkvm_console::{account::PrivateKey, network::prelude::*, program::StatePath};
 use snarkvm_synthesizer_process::Authorization;
 use std::{path::PathBuf, time::Instant};
@@ -11,17 +11,54 @@ fn setup_directory() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("setup"))
 }
 
-#[test]
-fn proves_a_sponsored_private_transfer() {
-    let mut prover = Prover::new().unwrap();
-    for file in prover.missing_setup_files().unwrap() {
+/// Continuous integration fetches the files, so there it is an error that they are missing.
+fn add_setup(prover: &Prover, files: Vec<SetupFile>) -> bool {
+    for file in files {
         let Ok(bytes) = std::fs::read(setup_directory().join(&file.name)) else {
+            assert!(std::env::var_os("CI").is_none(), "no {}", file.name);
             eprintln!("skipped: no {}", file.name);
-            return;
+            return false;
         };
         prover.add_setup_file(&file.name, &bytes).unwrap();
     }
-    assert!(prover.missing_setup_files().unwrap().is_empty());
+    true
+}
+
+/// The browser relies on these before the prover has loaded.
+#[test]
+fn published_sizes_are_right() {
+    let prover = Prover::new().unwrap();
+    let listed: Vec<serde_json::Value> = serde_json::from_str(include_str!("../setup-files.json")).unwrap();
+    for exponent in 0..=MAX_EXPONENT {
+        let wanted: Vec<_> = listed.iter().filter(|f| f["exponent"].as_u64().unwrap() <= exponent as u64).collect();
+        let missing = prover.missing_setup_files(exponent).unwrap();
+        assert_eq!(wanted.len(), missing.len(), "exponent {exponent}");
+        for (wanted, missing) in wanted.into_iter().zip(missing) {
+            assert_eq!(wanted["name"], missing.name);
+            assert_eq!(wanted["size"], missing.size);
+        }
+    }
+
+    let pins = include_str!("../../../packages/aleo/src/usdcx-programs.ts");
+    let pins = &pins[pins.find("= {").unwrap() + 2..pins.rfind(';').unwrap()];
+    let pins: serde_json::Value = serde_json::from_str(pins).unwrap();
+    let functions = pins["usdcx_stablecoin.aleo"]["functions"].as_object().unwrap();
+    assert_eq!(functions.len(), 5);
+    for (name, function) in functions {
+        let exponent = Prover::setup_exponent(function["verifyingKey"].as_str().unwrap()).unwrap();
+        assert_eq!(function["setupExponent"], exponent, "{name}");
+    }
+    // `FEE_EXPONENT` and `INCLUSION_EXPONENT` in packages/aleo/src/local.ts.
+    assert_eq!(Prover::builtin_setup_exponents().unwrap(), [16, 19]);
+}
+
+#[test]
+fn proves_a_sponsored_private_transfer() {
+    let mut prover = Prover::new().unwrap();
+    if !add_setup(&prover, prover.missing_setup_files(MAX_EXPONENT).unwrap()) {
+        return;
+    }
+    assert!(prover.missing_setup_files(MAX_EXPONENT).unwrap().is_empty());
 
     let fixture: serde_json::Value = serde_json::from_str(include_str!("fixtures/transfer.json")).unwrap();
     let text = |value: &serde_json::Value| value.as_str().unwrap().to_string();
@@ -44,6 +81,17 @@ fn proves_a_sponsored_private_transfer() {
     let fee = aleo_fee_signer::authorize(&key, &id, microcredits, rng).unwrap();
     let fee = Authorization::<N>::from_str(&fee).unwrap();
     eprintln!("the fee is {microcredits} microcredits");
+
+    let start = Instant::now();
+    prover.prepare_inclusion().unwrap();
+    prover.prepare("credits.aleo", "fee_public", rng).unwrap();
+    let request = authorization.peek_next().unwrap();
+    prover.prepare(&request.program_id().to_string(), &request.function_name().to_string(), rng).unwrap();
+    eprintln!("prepared in {:?}", start.elapsed());
+    for transition in authorization.transitions().values() {
+        let (program, function) = (transition.program_id().to_string(), transition.function_name().to_string());
+        assert_eq!(prover.verifying_key(&program, &function).unwrap(), text(&fixture["verifyingKeys"][&function]));
+    }
 
     for _ in 0..2 {
         let start = Instant::now();

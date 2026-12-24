@@ -21,6 +21,8 @@ const messages = {
   broadcast_failed: "The Aleo transaction could not be submitted.",
   local_proving_unavailable:
     "This device could not load the prover. Check your connection, or prove with Provable instead.",
+  unsupported_program:
+    "USDCx on Aleo has changed since this version was made. Update it, or prove with Provable instead.",
   local_proving_failed: "Proving on this device failed. Nothing was sent.",
   insufficient_fee_balance: "There is not enough public ALEO to pay the network fee.",
   fee_sponsor_unavailable:

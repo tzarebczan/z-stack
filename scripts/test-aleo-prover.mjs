@@ -110,37 +110,44 @@ try {
           return value;
         };
         let downloaded = 0;
-        const setup = await timed("start", () => prover.warmUp((progress) => (downloaded = progress.loadedBytes ?? downloaded)));
+        const onProgress = (progress) => (downloaded = progress.loadedBytes ?? downloaded);
+        const setup = await timed("start", () => prover.warmUp({ onProgress }));
         await timed("load", () => prover.load(fixture.programs));
         const quote = await timed("quote", () => prover.quote(fixture.authorization, fixture.height));
         const request = { height: fixture.height, authorization: fixture.authorization, statePaths: fixture.paths };
+        const circuit = { program: "usdcx_like.aleo", function: "transfer_private" };
+        const transactions = [];
+        let gpuWindows = 0;
+        for (let i = 1; i <= proofs; i++) {
+          const onProgress = (progress) => (gpuWindows = progress.gpuWindows ?? gpuWindows);
+          const proof = await timed(`proof ${i}`, () => prover.prove({ ...request, fee: fixture.fee }, { onProgress }));
+          transactions.push(JSON.parse(proof));
+        }
         const refusal = await prover.prove({ ...request, fee: fixture.otherFee }).then(
           () => "none",
           (error) => error.code,
         );
-        const transactions = [];
-        for (let i = 1; i <= proofs; i++) {
-          const proof = await timed(`proof ${i}`, () => prover.prove({ ...request, fee: fixture.fee }));
-          transactions.push(JSON.parse(proof));
-        }
-        const key = await prover.verifyingKey("usdcx_like.aleo", "transfer_private");
         prover.dispose();
 
-        // The next visit has the setup files, and knows the verifying key.
+        // A public transfer needs few of the files. The next visit has them all, knows the verifying key and prepares before the user is done.
         await timed("start again", () => prover.warmUp());
-        await prover.load(fixture.programs, [key]);
-        await timed("proof with a known key", () => prover.prove({ ...request, fee: fixture.fee }));
+        await prover.load(fixture.programs, Object.values(fixture.verifyingKeys));
+        await timed("prepare", async () => {
+          for (const step of ["inclusion", { program: "credits.aleo", function: "fee_public" }, circuit]) await prover.prepare(step);
+        });
+        await timed("prepared proof", () => prover.prove({ ...request, fee: fixture.fee }));
         prover.dispose();
         const ids = transactions.map(({ id }) => id);
-        return { times, setup, downloaded, microcredits: String(quote.microcredits), commitments: quote.commitments.length, refusal, ids };
+        return { times, setup, downloaded, microcredits: String(quote.microcredits), commitments: quote.commitments.length, refusal, gpuWindows, ids };
       },
       { build, fixture, proofs, threads, gpu },
     );
     assert.equal(result.refusal, "local_proving_failed", "a fee for another transaction was accepted");
     assert.equal(result.commitments, 1);
     assert.equal(result.setup.gpu, gpu === "always" && !build.endsWith("-single"), "the GPU's sums are wrong");
+    assert.equal(result.gpuWindows > 0, result.setup.gpu, "the GPU took no part, or one that was off did");
     assert.ok(result.ids.every((id) => /^at1[a-z0-9]{58}$/.test(id)));
-    console.log(`${build}: ${result.microcredits} microcredits, ${result.downloaded} setup bytes, ms:`, result.times);
+    console.log(`${build}: ${result.microcredits} microcredits, ${result.downloaded} setup bytes, ${result.gpuWindows} GPU windows, ms:`, result.times);
   }
   const setupRequests = requested.filter((path) => path.startsWith("/setup/"));
   assert.equal(new Set(setupRequests).size, setupRequests.length, "a setup file was fetched twice");

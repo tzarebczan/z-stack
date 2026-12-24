@@ -317,7 +317,7 @@ where
     ) -> Result<bool> {
         // Ensure the VerifyingKey encodes the expected circuit.
         let circuit_id = &verifying_key.id;
-        let state = AHPForR1CS::<E::Fr, SM>::index_helper(circuit)?;
+        let state = AHPForR1CS::<E::Fr, SM>::index_helper(circuit, |_| true)?;
         if state.index_info != verifying_key.circuit_info {
             bail!("Circuit info mismatch, expected {:?}, got {:?}", verifying_key.circuit_info, state.index_info);
         }

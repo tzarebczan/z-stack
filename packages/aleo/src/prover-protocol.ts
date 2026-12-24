@@ -1,5 +1,11 @@
 /** What the page and the prover's worker say to each other. */
 
+/** A function, which has its own circuit and keys. */
+export interface AleoCircuit {
+  readonly program: string;
+  readonly function: string;
+}
+
 export interface AleoProgramSource {
   /** The program's source, as the network returns it. */
   readonly source: string;
@@ -33,11 +39,15 @@ export interface AleoProverProgress {
   /** Bytes of proving keys fetched so far, and all there are to fetch, while downloading. */
   readonly loadedBytes?: number;
   readonly totalBytes?: number;
+  /** At the end of a proof: how many windows of its sums the GPU did. */
+  readonly gpuWindows?: number;
 }
 
 export interface ProverStart {
   readonly assetsUrl: string;
   readonly setupUrl: string;
+  /** See `AleoWarmUpOptions`. */
+  readonly setupExponent: number;
   readonly threads: number;
   readonly gpu: AleoGpuUse;
 }
@@ -54,6 +64,8 @@ export type AleoGpuUse = "auto" | "always" | "off";
 
 export type ProverCall =
   | { readonly call: "start"; readonly options: ProverStart }
+  /** Fetches the setup files that larger circuits need. */
+  | { readonly call: "setup"; readonly setupExponent: number }
   | {
       readonly call: "load";
       /** Imports come before the programs that import them. */
@@ -62,17 +74,19 @@ export type ProverCall =
     }
   | { readonly call: "quote"; readonly authorization: string; readonly height: number }
   | { readonly call: "prove"; readonly request: AleoProofRequest }
-  | { readonly call: "verifyingKey"; readonly program: string; readonly function: string };
+  | { readonly call: "prepare"; readonly circuit: AleoCircuit | "inclusion" };
 
 export interface ProverResults {
   start: AleoProverSetup;
+  setup: void;
   load: void;
   quote: AleoProofQuote;
   prove: string;
-  verifyingKey: string;
+  prepare: void;
 }
 
 export type ProverMessage =
   | { readonly id: number; readonly progress: AleoProverProgress }
   | { readonly id: number; readonly result: unknown }
-  | { readonly id: number; readonly error: string };
+  /** After a fatal error the worker cannot be used any more. */
+  | { readonly id: number; readonly error: string; readonly fatal: boolean };

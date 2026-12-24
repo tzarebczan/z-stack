@@ -167,6 +167,8 @@ fn main() -> Result<()> {
     let other_fee = process.authorize_fee_public::<AleoV0, _>(&sponsor, 5000, 0, Field::from_u64(1), rng)?;
 
     let fixture = serde_json::json!({
+        // tests/transfer.rs names the right one if this changes.
+        "verifyingKeys": { "transfer_private": "" },
         "programs": [{ "source": program.to_string(), "edition": 1 }],
         "authorization": transfer.to_string(),
         "fee": fee.to_string(),

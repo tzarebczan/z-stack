@@ -23,6 +23,7 @@ export type {
   AleoProverCallOptions,
 } from "./local-prover";
 export type {
+  AleoCircuit,
   AleoGpuUse,
   AleoProgramSource,
   AleoProofQuote,
@@ -31,7 +32,8 @@ export type {
   AleoProverSetup,
   AleoProverStage,
 } from "./prover-protocol";
-export type { AleoFeePayer, AleoFeeRequest, AleoLocalProving } from "./local";
+export type { AleoFeePayer, AleoFeeRequest, AleoFunctionPin, AleoLocalProving, AleoProgramPin } from "./local";
+export { USDCX_PROGRAMS } from "./usdcx-programs";
 
 export { AleoError, aleoErrorMessage, aleoOperation } from "./errors";
 export type { AleoErrorCode } from "./errors";
@@ -90,6 +92,7 @@ export type {
 
 export {
   executeUsdcxTransfer,
+  prepareUsdcxTransfer,
   generateFreezelistProof,
   joinUsdcxRecords,
 } from "./usdcx";

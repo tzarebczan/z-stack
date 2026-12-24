@@ -1,8 +1,11 @@
 import type { AleoDerivedAccount } from "./account";
 import { AleoError, aleoOperation } from "./errors";
 import type { AleoLocalProver } from "./local-prover";
+import type { AleoNetworkConfig } from "./network";
+import type { AleoCircuit, AleoProgramSource, AleoProverProgress } from "./prover-protocol";
 import type { AleoRpcClient } from "./rpc";
 import type { ProvableSdkModule } from "./sdk";
+import { USDCX_PROGRAMS } from "./usdcx-programs";
 import type { UsdcxBeforeSubmit, UsdcxTransferProgress } from "./usdcx";
 
 /** What a sponsor learns about a transaction. All of it is public once the transaction is. */
@@ -22,14 +25,69 @@ export type AleoFeePayer =
   /** Someone else, who returns a signed call of `credits.aleo/fee_public`. */
   | { readonly kind: "sponsor"; authorizeFee(request: AleoFeeRequest): Promise<string> };
 
+/** A reviewed deployment of a program. */
+export interface AleoProgramPin {
+  readonly edition: number;
+  /** Of the source, as the network returns it, in hex. */
+  readonly sha256: string;
+  /** Those that may be called. */
+  readonly functions: Readonly<Record<string, AleoFunctionPin>>;
+}
+
+export interface AleoFunctionPin {
+  /** Spares the first proof a third of its time. */
+  readonly verifyingKey: string;
+  /** How much of the setup its proof needs: the first and last 2^n points. */
+  readonly setupExponent: number;
+}
+
+/** As above, for `credits.aleo/fee_public` and for the proof that spent records exist. */
+const FEE_EXPONENT = 16;
+const INCLUSION_EXPONENT = 19;
+
+function setupExponent(local: Pick<AleoLocalProving, "programs">, program: string, name: string, spends: boolean) {
+  const pins = local.programs ?? USDCX_PROGRAMS;
+  const functions = Object.hasOwn(pins, program) ? pins[program]!.functions : {};
+  if (!Object.hasOwn(functions, name)) throw new AleoError("unsupported_program", undefined, `${program}/${name}`);
+  return Math.max(functions[name]!.setupExponent, FEE_EXPONENT, spends ? INCLUSION_EXPONENT : 0);
+}
+
 export interface AleoLocalProving {
   readonly prover: AleoLocalProver;
   readonly feePayer: AleoFeePayer;
-  /** Remembers verifying keys between visits, which spare the first proof of each most of its time. */
-  readonly keys?: {
-    get(id: string): Promise<string | null | undefined>;
-    set(id: string, key: string): Promise<void>;
-  };
+  /**
+   * The programs that may be proven with, by name. A node could otherwise pass off a program that reveals what USDCx keeps
+   * private. Defaults to {@link USDCX_PROGRAMS}, and has to be updated when USDCx or a program it imports is.
+   */
+  readonly programs?: Readonly<Record<string, AleoProgramPin>>;
+}
+
+/** Fails early on a network that the prover is not built for. */
+export function assertLocalNetwork(network: AleoNetworkConfig): void {
+  if (network.name !== "mainnet") {
+    throw new AleoError("local_proving_unavailable", undefined, `The prover is for mainnet, not ${network.name}`);
+  }
+}
+
+/** A program with its imports, imports first, all of which match their pins, and the verifying keys of their functions. */
+async function fetchPinnedPrograms(
+  rpc: AleoRpcClient,
+  name: string,
+  pins: Readonly<Record<string, AleoProgramPin>> = USDCX_PROGRAMS,
+  signal?: AbortSignal,
+): Promise<{ programs: ReadonlyMap<string, AleoProgramSource>; verifyingKeys: string[] }> {
+  const programs = await rpc.getProgramWithImports(name, signal);
+  const verifyingKeys: string[] = [];
+  for (const [id, { source, edition }] of programs) {
+    const pin = Object.hasOwn(pins, id) ? pins[id] : undefined;
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
+    const sha256 = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    if (pin?.edition !== edition || pin.sha256 !== sha256) {
+      throw new AleoError("unsupported_program", undefined, `${id} edition ${edition}, SHA-256 ${sha256}`);
+    }
+    verifyingKeys.push(...Object.values(pin.functions).map(({ verifyingKey }) => verifyingKey));
+  }
+  return { programs, verifyingKeys };
 }
 
 /**
@@ -45,34 +103,58 @@ export async function executeLocalProgram(options: {
   programName: string;
   functionName: string;
   inputs: string[];
+  /** Whether the call spends records, which takes another proof. */
+  spendsRecords: boolean;
   local: AleoLocalProving;
   signal?: AbortSignal;
   beforeSubmit?: UsdcxBeforeSubmit;
+  maySubmit?: () => boolean;
   onProgress?: (progress: UsdcxTransferProgress) => void;
 }): Promise<string> {
-  const { sdk, rpc, account, programName, functionName, inputs, signal, onProgress } = options;
-  const { prover, feePayer, keys } = options.local;
+  const { sdk, rpc, account, programName, functionName, inputs, signal, maySubmit } = options;
+  const { prover, feePayer, programs: pins } = options.local;
   const checkCancelled = () => {
-    if (signal?.aborted) throw new AleoError("cancelled");
+    if (signal?.aborted || maySubmit?.() === false) throw new AleoError("cancelled");
   };
+  // A listener that throws must not make a sent transaction look like one that failed.
+  const onProgress = (progress: UsdcxTransferProgress) => {
+    try {
+      options.onProgress?.(progress);
+    } catch {
+      // Not ours.
+    }
+  };
+  assertLocalNetwork(rpc.network);
+  const exponent = setupExponent(options.local, programName, functionName, options.spendsRecords);
   checkCancelled();
-  onProgress?.({ stage: "building_proof" });
+  onProgress({ stage: "building_proof" });
 
-  // Keys can take a while to download, so that starts first.
-  const warm = prover.warmUp((progress) => {
-    if (progress.stage === "downloading") onProgress?.({ ...progress, stage: "downloading" });
-  }, signal);
-  // Handled below, unless something else fails before.
-  warm.catch(() => undefined);
-
-  const programs = await rpc.getProgramWithImports(programName, signal);
-  const program = programs.get(programName)!;
-  checkCancelled();
-
-  const manager = new sdk.ProgramManager(bareUrl(rpc.network.rpcUrl), undefined, undefined);
-  if (!manager.buildAuthorization || !manager.buildFeeAuthorization) throw new AleoError("sdk_unavailable");
-  const sdkAccount = new sdk.Account({ privateKey: account.privateKey });
+  // Requests to the network may take longer than the prover would wait for its next call.
+  const release = prover.keep();
+  let sdkAccount: InstanceType<ProvableSdkModule["Account"]> | undefined;
+  // Ends what is still running if something else fails.
+  const ending = new AbortController();
+  const abort = () => ending.abort();
+  signal?.addEventListener("abort", abort, { once: true });
   try {
+    // Keys can take a while to download, so that starts first.
+    const warm = prover.warmUp({
+      setupExponent: exponent,
+      signal: ending.signal,
+      onProgress(progress) {
+        if (progress.stage === "downloading") onProgress({ ...progress, stage: "downloading" });
+      },
+    });
+    // Handled below, unless something else fails before.
+    warm.catch(() => undefined);
+
+    const { programs, verifyingKeys } = await fetchPinnedPrograms(rpc, programName, pins, signal);
+    const program = programs.get(programName)!;
+    checkCancelled();
+
+    const manager = new sdk.ProgramManager(bareUrl(rpc.network.rpcUrl), undefined, undefined);
+    if (!manager.buildAuthorization || !manager.buildFeeAuthorization) throw new AleoError("sdk_unavailable");
+    sdkAccount = new sdk.Account({ privateKey: account.privateKey });
     manager.setAccount(sdkAccount);
     const programImports: Record<string, string> = {};
     for (const [id, { source }] of programs) if (id !== programName) programImports[id] = source;
@@ -92,36 +174,19 @@ export async function executeLocalProgram(options: {
     );
     checkCancelled();
 
-    // A call can make others, in programs it imports, and each needs a proof.
-    const { transitions } = JSON.parse(authorization) as { transitions: { program: string; function: string }[] };
-    const functions = new Map(
-      transitions.map((t) => [`${rpc.network.name}/${t.program}/${programs.get(t.program)?.edition}/${t.function}`, t]),
-    );
-    const unremembered = new Set<string>();
-    const verifyingKeys = (
-      await Promise.all(
-        Array.from(functions, async ([keyId, t]) => {
-          const remembered = await keys?.get(keyId).catch(() => null);
-          if (remembered) return remembered;
-          unremembered.add(keyId);
-          // Without it, the prover works the key out by itself.
-          return rpc.getVerifyingKey(t.program, t.function, signal).catch(() => null);
-        }),
-      )
-    ).filter((key) => key !== null);
+    const chain = rpc.getLatestHeight(signal);
+    chain.catch(() => undefined);
+    await warm;
+    onProgress({ stage: "building_proof" });
+    await prover.load([...programs.values()], verifyingKeys, { signal });
+    const height = await chain;
+    const quote = await prover.quote(authorization, height, { signal });
     checkCancelled();
 
-    await warm;
-    onProgress?.({ stage: "building_proof" });
-    // Loading again costs nothing unless the prover was unloaded in the meantime.
-    const load = () => prover.load([...programs.values()], verifyingKeys, { signal });
-    await load();
-    const height = await rpc.getLatestHeight(signal);
-    const quote = await prover.quote(authorization, height, { signal });
-    const [statePaths, stateRoot] = quote.commitments.length
-      ? [await rpc.getStatePaths(quote.commitments, signal), undefined]
-      : [[], await rpc.getLatestStateRoot(signal)];
-
+    const ledger = quote.commitments.length
+      ? rpc.getStatePaths(quote.commitments, signal).then((statePaths) => ({ statePaths }))
+      : rpc.getLatestStateRoot(signal).then((stateRoot) => ({ statePaths: [], stateRoot }));
+    ledger.catch(() => undefined);
     let fee: string;
     if (feePayer.kind === "self") {
       const balance = await rpc.getPublicCreditsBalance(account.address, signal);
@@ -139,6 +204,10 @@ export async function executeLocalProgram(options: {
         "local_proving_failed",
       );
     } else {
+      const { transitions } = JSON.parse(authorization) as { transitions: unknown[] };
+      // Fails before the sponsor counts a fee that would not be used.
+      await ledger;
+      checkCancelled();
       fee = await aleoOperation(
         () =>
           feePayer.authorizeFee({
@@ -152,31 +221,84 @@ export async function executeLocalProgram(options: {
     }
     checkCancelled();
 
-    onProgress?.({ stage: "proving" });
-    await load();
+    onProgress({ stage: "proving" });
     // Refuses a fee for any other transaction, and verifies both proofs.
-    const transaction = await prover.prove({ authorization, fee, height, stateRoot, statePaths }, { signal });
+    const transaction = await prover.prove({ authorization, fee, height, ...(await ledger) }, { signal });
     const { id } = JSON.parse(transaction) as { id?: unknown };
     if (typeof id !== "string" || !/^at1[a-z0-9]{58}$/.test(id)) throw new AleoError("local_proving_failed");
-    if (keys) {
-      for (const keyId of unremembered) {
-        const { program: name, function: called } = functions.get(keyId)!;
-        await prover
-          .verifyingKey(name, called)
-          .then((key) => keys.set(keyId, key))
-          .catch(() => undefined);
-      }
-    }
 
     checkCancelled();
     await options.beforeSubmit?.({ transactionId: id });
-    checkCancelled();
-    onProgress?.({ stage: "broadcasting", transactionId: id });
-    await rpc.broadcastTransaction(transaction, id);
-    onProgress?.({ stage: "submitted", transactionId: id });
+    onProgress({ stage: "broadcasting", transactionId: id });
+    await rpc.broadcastTransaction(transaction, id, { signal, mayContinue: maySubmit });
+    onProgress({ stage: "submitted", transactionId: id });
     return id;
   } finally {
-    sdkAccount.free?.();
+    signal?.removeEventListener("abort", abort);
+    ending.abort();
+    release();
+    try {
+      sdkAccount?.free?.();
+    } catch {
+      // As above.
+    }
+  }
+}
+
+/** How long an unused preparation holds the prover's memory. */
+const KEEP_MS = 5 * 60_000;
+
+/**
+ * Loads the prover and builds the keys that a call needs, so that a later {@link executeLocalProgram} only has to prove.
+ *
+ * Nothing about the user is needed or sent. The keys stay in memory for five minutes, or until `signal` is aborted, which
+ * also skips the steps that have not begun.
+ */
+export async function prepareLocalProgram(options: {
+  rpc: AleoRpcClient;
+  programName: string;
+  functionName: string;
+  /** Whether the call spends records, which takes another proof. */
+  spendsRecords: boolean;
+  local: Pick<AleoLocalProving, "prover" | "programs">;
+  signal?: AbortSignal;
+  onProgress?: (progress: AleoProverProgress) => void;
+}): Promise<void> {
+  const { rpc, programName, functionName, signal } = options;
+  const { prover, programs: pins } = options.local;
+  const checkCancelled = () => {
+    if (signal?.aborted) throw new AleoError("cancelled");
+  };
+  assertLocalNetwork(rpc.network);
+  const exponent = setupExponent(options.local, programName, functionName, options.spendsRecords);
+  checkCancelled();
+  const release = prover.keep();
+  const timer = setTimeout(release, KEEP_MS);
+  const stop = () => {
+    clearTimeout(timer);
+    release();
+  };
+  signal?.addEventListener("abort", stop, { once: true });
+  try {
+    const [{ programs, verifyingKeys }] = await Promise.all([
+      fetchPinnedPrograms(rpc, programName, pins, signal),
+      prover.warmUp({ setupExponent: exponent, signal, onProgress: options.onProgress }),
+    ]);
+    checkCancelled();
+    await prover.load([...programs.values()], verifyingKeys);
+    // One at a time, so that a transfer gets its turn in between.
+    const steps: (AleoCircuit | "inclusion")[] = [
+      { program: "credits.aleo", function: "fee_public" },
+      { program: programName, function: functionName },
+    ];
+    if (options.spendsRecords) steps.unshift("inclusion");
+    for (const step of steps) {
+      checkCancelled();
+      await prover.prepare(step);
+    }
+  } catch (error) {
+    stop();
+    throw error;
   }
 }
 

@@ -221,6 +221,8 @@ export class AleoRecordScanner {
       onScanProgress?: (progress: AleoScanProgress) => void;
     } = {},
   ): Promise<AleoOwnedRecord[]> {
+    // Registering hands over the view key.
+    if (options.signal?.aborted) throw new AleoError("cancelled");
     await this.ensureRegistered();
     if (options.waitForSync) {
       await this.waitForSync({
