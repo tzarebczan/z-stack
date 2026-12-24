@@ -109,6 +109,8 @@ private final class Download: NSObject, URLSessionDownloadDelegate {
         let configuration = URLSessionConfiguration.ephemeral
         // Without news for this long, it is started again.
         configuration.timeoutIntervalForRequest = 20
+        // For one file, of up to 25 MB.
+        configuration.timeoutIntervalForResource = 600
         configuration.urlCache = nil
         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
         let task = session.downloadTask(with: url)

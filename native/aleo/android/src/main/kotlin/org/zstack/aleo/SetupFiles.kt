@@ -57,6 +57,7 @@ internal class SetupFiles(private val directory: File, private val url: String) 
         connection.connectTimeout = STALL_MS
         connection.readTimeout = STALL_MS
         connection.setRequestProperty("Accept-Encoding", "identity")
+        val deadline = System.nanoTime() + LIMIT_NS
         try {
             val status = connection.responseCode
             if (status != 200) {
@@ -71,6 +72,7 @@ internal class SetupFiles(private val directory: File, private val url: String) 
                         val count = input.read(buffer)
                         if (count < 0) break
                         if (isCancelled()) throw RefusedException("The download was cancelled")
+                        if (System.nanoTime() > deadline) throw IOException("The download is too slow")
                         size += count
                         if (size > file.size) throw RefusedException("A proving key file has the wrong size")
                         output.write(buffer, 0, count)
@@ -79,13 +81,18 @@ internal class SetupFiles(private val directory: File, private val url: String) 
                 }
             }
             if (size != file.size) throw IOException("A proving key file is incomplete")
-        } finally {
+        } catch (error: IOException) {
+            // Otherwise the next file uses the connection again.
             connection.disconnect()
+            throw error
         }
     }
 
     private companion object {
         const val ATTEMPTS = 4
         const val STALL_MS = 20_000
+
+        /** For one file, of up to 25 MB. */
+        const val LIMIT_NS = 600_000_000_000L
     }
 }

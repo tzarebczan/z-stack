@@ -89,6 +89,8 @@ class AleoProverHost(
         onActive(true)
         try {
             answer.put("result", run(session, call))
+        } catch (_: LinkageError) {
+            answer.put("error", "This app was built without its prover for this device").put("fatal", true)
         } catch (error: Exception) {
             val fatal = (error as? AleoProverException)?.fatal ?: false
             answer.put("error", error.message ?: error.toString()).put("fatal", fatal)
