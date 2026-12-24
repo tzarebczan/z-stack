@@ -11,6 +11,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -22,8 +23,9 @@ class AleoProverHostTest {
     private val directory = File(instrumentation.targetContext.cacheDir, "aleo-setup")
     private val answers = LinkedBlockingQueue<JSONObject>()
     private val host = AleoProverHost(directory, MIRROR) { _, answer -> answers.add(JSONObject(answer)) }
-    private val fixture =
+    private val fixture by lazy {
         JSONObject(instrumentation.context.assets.open("transfer.json").use { String(it.readBytes()) })
+    }
 
     @After
     fun close() {
@@ -92,6 +94,52 @@ class AleoProverHostTest {
         // Nothing more is heard of the first, whose proof would take much longer than this.
         assertTrue(answer("b", 0).has("result"))
         assertTrue(System.nanoTime() - start < 20_000_000_000)
+    }
+
+    @Test
+    fun replacementWaitsForTheOtherHostAndCanCancelWhileWaiting() {
+        // Exponent 15 uses only embedded setup files. Neither host needs a download or a proof.
+        send("a", 0, "start", start(15))
+        assertTrue(answer("a", 0).has("result"))
+        val activity = LinkedBlockingQueue<Boolean>()
+        val replies = LinkedBlockingQueue<JSONObject>()
+        val next = AleoProverHost(directory, MIRROR, onActive = { activity.add(it) }) { _, text ->
+            replies.add(JSONObject(text))
+        }
+        fun begin(id: String) {
+            next.receive(start(15).put("session", id).put("call", "start").put("id", 0).toString())
+            assertEquals(true, activity.poll(5, TimeUnit.SECONDS))
+            assertNull("The first host still owns the prover", activity.poll(1, TimeUnit.SECONDS))
+        }
+        try {
+            begin("abandoned")
+            next.reset()
+            assertEquals(false, activity.poll(5, TimeUnit.SECONDS))
+            begin("replacement")
+            host.close()
+            val result = replies.poll(30, TimeUnit.SECONDS) ?: throw AssertionError("The replacement never started")
+            assertEquals("replacement", result.getString("session"))
+            assertTrue(result.toString(), result.has("result"))
+        } finally {
+            next.close()
+            assertTrue(next.awaitClosed(30))
+        }
+    }
+
+    @Test
+    fun failedStartReleasesTheProverWithoutWaitingForReset() {
+        send("a", 0, "start", start(99))
+        assertTrue(answer("a", 0).has("error"))
+        val replies = LinkedBlockingQueue<JSONObject>()
+        val next = AleoProverHost(directory, MIRROR) { _, text -> replies.add(JSONObject(text)) }
+        try {
+            next.receive(start(15).put("session", "b").put("call", "start").put("id", 0).toString())
+            val result = replies.poll(30, TimeUnit.SECONDS) ?: throw AssertionError("The failed start kept the prover")
+            assertTrue(result.toString(), result.has("result"))
+        } finally {
+            next.close()
+            assertTrue(next.awaitClosed(30))
+        }
     }
 
     @Test
