@@ -21,6 +21,7 @@ interface WasmProver {
   prepareInclusion(): void;
   /** Only in the builds with threads. */
   tryGpu?(always: boolean): boolean;
+  gpuEnabled?(): boolean;
   gpuWindows?(): number;
   quote(authorization: string, height: number): string;
   prove(
@@ -76,6 +77,8 @@ const scope = globalThis as unknown as {
 let prover: WasmProver | undefined;
 /** Adds the files for larger circuits. */
 let setUp: ((exponent: number, report: (progress: AleoProverProgress) => void) => Promise<void>) | undefined;
+/** Runs the GPU's share, and holds its memory. */
+let gpuWorker: Worker | undefined;
 
 /** Whether this engine has the relaxed SIMD instructions: a module with one `f64x2.relaxed_madd`. */
 function hasRelaxedSimd(): boolean {
@@ -137,7 +140,8 @@ async function start(options: ProverStart, report: (progress: AleoProverProgress
   const ready = gpu !== undefined && (await within(GPU_MS, gpu.ready, "").catch(() => false));
   const useGpu = ready && created.tryGpu!(options.gpu === "always");
   // It may still have work, and holds on to the GPU.
-  if (!useGpu) gpu?.worker.terminate();
+  if (useGpu) gpuWorker = gpu.worker;
+  else gpu?.worker.terminate();
   setUp = async (exponent, report) => {
     // Not those of an earlier call that failed halfway.
     const missing = JSON.parse(created.missingSetupFiles(exponent)) as { name: string }[];
@@ -360,6 +364,17 @@ async function run(message: ProverCall, report: (progress: AleoProverProgress) =
   }
 }
 
+/** The prover gives up on a GPU that failed, which then need not hold its memory. */
+function releaseUnusedGpu(): void {
+  try {
+    if (!gpuWorker || prover!.gpuEnabled!()) return;
+  } catch {
+    // Nothing works after a trap.
+  }
+  gpuWorker!.terminate();
+  gpuWorker = undefined;
+}
+
 /** Calls run one after the other. */
 let queue: Promise<unknown> = Promise.resolve();
 
@@ -373,5 +388,6 @@ scope.onmessage = ({ data }) => {
       const fatal = error instanceof WebAssembly.RuntimeError || error instanceof RangeError;
       scope.postMessage({ id: data.id, error: error instanceof Error ? error.message : String(error), fatal });
     }
+    releaseUnusedGpu();
   });
 };
