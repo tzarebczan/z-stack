@@ -88,12 +88,7 @@ pub fn inspect(transitions: &str) -> Result<Inspection> {
 }
 
 /// Signs a call of `credits.aleo/fee_public` that pays `microcredits` for an execution. Returns an authorization.
-pub fn authorize(
-    private_key: &str,
-    execution_id: &str,
-    microcredits: u64,
-    rng: &mut impl CryptoRng,
-) -> Result<String> {
+pub fn authorize(private_key: &str, execution_id: &str, microcredits: u64, rng: &mut impl CryptoRng) -> Result<String> {
     let private_key = private_key_from(private_key)?;
     let id = Field::<N>::from_str(execution_id).ok().context("The execution ID is malformed")?;
     ensure!(!id.is_zero() && microcredits > 0, "The fee pays for nothing");

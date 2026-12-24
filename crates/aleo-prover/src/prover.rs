@@ -8,6 +8,7 @@ use snarkvm_console::{
     program::{Identifier, InputID, Locator, ProgramID, StatePath, TRANSACTION_DEPTH, TransactionLeaf},
     types::{Field, Group},
 };
+use snarkvm_curves::bls12_377::G1Affine;
 use snarkvm_ledger_block::{Execution, Fee, Transaction, Transition};
 use snarkvm_parameters::mainnet::PowersFile;
 use snarkvm_synthesizer_process::{
@@ -95,6 +96,11 @@ impl Prover {
         let file =
             files.iter().find(|f| f.name() == name).with_context(|| format!("The setup needs no file {name}"))?;
         self.srs.add_powers_file(file, bytes)
+    }
+
+    /// The first points of the setup, for measurements.
+    pub fn setup_points(&self, count: usize) -> Result<Vec<G1Affine>> {
+        self.srs.powers_of_beta_g(0, count)
     }
 
     /// Remembers a verifying key, which makes the first proof with its circuit much faster to prepare.

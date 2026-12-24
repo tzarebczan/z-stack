@@ -4,8 +4,9 @@
  * through the package's own worker, with each browser build.
  *
  *   node scripts/test-aleo-prover.mjs [relaxed] [simd] [relaxed-single] [simd-single] [--proofs=N] [--threads=N]
- *     [--skip-arithmetic]
+ *     [--gpu] [--skip-arithmetic]
  *
+ * With `--gpu`, some of the work goes through WebGPU even if that is slower, on Chromium's software GPU if need be.
  * Needs `pnpm build:aleo-prover` and `node scripts/fetch-aleo-setup.mjs`. Prints how long each step took.
  */
 import assert from "node:assert/strict";
@@ -24,6 +25,7 @@ const named = args.filter((arg) => !arg.startsWith("--"));
 const builds = named.length ? named : ["relaxed", "simd", "simd-single"];
 const proofs = number("proofs", 1);
 const threads = number("threads", 4);
+const gpu = args.includes("--gpu") ? "always" : "off";
 
 if (!args.includes("--skip-arithmetic")) {
   const crate = join(root, "crates", "aleo-prover");
@@ -81,20 +83,23 @@ await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
 const fixture = JSON.parse(readFileSync(join(root, "crates/aleo-prover/tests/fixtures/transfer.json"), "utf8"));
 
-const browser = await launchBrowser(chromium);
+const browser = await launchBrowser(chromium, {
+  args: gpu === "always" ? ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-webgpu-adapter=swiftshader"] : [],
+});
 try {
   const page = await browser.newPage();
   page.on("pageerror", (error) => console.error(error));
   await page.goto(origin);
   for (const build of builds) {
     const result = await page.evaluate(
-      async ({ build, fixture, proofs, threads }) => {
+      async ({ build, fixture, proofs, threads, gpu }) => {
         const { aleoLocalProvingObstacle, createAleoLocalProver } = await import("/package/local-prover.js");
         const obstacle = aleoLocalProvingObstacle();
         if (obstacle) throw new Error(obstacle);
         const prover = createAleoLocalProver({
           assetsUrl: `${location.origin}/${build}`,
           setupUrl: "/setup",
+          gpu,
           threads: build.endsWith("-single") ? 1 : threads,
         });
         const times = {};
@@ -105,7 +110,7 @@ try {
           return value;
         };
         let downloaded = 0;
-        await timed("start", () => prover.warmUp((progress) => (downloaded = progress.loadedBytes ?? downloaded)));
+        const setup = await timed("start", () => prover.warmUp((progress) => (downloaded = progress.loadedBytes ?? downloaded)));
         await timed("load", () => prover.load(fixture.programs));
         const quote = await timed("quote", () => prover.quote(fixture.authorization, fixture.height));
         const request = { height: fixture.height, authorization: fixture.authorization, statePaths: fixture.paths };
@@ -127,12 +132,13 @@ try {
         await timed("proof with a known key", () => prover.prove({ ...request, fee: fixture.fee }));
         prover.dispose();
         const ids = transactions.map(({ id }) => id);
-        return { times, downloaded, microcredits: String(quote.microcredits), commitments: quote.commitments.length, refusal, ids };
+        return { times, setup, downloaded, microcredits: String(quote.microcredits), commitments: quote.commitments.length, refusal, ids };
       },
-      { build, fixture, proofs, threads },
+      { build, fixture, proofs, threads, gpu },
     );
     assert.equal(result.refusal, "local_proving_failed", "a fee for another transaction was accepted");
     assert.equal(result.commitments, 1);
+    assert.equal(result.setup.gpu, gpu === "always" && !build.endsWith("-single"), "the GPU's sums are wrong");
     assert.ok(result.ids.every((id) => /^at1[a-z0-9]{58}$/.test(id)));
     console.log(`${build}: ${result.microcredits} microcredits, ${result.downloaded} setup bytes, ms:`, result.times);
   }

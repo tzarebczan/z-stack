@@ -5,10 +5,12 @@
 import type {
   AleoProofQuote,
   AleoProverProgress,
+  AleoProverSetup,
   ProverCall,
   ProverMessage,
   ProverStart,
 } from "./prover-protocol";
+import type { GpuScope, GpuStart } from "./gpu.worker";
 
 interface WasmProver {
   missingSetupFiles(): string;
@@ -16,6 +18,8 @@ interface WasmProver {
   addVerifyingKey(key: string): void;
   verifyingKey(program: string, functionName: string): string;
   addProgram(source: string, edition: number): void;
+  /** Only in the builds with threads. */
+  tryGpu?(always: boolean): boolean;
   quote(authorization: string, height: number): string;
   prove(
     authorization: string,
@@ -31,6 +35,7 @@ interface WasmModule {
   /** Only in the builds with threads. */
   initThreadPool?(threads: number): Promise<void>;
   calibrate(): string;
+  gpuControl?(): number;
   AleoProver: new () => WasmProver;
 }
 
@@ -88,7 +93,7 @@ async function openCache(): Promise<Cache | undefined> {
   }
 }
 
-async function start(options: ProverStart, report: (progress: AleoProverProgress) => void): Promise<void> {
+async function start(options: ProverStart, report: (progress: AleoProverProgress) => void): Promise<AleoProverSetup> {
   const manifestResponse = await fetch(`${options.assetsUrl}/manifest.json`);
   if (!manifestResponse.ok) throw new Error(`The prover's files are missing (HTTP ${manifestResponse.status})`);
   const manifest = (await manifestResponse.json()) as Manifest;
@@ -96,15 +101,30 @@ async function start(options: ProverStart, report: (progress: AleoProverProgress
   const single = options.threads === 1;
   const directory = `${options.assetsUrl}/${build}${single ? "-single" : ""}`;
   const wasm = (await import(/* @vite-ignore */ /* webpackIgnore: true */ `${directory}/aleo_prover.js`)) as WasmModule;
-  await wasm.default({
-    module_or_path: `${directory}/aleo_prover_bg.wasm`,
-    memory: single ? undefined : reserveMemory(manifest.initialPages[build]),
-  });
+  const memory = single ? undefined : reserveMemory(manifest.initialPages[build]);
+  await wasm.default({ module_or_path: `${directory}/aleo_prover_bg.wasm`, memory });
   if (!single) await wasm.initThreadPool!(options.threads);
   wasm.calibrate();
+  const gpu = memory && options.gpu !== "off" ? startGpu({ memory, control: wasm.gpuControl!() }) : false;
   const created = new wasm.AleoProver();
   await addSetup(created, options.setupUrl, report);
+  const useGpu = (await gpu) && created.tryGpu!(options.gpu === "always");
   prover = created;
+  return { threads: options.threads, gpu: useGpu };
+}
+
+/** Starts the worker that runs the GPU's share. Resolves to whether this device has a GPU it can use. */
+function startGpu(options: GpuStart): Promise<boolean> | false {
+  if (!(navigator as GpuScope).gpu) return false;
+  return new Promise((resolve) => {
+    const worker = new Worker(new URL("./gpu.worker.ts", import.meta.url), { type: "module", name: "aleo-gpu" });
+    worker.onmessage = ({ data }: MessageEvent<boolean>) => {
+      if (!data) worker.terminate();
+      resolve(data);
+    };
+    worker.onerror = () => resolve(false);
+    worker.postMessage(options);
+  });
 }
 
 /** Fetches the setup files this device does not have, and checks and adds all of them. */

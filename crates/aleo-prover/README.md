@@ -23,6 +23,9 @@ from [`vendor/snarkvm`](../../vendor/snarkvm/README.md).
   with fused multiply-adds. Not every engine fuses, so `calibrate()` tests for it and otherwise picks the integer kernel, which is
   all the `simd` build has.
 - **Threads** for everything that splits: witness commitments, transforms and sumcheck rounds.
+- **GPU.** Sums of curve points take well over half of a proof. With WebGPU and threads, the GPU adds points into buckets
+  for some of the windows while the threads do the rest, and how many follows from the speed of both. `tryGpu()` first
+  compares its sums with the threads' and measures. A GPU that is wrong, or saves less than a tenth, is not used.
 - **Memory.** Large polynomials are computed when needed and dropped, and large jobs run one after the other. A private
   transfer peaks at about 1.2 GB, down from 1.65 GB, which is what lets phones prove.
 
@@ -32,10 +35,11 @@ before it is returned.
 ## Build and check
 
 ```sh
-pnpm build:aleo-prover           # both browser builds and the signer, into packages/aleo
+pnpm build:aleo-prover           # the browser builds and the signer, into packages/aleo
 node scripts/fetch-aleo-setup.mjs # setup files for the tests
 cargo test --manifest-path crates/aleo-prover/Cargo.toml --workspace
 pnpm test:aleo-prover            # arithmetic in Node, then a real proof in Chromium with each build
+pnpm test:aleo-prover relaxed --gpu # the same with part of it on Chromium's software GPU, which is slow
 ```
 
 The browser builds need the nightly toolchain named in `scripts/build-aleo-prover.mjs`, with `rust-src`, and

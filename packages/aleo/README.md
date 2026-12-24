@@ -46,6 +46,8 @@ await executeUsdcxTransfer({ ...transfer, local: { prover, feePayer: { kind: "se
   isolation: `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. Safari does not know
   `credentialless`, the milder value of the latter. Without isolation, as in many embedded pages, a proof runs on one
   thread and takes several times as long; `aleoProvingThreads()` tells.
+- **GPU.** With threads and WebGPU, a GPU takes part of the work if that is faster on this device. `gpu: "off"` prevents it,
+  and `warmUp()` tells whether it does.
 - **Fees.** Provable's FeeMaster pays only for proofs it makes. Here the sender pays from their public ALEO
   (`{ kind: "self" }`), or a sponsor does (`{ kind: "sponsor", authorizeFee }`). A sponsor sees the execution's
   transitions, which are public once it is broadcast, and returns a signed fee; `packages/aleo/fee-signer` is the module

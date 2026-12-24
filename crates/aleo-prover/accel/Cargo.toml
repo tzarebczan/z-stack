@@ -10,6 +10,7 @@ publish = false
 crate-type = ["rlib"]
 
 [dependencies]
+js-sys = "0.3"
 rayon = "1"
 snarkvm-curves = { version = "=5.1.0", default-features = false }
 snarkvm-fields = { version = "=5.1.0", default-features = false }

@@ -24,6 +24,22 @@ fn js(error: anyhow::Error) -> JsError {
     JsError::new(&format!("{error:#}"))
 }
 
+/// Scalars for measurements, the same every time.
+fn random_scalars(count: usize) -> Vec<BigInteger256> {
+    let mut word = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = || {
+        word ^= word << 13;
+        word ^= word >> 7;
+        word ^= word << 17;
+        word
+    };
+    (0..count).map(|_| BigInteger256([next(), next(), next(), next() >> 12])).collect()
+}
+
+/// Points of the sum that decides whether to use a GPU, a small one for a proof.
+#[cfg(target_feature = "atomics")]
+const GPU_TRIAL: usize = 1 << 16;
+
 /// Times both field kernels on this machine and keeps the faster one. Returns its name.
 #[wasm_bindgen]
 pub fn calibrate() -> String {
@@ -43,14 +59,7 @@ pub fn calibrate() -> String {
             .collect();
         ProjectiveCurve::batch_normalization_into_affine(points)
     };
-    let mut word = 0x9e37_79b9_7f4a_7c15u64;
-    let mut next = || {
-        word ^= word << 13;
-        word ^= word >> 7;
-        word ^= word << 17;
-        word
-    };
-    let scalars: Vec<_> = (0..TERMS).map(|_| BigInteger256([next(), next(), next(), next() >> 12])).collect();
+    let scalars = random_scalars(TERMS);
     let time = |kernel| {
         if !aleo_accel::choose(kernel) {
             return f64::INFINITY;
@@ -69,6 +78,13 @@ pub fn calibrate() -> String {
     let best = if time(Choice::Fma) < time(Choice::Int) { Choice::Fma } else { Choice::Int };
     aleo_accel::choose(best);
     format!("{best:?}")
+}
+
+/// Where `gpu.worker.ts` finds its requests, in this module's memory.
+#[cfg(target_feature = "atomics")]
+#[wasm_bindgen(js_name = gpuControl)]
+pub fn gpu_control() -> usize {
+    aleo_accel::gpu::control() as usize
 }
 
 #[wasm_bindgen]
@@ -91,6 +107,37 @@ impl AleoProver {
     #[wasm_bindgen(js_name = addSetupFile)]
     pub fn add_setup_file(&self, name: &str, bytes: &[u8]) -> Result<(), JsError> {
         self.0.add_setup_file(name, bytes).map_err(js)
+    }
+
+    /// Uses the GPU from here on if it is right and makes sums faster, or, with `always`, if it is right. Returns whether
+    /// it does. Its worker has to be ready, and the setup complete.
+    #[cfg(target_feature = "atomics")]
+    #[wasm_bindgen(js_name = tryGpu)]
+    pub fn try_gpu(&self, always: bool) -> Result<bool, JsError> {
+        let bases = self.0.setup_points(GPU_TRIAL).map_err(js)?;
+        let scalars = random_scalars(GPU_TRIAL);
+        let time = || {
+            let start = js_sys::Date::now();
+            let sum = aleo_accel::msm_g1(&bases, &scalars);
+            (sum, js_sys::Date::now() - start)
+        };
+        aleo_accel::gpu::disable();
+        let (expected, _) = time();
+        let (_, alone) = time();
+        // All of it, which checks the GPU and compiles its shader for real, then the share that its speed suggests.
+        aleo_accel::gpu::enable(1.0, always);
+        for _ in 0..2 {
+            if time().0 != expected || !aleo_accel::gpu::enabled() {
+                aleo_accel::gpu::disable();
+                return Ok(false);
+            }
+        }
+        aleo_accel::gpu::enable(alone / (alone + aleo_accel::gpu::last_ms()), always);
+        let together = (0..3).map(|_| time().1).fold(f64::INFINITY, f64::min);
+        if !always && together > 0.9 * alone {
+            aleo_accel::gpu::disable();
+        }
+        Ok(aleo_accel::gpu::enabled())
     }
 
     #[wasm_bindgen(js_name = addVerifyingKey)]
@@ -141,6 +188,14 @@ impl AleoProver {
                 .transpose()?;
             let paths = paths.iter().map(|path| StatePath::<N>::from_str(path)).collect::<Result<_>>()?;
             let ledger = Ledger { height, state_root, paths };
+            #[cfg(target_feature = "atomics")]
+            if aleo_accel::gpu::enabled() {
+                // Proofs are verified, so a wrong sum ends here. The threads get them right.
+                match self.0.prove(authorization.clone(), fee.clone(), &ledger, &mut rand::rng()) {
+                    Ok(transaction) => return Ok(transaction.to_string()),
+                    Err(_) => aleo_accel::gpu::disable(),
+                }
+            }
             Ok(self.0.prove(authorization, fee, &ledger, &mut rand::rng())?.to_string())
         };
         run().map_err(js)

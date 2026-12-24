@@ -39,7 +39,18 @@ export interface ProverStart {
   readonly assetsUrl: string;
   readonly setupUrl: string;
   readonly threads: number;
+  readonly gpu: AleoGpuUse;
 }
+
+/** How the prover runs on this device. */
+export interface AleoProverSetup {
+  readonly threads: number;
+  /** Whether the GPU takes a share of the work. */
+  readonly gpu: boolean;
+}
+
+/** Whether the GPU takes a share of the work: `auto` if that is faster here, `always` for tests. */
+export type AleoGpuUse = "auto" | "always" | "off";
 
 export type ProverCall =
   | { readonly call: "start"; readonly options: ProverStart }
@@ -54,7 +65,7 @@ export type ProverCall =
   | { readonly call: "verifyingKey"; readonly program: string; readonly function: string };
 
 export interface ProverResults {
-  start: void;
+  start: AleoProverSetup;
   load: void;
   quote: AleoProofQuote;
   prove: string;

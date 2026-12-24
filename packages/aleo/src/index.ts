@@ -23,10 +23,12 @@ export type {
   AleoProverCallOptions,
 } from "./local-prover";
 export type {
+  AleoGpuUse,
   AleoProgramSource,
   AleoProofQuote,
   AleoProofRequest,
   AleoProverProgress,
+  AleoProverSetup,
   AleoProverStage,
 } from "./prover-protocol";
 export type { AleoFeePayer, AleoFeeRequest, AleoLocalProving } from "./local";

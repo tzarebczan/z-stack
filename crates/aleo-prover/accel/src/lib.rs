@@ -5,10 +5,14 @@
 //! multiply-adds on doubles ([`fma`]) or with 32x32 to 64 bit integer products ([`int`]).
 #![cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #![allow(clippy::needless_range_loop)]
+// Threads need a nightly toolchain anyway.
+#![cfg_attr(target_feature = "atomics", feature(stdarch_wasm_atomic_wait))]
 
 mod consts;
 #[cfg(target_feature = "relaxed-simd")]
 pub mod fma;
+#[cfg(target_feature = "atomics")]
+pub mod gpu;
 pub mod int;
 pub mod kernel;
 pub mod msm;

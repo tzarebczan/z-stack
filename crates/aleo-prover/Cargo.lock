@@ -20,6 +20,7 @@ dependencies = [
 name = "aleo-accel"
 version = "0.1.0"
 dependencies = [
+ "js-sys",
  "rayon",
  "snarkvm-curves",
  "snarkvm-fields",

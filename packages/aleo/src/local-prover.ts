@@ -1,9 +1,11 @@
 import { AleoError } from "./errors";
 import type {
+  AleoGpuUse,
   AleoProgramSource,
   AleoProofQuote,
   AleoProofRequest,
   AleoProverProgress,
+  AleoProverSetup,
   ProverCall,
   ProverMessage,
   ProverResults,
@@ -12,7 +14,7 @@ import type {
 /** Proves transactions on this device. */
 export interface AleoLocalProver {
   /** Loads the prover and its keys, so that a later proof starts at once. */
-  warmUp(onProgress?: (progress: AleoProverProgress) => void, signal?: AbortSignal): Promise<void>;
+  warmUp(onProgress?: (progress: AleoProverProgress) => void, signal?: AbortSignal): Promise<AleoProverSetup>;
   /** Adds programs, imports first, and any verifying keys known for their functions. */
   load(
     programs: readonly AleoProgramSource[],
@@ -40,6 +42,8 @@ export interface AleoLocalProverOptions {
   setupUrl: string;
   /** Threads to prove with. Defaults to {@link aleoProvingThreads}. */
   threads?: number;
+  /** Whether a GPU takes a share of the work. By default it does where that is faster, which takes several threads. */
+  gpu?: AleoGpuUse;
   /** How long to keep the prover's memory after its last call, in milliseconds. Defaults to 30 seconds. */
   idleMs?: number;
   /** Replaces the worker in tests. */
@@ -96,12 +100,13 @@ export function createAleoLocalProver(options: AleoLocalProverOptions): AleoLoca
     options.createWorker ??
     (() => new Worker(new URL("./prover.worker.ts", import.meta.url), { type: "module", name: "aleo-prover" }));
   const threads = Math.max(1, Math.min(options.threads ?? aleoProvingThreads(), MAX_THREADS));
+  const gpu = options.gpu ?? "auto";
   const idleMs = options.idleMs ?? DEFAULT_IDLE_MS;
 
   interface Session {
     worker: Worker;
     pending: Map<number, Pending>;
-    started: Promise<void>;
+    started: Promise<AleoProverSetup>;
     /** Program sources and verifying keys it has. */
     loaded: Set<string>;
   }
@@ -156,7 +161,7 @@ export function createAleoLocalProver(options: AleoLocalProverOptions): AleoLoca
     const created: Session = {
       worker,
       pending: new Map(),
-      started: Promise.resolve(),
+      started: Promise.resolve({ threads, gpu: false }),
       loaded: new Set(),
     };
     worker.onmessage = ({ data }: MessageEvent<ProverMessage>) => {
@@ -172,7 +177,7 @@ export function createAleoLocalProver(options: AleoLocalProverOptions): AleoLoca
     session = created;
     created.started = post(
       created,
-      { call: "start", options: { assetsUrl: options.assetsUrl, setupUrl: options.setupUrl, threads } },
+      { call: "start", options: { assetsUrl: options.assetsUrl, setupUrl: options.setupUrl, threads, gpu } },
       call,
     ).catch((error: unknown) => {
       end(created, new AleoError("local_proving_unavailable", error));
@@ -191,9 +196,7 @@ export function createAleoLocalProver(options: AleoLocalProverOptions): AleoLoca
   };
 
   return {
-    async warmUp(onProgress, signal) {
-      await open({ onProgress, signal }).started;
-    },
+    warmUp: async (onProgress, signal) => open({ onProgress, signal }).started,
     async load(programs, verifyingKeys = [], call = {}) {
       const current = open(call);
       await current.started;

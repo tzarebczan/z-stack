@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `@z-stack/aleo` can prove USDCx transfers and joins on the user's device (`local`), in threaded WebAssembly, instead of delegating them to Provable. Delegated proving with Provable's FeeMaster stays the default. The network fee comes from the sender's public ALEO or from a sponsor, for whose server there is a fee signer. `joinUsdcxRecords` takes `rpc` in place of `network`, and `beforeSubmit` receives the transaction ID when it is known. Build the prover with `pnpm build:aleo-prover`.
+- `@z-stack/aleo` can prove USDCx transfers and joins on the user's device (`local`), in threaded WebAssembly and, where that helps, on the GPU, instead of delegating them to Provable. Delegated proving with Provable's FeeMaster stays the default. The network fee comes from the sender's public ALEO or from a sponsor, for whose server there is a fee signer. `joinUsdcxRecords` takes `rpc` in place of `network`, and `beforeSubmit` receives the transaction ID when it is known. Build the prover with `pnpm build:aleo-prover`.
 
 ## 0.1.0-alpha.18
 

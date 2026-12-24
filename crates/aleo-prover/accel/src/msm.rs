@@ -76,7 +76,7 @@ fn to_affine<K: Kernel>(p: &Pt) -> G1Affine {
 
 /// The inverses of both lanes, or `None` if one is zero.
 #[inline(never)]
-fn invert<K: Kernel>(v: &K::V) -> Option<K::V> {
+pub(crate) fn invert<K: Kernel>(v: &K::V) -> Option<K::V> {
     let [a, b] = K::pack(&K::mul(v, &K::unpack(&K::TO, &K::TO)));
     let (a, b) = (fq(a), fq(b));
     let i = (a * b).inverse()?;
@@ -106,7 +106,7 @@ struct Selected<'a> {
     bases: &'a [Packed],
     index: &'a [u32],
 }
-const NEG: u32 = 1 << 31;
+pub(crate) const NEG: u32 = 1 << 31;
 impl<K: Kernel> Source<K> for Selected<'_> {
     #[inline(always)]
     fn x(&self, i: usize, j: usize) -> K::V {
@@ -420,9 +420,8 @@ fn sort_window(scalars: &[BigInteger256], c: usize, w: usize) -> (Vec<u32>, Vec<
     (index, counts)
 }
 
-/// The weighted bucket sum of window `w`.
-fn window<K: Kernel>(bases: &[Packed], scalars: &[BigInteger256], c: usize, w: usize) -> G1Projective {
-    let (index, counts) = sort_window(scalars, c, w);
+/// The weighted sum of buckets of points, given as [`sort_window`] returns them.
+fn window<K: Kernel>(bases: &[Packed], (index, counts): &(Vec<u32>, Vec<u32>)) -> G1Projective {
     let mut buckets = vec![EMPTY; counts.len()];
     // Cut the buckets into runs of about TASK points.
     let mut tasks = vec![];
@@ -451,7 +450,28 @@ fn window<K: Kernel>(bases: &[Packed], scalars: &[BigInteger256], c: usize, w: u
             return sum;
         }
     }
-    window_projective::<K>(bases, &index, &counts)
+    window_projective::<K>(bases, index, counts)
+}
+
+/// The sum of each window, by the threads and, if there is one that helps, a GPU.
+fn windows<K: Kernel>(bases: &[Packed], scalars: &[BigInteger256], c: usize, count: usize) -> Vec<G1Projective> {
+    let own = |from: usize| -> Vec<_> {
+        (from..count).into_par_iter().map(|w| window::<K>(bases, &sort_window(scalars, c, w))).collect()
+    };
+    #[cfg(target_feature = "atomics")]
+    if let Some(turn) = crate::gpu::turn(scalars.len(), count) {
+        let sorted: Vec<_> = (0..turn.windows).into_par_iter().map(|w| sort_window(scalars, c, w)).collect();
+        let request = crate::gpu::request::<K>(turn, bases, &sorted);
+        let start = js_sys::Date::now();
+        let rest = own(sorted.len());
+        let mut sums: Vec<_> = match request.finish::<K>(js_sys::Date::now() - start) {
+            Some(gpu) => gpu.windows.par_iter().map(|w| window::<K>(&gpu.points, w)).collect(),
+            None => sorted.par_iter().map(|w| window::<K>(bases, w)).collect(),
+        };
+        sums.extend(rest);
+        return sums;
+    }
+    own(0)
 }
 
 /// The sum of `scalars[i] * bases[i]`. Scalars are plain integers below 2^253.
@@ -461,8 +481,7 @@ pub fn msm<K: Kernel>(bases: &[Packed], scalars: &[BigInteger256]) -> G1Projecti
         return G1Projective::zero();
     }
     let c = window_bits(scalars.len());
-    let sums: Vec<G1Projective> =
-        (0..254usize.div_ceil(c)).into_par_iter().map(|w| window::<K>(bases, scalars, c, w)).collect();
+    let sums = windows::<K>(&bases[..scalars.len()], scalars, c, 254usize.div_ceil(c));
     let mut total = G1Projective::zero();
     for s in sums.iter().rev() {
         for _ in 0..c {
