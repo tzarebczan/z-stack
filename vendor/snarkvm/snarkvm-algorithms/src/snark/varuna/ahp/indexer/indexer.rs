@@ -122,9 +122,9 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
     /// [z-stack] Whether to evaluate the matrices of a circuit to prove with. Where memory is short, that is only for the
     /// commitments of an unknown verifying key: see `Circuit::prune_row_col_evals`.
     fn needs_evals(#[allow(unused)] id: &CircuitId) -> bool {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
         return !crate::snark::varuna::known_keys::contains(id);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "low-memory")))]
         true
     }
 

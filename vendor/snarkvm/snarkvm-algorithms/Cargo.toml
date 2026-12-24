@@ -49,6 +49,7 @@ repository = "https://github.com/ProvableHQ/snarkVM"
 [features]
 cuda = ["dep:snarkvm-algorithms-cuda"]
 filesystem = ["snarkvm-parameters/filesystem"]
+low-memory = []
 test-helpers = []
 
 [lib]

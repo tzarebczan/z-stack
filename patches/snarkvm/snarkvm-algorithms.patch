@@ -1,8 +1,16 @@
 diff --git a/snarkvm-algorithms/Cargo.toml b/snarkvm-algorithms/Cargo.toml
-index 87ec2c5..2d28933 100644
+index 87ec2c5..c9d8578 100644
 --- a/snarkvm-algorithms/Cargo.toml
 +++ b/snarkvm-algorithms/Cargo.toml
-@@ -130,6 +130,9 @@ version = "=5.1.0"
+@@ -49,6 +49,7 @@ repository = "https://github.com/ProvableHQ/snarkVM"
+ [features]
+ cuda = ["dep:snarkvm-algorithms-cuda"]
+ filesystem = ["snarkvm-parameters/filesystem"]
++low-memory = []
+ test-helpers = []
+ 
+ [lib]
+@@ -130,6 +131,9 @@ version = "=5.1.0"
  [dependencies.thiserror]
  version = "2.0.11"
  
@@ -13,7 +21,7 @@ index 87ec2c5..2d28933 100644
  version = "1.3.3"
  
 diff --git a/snarkvm-algorithms/src/fft/domain.rs b/snarkvm-algorithms/src/fft/domain.rs
-index c097198..e965095 100644
+index c097198..e66656a 100644
 --- a/snarkvm-algorithms/src/fft/domain.rs
 +++ b/snarkvm-algorithms/src/fft/domain.rs
 @@ -221,6 +221,12 @@ impl<F: FftField> EvaluationDomain<F> {
@@ -108,10 +116,12 @@ index c097198..e965095 100644
      }
  
      #[allow(unused)]
-@@ -654,6 +672,12 @@ impl<F: FftField> EvaluationDomain<F> {
+@@ -654,6 +672,14 @@ impl<F: FftField> EvaluationDomain<F> {
          ord: FFTOrder,
          pre_comp: &FFTPrecomputation<F>,
      ) {
++        // [z-stack]
++        crate::interrupt::check();
 +        // [z-stack] In the vectorized transforms, every order is the natural one. See `is_vectorized`.
 +        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 +        if is_vectorized::<T, F>(x_s.len()) {
@@ -121,7 +131,7 @@ index c097198..e965095 100644
          use FFTOrder::*;
          let pc = pre_comp.precomputation_for_subdomain(self).unwrap();
  
-@@ -673,12 +697,33 @@ impl<F: FftField> EvaluationDomain<F> {
+@@ -673,12 +699,35 @@ impl<F: FftField> EvaluationDomain<F> {
      // Handles doing an IFFT with handling of being in order and out of order.
      // The results here must all be divided by |x_s|,
      // which is left up to the caller to do.
@@ -146,6 +156,8 @@ index c097198..e965095 100644
          ord: FFTOrder,
          pre_comp: &IFFTPrecomputation<F>,
      ) {
++        // [z-stack]
++        crate::interrupt::check();
 +        // [z-stack] As above.
 +        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 +        if is_vectorized::<T, F>(x_s.len()) {
@@ -155,7 +167,7 @@ index c097198..e965095 100644
          use FFTOrder::*;
          let pc = pre_comp.precomputation_for_subdomain(self).unwrap();
  
-@@ -887,7 +932,16 @@ pub(super) fn bitrev(a: u64, log_len: u32) -> u64 {
+@@ -887,7 +936,16 @@ pub(super) fn bitrev(a: u64, log_len: u32) -> u64 {
      a.reverse_bits() >> (64 - log_len)
  }
  
@@ -173,7 +185,7 @@ index c097198..e965095 100644
      derange_helper(xi, log2(xi.len()))
  }
  
-@@ -983,6 +1037,11 @@ pub struct FFTPrecomputation<F: FftField> {
+@@ -983,6 +1041,11 @@ pub struct FFTPrecomputation<F: FftField> {
  }
  
  impl<F: FftField> FFTPrecomputation<F> {
@@ -185,7 +197,7 @@ index c097198..e965095 100644
      pub fn to_ifft_precomputation(&self) -> IFFTPrecomputation<F> {
          let mut inverse_roots = self.roots.clone();
          snarkvm_fields::batch_inversion(&mut inverse_roots);
-@@ -1013,6 +1072,11 @@ pub struct IFFTPrecomputation<F: FftField> {
+@@ -1013,6 +1076,11 @@ pub struct IFFTPrecomputation<F: FftField> {
  }
  
  impl<F: FftField> IFFTPrecomputation<F> {
@@ -226,7 +238,7 @@ index 325add3..4d713ca 100644
                      a
                  })
                  .unwrap();
-diff --git b/snarkvm-algorithms/src/fft/wasm32.rs b/snarkvm-algorithms/src/fft/wasm32.rs
+diff --git a/snarkvm-algorithms/src/fft/wasm32.rs b/snarkvm-algorithms/src/fft/wasm32.rs
 new file mode 100644
 index 0000000..c682c4a
 --- /dev/null
@@ -268,23 +280,60 @@ index 0000000..c682c4a
 +    // SAFETY: `F` is `Fr`.
 +    unsafe { core::mem::transmute_copy(&value) }
 +}
-diff --git b/snarkvm-algorithms/src/large_jobs.rs b/snarkvm-algorithms/src/large_jobs.rs
+diff --git a/snarkvm-algorithms/src/interrupt.rs b/snarkvm-algorithms/src/interrupt.rs
 new file mode 100644
-index 0000000..5c4d37b
+index 0000000..43fbd24
+--- /dev/null
++++ b/snarkvm-algorithms/src/interrupt.rs
+@@ -0,0 +1,31 @@
++//! [z-stack] Ends a proof that nobody waits for any more, where the thread that runs it cannot be ended.
++
++use std::{
++    cell::RefCell,
++    panic::resume_unwind,
++    sync::{
++        Arc,
++        atomic::{AtomicBool, Ordering},
++    },
++};
++
++thread_local! {
++    static FLAG: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
++}
++
++/// What an interrupted proof unwinds with.
++pub struct Interrupted;
++
++/// Ends proofs on this thread soon after `flag` is set. Every thread of the pool that proves has to call this.
++pub fn watch(flag: Arc<AtomicBool>) {
++    FLAG.with(|slot| *slot.borrow_mut() = Some(flag));
++}
++
++/// Unwinds if this thread's flag is set. Called where a proof spends its time, ahead of each sum and transform.
++#[inline]
++pub(crate) fn check() {
++    if FLAG.with(|slot| slot.borrow().as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed))) {
++        // Unlike a panic, this prints nothing.
++        resume_unwind(Box::new(Interrupted));
++    }
++}
+diff --git a/snarkvm-algorithms/src/large_jobs.rs b/snarkvm-algorithms/src/large_jobs.rs
+new file mode 100644
+index 0000000..5fdf1f0
 --- /dev/null
 +++ b/snarkvm-algorithms/src/large_jobs.rs
 @@ -0,0 +1,28 @@
 +//! [z-stack] Jobs that each hold much memory and are parallel within.
 +
-+#[cfg(not(target_arch = "wasm32"))]
++#[cfg(not(any(target_arch = "wasm32", feature = "low-memory")))]
 +pub(crate) use snarkvm_utilities::ExecutionPool as LargeJobs;
 +
-+/// Runs its jobs one after the other. In a browser, where memory is short, that is worth more than the little time it
++/// Runs its jobs one after the other. In a browser or on a phone, where memory is short, that is worth more than the little time it
 +/// takes, and all threads work on each job anyway.
-+#[cfg(target_arch = "wasm32")]
++#[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
 +pub(crate) struct LargeJobs<'a, T>(Vec<Box<dyn FnOnce() -> T + Send + 'a>>);
 +
-+#[cfg(target_arch = "wasm32")]
++#[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
 +impl<'a, T> LargeJobs<'a, T> {
 +    pub(crate) fn new() -> Self {
 +        Self(Vec::new())
@@ -303,14 +352,15 @@ index 0000000..5c4d37b
 +    }
 +}
 diff --git a/snarkvm-algorithms/src/lib.rs b/snarkvm-algorithms/src/lib.rs
-index 10c27a6..5ce8556 100644
+index 10c27a6..11144b7 100644
 --- a/snarkvm-algorithms/src/lib.rs
 +++ b/snarkvm-algorithms/src/lib.rs
-@@ -35,6 +35,10 @@ pub mod srs;
+@@ -35,6 +35,11 @@ pub mod srs;
  pub mod errors;
  pub use errors::*;
  
 +// [z-stack]
++pub mod interrupt;
 +mod large_jobs;
 +pub(crate) use large_jobs::LargeJobs;
 +
@@ -318,13 +368,15 @@ index 10c27a6..5ce8556 100644
  /// crate implements it.
  ///
 diff --git a/snarkvm-algorithms/src/msm/variable_base/mod.rs b/snarkvm-algorithms/src/msm/variable_base/mod.rs
-index 414dc65..fa988f4 100644
+index 414dc65..0af6d01 100644
 --- a/snarkvm-algorithms/src/msm/variable_base/mod.rs
 +++ b/snarkvm-algorithms/src/msm/variable_base/mod.rs
-@@ -120,6 +120,25 @@ impl VariableBase {
+@@ -120,6 +120,27 @@ impl VariableBase {
      /// `2^G::ScalarField::size_in_bits()`. See `batched::msm` for bases outside
      /// the prime-order subgroup.
      pub fn msm<G: AffineCurve>(bases: &[G], scalars: &[<G::ScalarField as PrimeField>::BigInteger]) -> G::Projective {
++        // [z-stack]
++        crate::interrupt::check();
 +        // [z-stack] Browsers have neither the assembly nor the wide multiplications the CPU code is written for.
 +        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 +        if TypeId::of::<G>() == TypeId::of::<G1Affine>() {
@@ -361,7 +413,7 @@ index 118264a..680beab 100644
              let seed = rng.as_mut().map(|r| {
                  let mut seed = [0u8; 32];
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/indexer/circuit.rs b/snarkvm-algorithms/src/snark/varuna/ahp/indexer/circuit.rs
-index 332556b..9560536 100644
+index 332556b..0898214 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/indexer/circuit.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/ahp/indexer/circuit.rs
 @@ -27,7 +27,7 @@ use crate::{
@@ -396,7 +448,7 @@ index 332556b..9560536 100644
          self.b_arith.row_col = None;
          self.c_arith.row_col = None;
 +        // [z-stack] Where memory is short, drop all of them. The one round that reads them computes them again.
-+        #[cfg(target_arch = "wasm32")]
++        #[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
 +        for arith in [&mut self.a_arith, &mut self.b_arith, &mut self.c_arith] {
 +            for evals in [&mut arith.row, &mut arith.col, &mut arith.row_col_val] {
 +                evals.evaluations = Vec::new();
@@ -457,7 +509,7 @@ index 7f40a07..4281ede 100644
      fn write_le<W: Write>(&self, mut w: W) -> Result<(), io::Error> {
          (self.num_public_inputs as u64).write_le(&mut w)?;
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/indexer/indexer.rs b/snarkvm-algorithms/src/snark/varuna/ahp/indexer/indexer.rs
-index 6fe2984..21bc5ba 100644
+index 6fe2984..1f6fb30 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/indexer/indexer.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/ahp/indexer/indexer.rs
 @@ -60,7 +60,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
@@ -476,9 +528,9 @@ index 6fe2984..21bc5ba 100644
 +    /// [z-stack] Whether to evaluate the matrices of a circuit to prove with. Where memory is short, that is only for the
 +    /// commitments of an unknown verifying key: see `Circuit::prune_row_col_evals`.
 +    fn needs_evals(#[allow(unused)] id: &CircuitId) -> bool {
-+        #[cfg(target_arch = "wasm32")]
++        #[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
 +        return !crate::snark::varuna::known_keys::contains(id);
-+        #[cfg(not(target_arch = "wasm32"))]
++        #[cfg(not(any(target_arch = "wasm32", feature = "low-memory")))]
 +        true
 +    }
 +
@@ -1204,9 +1256,9 @@ index d62364e..73575aa 100644
      }
  
      fn calculate_lineval_sumcheck_instance_witness_polys(
-diff --git b/snarkvm-algorithms/src/snark/varuna/known_keys.rs b/snarkvm-algorithms/src/snark/varuna/known_keys.rs
+diff --git a/snarkvm-algorithms/src/snark/varuna/known_keys.rs b/snarkvm-algorithms/src/snark/varuna/known_keys.rs
 new file mode 100644
-index 0000000..0685a9d
+index 0000000..be52e22
 --- /dev/null
 +++ b/snarkvm-algorithms/src/snark/varuna/known_keys.rs
 @@ -0,0 +1,45 @@
@@ -1245,7 +1297,7 @@ index 0000000..0685a9d
 +}
 +
 +/// Whether [`get`] has a key for the circuit `id`.
-+#[cfg(target_arch = "wasm32")]
++#[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
 +pub(super) fn contains(id: &CircuitId) -> bool {
 +    KEYS.read().unwrap().contains_key(&id.0)
 +}

@@ -120,6 +120,8 @@ impl VariableBase {
     /// `2^G::ScalarField::size_in_bits()`. See `batched::msm` for bases outside
     /// the prime-order subgroup.
     pub fn msm<G: AffineCurve>(bases: &[G], scalars: &[<G::ScalarField as PrimeField>::BigInteger]) -> G::Projective {
+        // [z-stack]
+        crate::interrupt::check();
         // [z-stack] Browsers have neither the assembly nor the wide multiplications the CPU code is written for.
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         if TypeId::of::<G>() == TypeId::of::<G1Affine>() {

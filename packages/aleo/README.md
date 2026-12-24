@@ -50,6 +50,10 @@ await executeUsdcxTransfer({ ...transfer, local: { prover, feePayer: { kind: "se
   origin as `assetsUrl`; it is about 24 MB (12 MB compressed), and nothing loads before the first use. The first proof also
   fetches public setup files, whose hashes the prover checks and which the browser then caches: 3 MB for a public
   transfer, 16 MB for shielding, and 91 MB for whatever spends a record.
+- **Apps.** A web view gets no threads on Android, and its page has less memory than an app. An Android or iOS app can prove
+  for the page in its web view with [`native/aleo`](https://github.com/tzarebczan/z-stack/tree/main/native/aleo):
+  `const app = findAleoNativeApp()` finds it, and `createAleoNativeProver(app)` takes the place of
+  `createAleoLocalProver`. The app downloads the setup files, and the page then needs neither `assetsUrl` nor the CSP below.
 - **Page.** The CSP has to allow `'wasm-unsafe-eval'` and workers from the page's own origin. Threads need cross-origin
   isolation: `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. Safari does not know
   `credentialless`, the milder value of the latter. Without isolation, as in many embedded pages, a proof runs on one
