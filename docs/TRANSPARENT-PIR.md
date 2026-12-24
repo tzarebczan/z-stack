@@ -1,7 +1,7 @@
 # Private transparent history
 
 `transparentScan: "pir"` retrieves confirmed transparent receives and spends using
-Transparent v12 PIR. It requires a separately consented `server.transparentPir`
+Transparent PIR (shard schema v12 or v13). It requires a separately consented `server.transparentPir`
 transport. It never calls `utxos(addresses)` as a fallback. The existing `"off"`
 and `"compact"` policies remain available.
 

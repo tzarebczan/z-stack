@@ -42,6 +42,20 @@ result with this crate. No checkout or dependency source is modified. Replace
 this adaptation when upstream supplies an equivalent yielding or async walker
 that passes the same native/WASM, differential and canonical-wallet fixtures.
 
+Valar moved its service from `transparent-shard-v12` to `transparent-shard-v13`
+on 24 December 2026. `src/schema.rs` is ours, not upstream's. It reads both
+schemas for ordinary scripts: v12 rows through the pinned codec, v13 rows through
+`zakura-pir-protocol` 0.2.0-rc.7, dropping post-quantum entries that share a row.
+Table seeds and query bindings use the exact schema the service names. On mainnet
+v12 is refused once the publication or the target reaches NU8 (3,685,000), as
+upstream's client does. A saved v12 store restarts once under v13, because every
+manifest digest changed, and is never taken back to v12. The wallet keeps its
+history until the v13 pass completes.
+
+`tests/v13_service` adapts `src/transparent/testing/{native,publication,service}.rs`
+from `zakura-pir-client` 0.2.0-rc.9 (MIT OR Apache-2.0, used under Apache-2.0).
+Only import paths changed.
+
 The fixture publisher and in-process server adapter in `tests/fixture.rs` adapt
 `zakura/pir-transparent/src/testing/service.rs` at wallet-libraries commit
 `3acb18a2f3eaff8f4739d1b26edc73095b80ff26`. The local changes allow a test to name
