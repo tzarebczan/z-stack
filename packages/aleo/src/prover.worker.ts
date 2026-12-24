@@ -38,7 +38,7 @@ interface WasmProver {
 }
 
 interface WasmModule {
-  default(options: { module_or_path: string; memory?: WebAssembly.Memory }): Promise<unknown>;
+  default(options: { module_or_path: Promise<Response>; memory?: WebAssembly.Memory }): Promise<unknown>;
   /** Only in the builds with threads. */
   initThreadPool?(threads: number): Promise<void>;
   calibrate(): string;
@@ -111,21 +111,24 @@ function within<T>(ms: number, promise: Promise<T>, otherwise: string): Promise<
 }
 
 async function start(options: ProverStart, report: (progress: AleoProverProgress) => void): Promise<AleoProverSetup> {
-  // This code gets private keys.
-  if (new URL(options.assetsUrl, self.origin).origin !== self.origin) {
+  // This code gets private keys. The page's CSP keeps the module's import from being redirected elsewhere.
+  const assets = new URL(options.assetsUrl, self.location.href);
+  if (!/^https?:$/.test(assets.protocol) || assets.origin !== self.origin) {
     throw new Error("The prover's files have to come from the page's own origin");
   }
-  const manifestResponse = await fetch(`${options.assetsUrl}/manifest.json`);
+  const assetsUrl = assets.href.replace(/\/$/, "");
+  const manifestResponse = await fetch(`${assetsUrl}/manifest.json`, { redirect: "error" });
   if (!manifestResponse.ok) throw new Error(`The prover's files are missing (HTTP ${manifestResponse.status})`);
   const manifest = (await manifestResponse.json()) as ProverManifest;
   const smaller = manifest.setup.filter((file) => file.exponent <= options.setupExponent);
   const addSetup = fetchSetup(smaller, options.setupUrl, report);
   const build = hasRelaxedSimd() ? "relaxed" : "simd";
   const single = options.threads === 1;
-  const directory = `${options.assetsUrl}/${build}${single ? "-single" : ""}`;
+  const directory = `${assetsUrl}/${build}${single ? "-single" : ""}`;
   const wasm = (await import(/* @vite-ignore */ /* webpackIgnore: true */ `${directory}/aleo_prover.js`)) as WasmModule;
   const memory = single ? undefined : reserveMemory(manifest.initialPages[build]);
-  await wasm.default({ module_or_path: `${directory}/aleo_prover_bg.wasm`, memory });
+  const binary = fetch(`${directory}/aleo_prover_bg.wasm`, { redirect: "error" });
+  await wasm.default({ module_or_path: binary, memory });
   if (!single) await within(THREADS_MS, wasm.initThreadPool!(options.threads), "The prover's threads did not start");
   wasm.calibrate();
   const gpu = memory && options.gpu !== "off" ? startGpu({ memory, control: wasm.gpuControl!() }) : undefined;
@@ -187,12 +190,23 @@ function fetchSetup(files: readonly SetupFile[], setupUrl: string, report: (prog
     // What is left takes a moment: checking them, and trying the GPU.
     if (loadedBytes === totalBytes) report({ stage: "preparing" });
   };
+  const fetchFile = (file: SetupFile) => download(`${setupUrl}/${file.name}`, file.size, count, failed.signal);
+  /** Removes a file that turned out to be useless from the cache, and fetches it. */
+  const refetch = async (file: SetupFile) => {
+    totalBytes += file.size;
+    await (await cache)?.delete(`${setupUrl}/${file.name}`).catch(() => undefined);
+    return fetchFile(file);
+  };
   const load = async (index: number): Promise<{ bytes: Uint8Array<ArrayBuffer>; cached: boolean }> => {
     const file = files[index]!;
     const hits = await cached;
     const hit = hits[index];
-    if (hit) return { bytes: new Uint8Array(await hit.arrayBuffer()), cached: true };
-    return { bytes: await download(`${setupUrl}/${file.name}`, file.size, count, failed.signal), cached: false };
+    if (!hit) return { bytes: await fetchFile(file), cached: false };
+    try {
+      return { bytes: new Uint8Array(await hit.arrayBuffer()), cached: true };
+    } catch {
+      return { bytes: await refetch(file), cached: false };
+    }
   };
 
   void cached.then((hits) => {
@@ -233,14 +247,20 @@ function fetchSetup(files: readonly SetupFile[], setupUrl: string, report: (prog
       if (!pending[index]) await Promise.all(kept);
       // Nothing starts after a failure.
       if (!pending[index]) throw failed.signal.reason;
-      const { bytes, cached } = await pending[index];
+      let { bytes, cached } = await pending[index];
       pending[index] = undefined as never;
       const url = `${setupUrl}/${file.name}`;
       try {
-        created.addSetupFile(file.name, bytes);
+        try {
+          created.addSetupFile(file.name, bytes);
+        } catch (error) {
+          if (!cached || error instanceof WebAssembly.RuntimeError) throw error;
+          cached = false;
+          bytes = await refetch(file);
+          created.addSetupFile(file.name, bytes);
+        }
       } catch (error) {
         failed.abort(error);
-        if (cached) await (await cache)?.delete(url);
         throw error;
       }
       const release = () => {

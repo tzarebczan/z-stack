@@ -45,8 +45,8 @@ await executeUsdcxTransfer({ ...transfer, local: { prover, feePayer: { kind: "se
   whether the setup files are on the device already, so that a page can prepare early without a large download that may
   turn out to be unwanted.
 - **Signing.** The prover's worker also signs the transfer, and the fee if the sender pays it, so it receives the private
-  key. The SDK would do it on the page's own thread, and block that for seconds the first time. A prover without
-  `authorize`, such as one in an app, leaves the signing to the SDK.
+  key: let the page's CSP keep scripts to its own origin, and abort `signal` when the wallet locks. The SDK would do it on the page's own thread, and block that for seconds the first time. A prover with its own
+  `createWorker`, such as one in an app, leaves the signing to the SDK.
 - **Programs.** A node could pass off a program that reveals what USDCx keeps private, so only the deployments in
   `USDCX_PROGRAMS` are accepted, and anything else fails with `unsupported_program`. When USDCx is upgraded, run
   `node scripts/update-usdcx-pins.mjs --save=directory`, review the sources and release a new version. The prover is for

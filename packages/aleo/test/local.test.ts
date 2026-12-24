@@ -447,6 +447,12 @@ describe("the prover's worker", () => {
     });
   };
 
+  it("signs only in this package's own worker", () => {
+    const urls = { assetsUrl: "/aleo-prover", setupUrl: "/setup" };
+    assert.equal(typeof createAleoLocalProver(urls).authorize, "function");
+    assert.equal(create(() => undefined).authorize, undefined);
+  });
+
   it("starts once, loads each program once and frees its memory when idle", async () => {
     const local = create(() => ({ result: "done" }), 5);
     const program = { source: "program a.aleo;", edition: 0 };

@@ -26,8 +26,9 @@ export interface AleoLocalProver {
     options?: AleoProverCallOptions,
   ): Promise<void>;
   /**
-   * Signs a call without proving it, and returns the authorization as JSON. The program has to be loaded first. The SDK
-   * signs instead where this is missing, which blocks the page for seconds the first time.
+   * Signs a call without proving it, and returns the authorization as JSON. The program has to be loaded first. A call
+   * that waits for its turn is not started once `signal` is aborted. The SDK signs instead where this is missing, which
+   * blocks the page for seconds the first time.
    */
   authorize?(call: AleoCall, options?: AleoProverCallOptions): Promise<string>;
   quote(authorization: string, height: number, options?: AleoProverCallOptions): Promise<AleoProofQuote>;
@@ -68,7 +69,7 @@ export interface AleoLocalProverOptions {
   gpu?: AleoGpuUse;
   /** How long to keep the prover's memory after its last call, in milliseconds. Defaults to 30 seconds. */
   idleMs?: number;
-  /** Replaces the worker, in tests and for provers outside the browser. */
+  /** Replaces the worker, in tests and for provers outside the browser. It is not sent private keys. */
   createWorker?: () => Worker;
 }
 
@@ -120,10 +121,11 @@ export async function aleoSetupCached(
     // Opening it would create it.
     if (!(await caches.has(SETUP_CACHE))) return false;
     const [cache, manifest] = await Promise.all([caches.open(SETUP_CACHE), fetch(`${assetsUrl}/manifest.json`)]);
+    if (!manifest.ok) return false;
     const { setup } = (await manifest.json()) as ProverManifest;
     const files = setup.filter(({ exponent }) => exponent <= setupExponent);
     const found = await Promise.all(files.map(({ name }) => cache.match(`${setupUrl}/${name}`)));
-    return found.every(Boolean);
+    return found.length > 0 && found.every(Boolean);
   } catch {
     // Some private windows have no cache.
     return false;
@@ -172,6 +174,8 @@ export function createAleoLocalProver(options: AleoLocalProverOptions): AleoLoca
   const createWorker =
     options.createWorker ??
     (() => new Worker(new URL("./prover.worker.ts", import.meta.url), { type: "module", name: "aleo-prover" }));
+  /** Only this package's own worker gets private keys. */
+  const signs = !options.createWorker;
   const threads = Math.max(1, Math.min(options.threads ?? aleoProvingThreads(), MAX_THREADS));
   const gpu = options.gpu ?? "auto";
   const idleMs = options.idleMs ?? DEFAULT_IDLE_MS;
@@ -410,7 +414,10 @@ export function createAleoLocalProver(options: AleoLocalProverOptions): AleoLoca
         for (const key of newKeys) session.verifyingKeys.add(key);
       });
     },
-    authorize: (call, options) => request({ call: "authorize", request: call }, options),
+    ...(signs && {
+      authorize: (call: AleoCall, options?: AleoProverCallOptions) =>
+        request({ call: "authorize", request: call }, options),
+    }),
     quote: (authorization, height, call) => request({ call: "quote", authorization, height }, call),
     prove: (proof, call) => request({ call: "prove", request: proof }, call),
     prepare: (circuit, call) => request({ call: "prepare", circuit }, call),

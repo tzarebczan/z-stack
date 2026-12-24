@@ -11,6 +11,7 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, extname, join, normalize, resolve } from "node:path";
@@ -59,6 +60,7 @@ const server = createServer((request, response) => {
   const [, area, ...rest] = path.split("/");
   const below = rest.join("/");
   let body;
+  if (area === "moved") return response.writeHead(302, { Location: `/${rest.join("/")}` }).end();
   try {
     if (path === "/") body = "<!doctype html><title>Aleo prover</title>";
     else if (area === "package") body = readFileSync(join(root, "packages", "aleo", "dist", below));
@@ -83,6 +85,22 @@ await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
 const fixture = JSON.parse(readFileSync(join(root, "crates/aleo-prover/tests/fixtures/transfer.json"), "utf8"));
 
+/** A new private key, as base58 of a prefix and a random number below the field's modulus. */
+function newPrivateKey() {
+  const bytes = Buffer.concat([Buffer.from([127, 134, 189, 116, 210, 221, 210, 137, 145, 18, 253]), randomBytes(32)]);
+  bytes[bytes.length - 1] = 0;
+  let number = BigInt(`0x${bytes.toString("hex")}`);
+  let text = "";
+  for (; number > 0n; number /= 58n) text = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"[Number(number % 58n)] + text;
+  return text;
+}
+/** Neither belongs to anyone, and no ledger has had the root. */
+const own = {
+  privateKey: newPrivateKey(),
+  recipient: "aleo1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq3ljyzc",
+  stateRoot: "sr1quqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqg6akjn",
+};
+
 const browser = await launchBrowser(chromium, {
   args: gpu === "always" ? ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-webgpu-adapter=swiftshader"] : [],
 });
@@ -92,7 +110,7 @@ try {
   await page.goto(origin);
   for (const build of builds) {
     const result = await page.evaluate(
-      async ({ build, fixture, proofs, threads, gpu }) => {
+      async ({ build, fixture, own, proofs, threads, gpu }) => {
         const { aleoLocalProvingObstacle, aleoSetupCached, createAleoLocalProver } = await import("/package/local-prover.js");
         const obstacle = aleoLocalProvingObstacle();
         if (obstacle) throw new Error(obstacle);
@@ -143,16 +161,43 @@ try {
           for (const step of ["inclusion", { program: "credits.aleo", function: "fee_public" }, circuit]) await prover.prepare(step);
         });
         await timed("prepared proof", () => prover.prove({ ...request, fee: fixture.fee }));
+
+        // The worker signs a call, and the fee for it, and proves both.
+        const { privateKey, recipient, stateRoot } = own;
+        const mint = { privateKey, program: "usdcx_like.aleo", function: "mint", inputs: [recipient, "5u128"] };
+        const authorization = await timed("sign", () => prover.authorize(mint));
+        const { executionId, microcredits } = await prover.quote(authorization, fixture.height);
+        const inputs = [`${microcredits}u64`, "0u64", executionId];
+        const fee = await prover.authorize({ privateKey, program: "credits.aleo", function: "fee_public", inputs });
+        transactions.push(
+          JSON.parse(await prover.prove({ height: fixture.height, authorization, fee, stateRoot, statePaths: [] })),
+        );
         prover.dispose();
+
+        // A file that the cache damaged is fetched again, and the prover's own files do not come from elsewhere.
+        const cache = await caches.open("aleo-setup-v1");
+        const file = (await cache.keys()).find(({ url }) => url.includes("beta-16"));
+        await cache.put(file, new Response("damaged"));
+        await prover.warmUp({ setupExponent: 16 });
+        const repaired = (await (await cache.match(file)).arrayBuffer()).byteLength > 1000;
+        prover.dispose();
+        const moved = await createAleoLocalProver({ ...urls, assetsUrl: `${location.origin}/moved/${build}` })
+          .warmUp()
+          .then(
+            () => "none",
+            (error) => error.code,
+          );
         const ids = transactions.map(({ id }) => id);
-        return { times, setup, downloaded, microcredits: String(quote.microcredits), commitments: quote.commitments.length, refusal, malformed, cached, stages, gpuWindows, ids };
+        return { times, setup, downloaded, microcredits: String(quote.microcredits), commitments: quote.commitments.length, refusal, malformed, repaired, moved, cached, stages, gpuWindows, ids };
       },
-      { build, fixture, proofs, threads, gpu },
+      { build, fixture, own, proofs, threads, gpu },
     );
     assert.equal(result.refusal, "local_proving_failed", "a fee for another transaction was accepted");
     // The builds after the first find the files that it downloaded.
     assert.deepEqual(result.cached, [build !== builds[0], true]);
     assert.deepEqual(result.stages, ["preparing"], "files that are kept count as a download");
+    assert.ok(result.repaired, "a damaged file stayed in the cache");
+    assert.equal(result.moved, "local_proving_unavailable", "a redirect was followed");
     assert.equal(result.malformed, "The private key is malformed");
     assert.equal(result.commitments, 1);
     assert.equal(result.setup.gpu, gpu === "always" && !build.endsWith("-single"), "the GPU's sums are wrong");
@@ -161,7 +206,8 @@ try {
     console.log(`${build}: ${result.microcredits} microcredits, ${result.downloaded} setup bytes, ${result.gpuWindows} GPU windows, ms:`, result.times);
   }
   const setupRequests = requested.filter((path) => path.startsWith("/setup/"));
-  assert.equal(new Set(setupRequests).size, setupRequests.length, "a setup file was fetched twice");
+  // Each build repairs one.
+  assert.equal(setupRequests.length, new Set(setupRequests).size + builds.length, "a setup file was fetched again");
 } finally {
   await browser.close();
   server.close();

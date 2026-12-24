@@ -78,7 +78,7 @@ interface PinnedPrograms {
 }
 
 /**
- * Programs found to match their pins a moment ago. Should one be upgraded meanwhile, the network refuses the transaction,
+ * Programs found to match their pins a moment ago, by the object with the pins, which is replaced and never changed. Should one be upgraded meanwhile, the network refuses the transaction,
  * as it does when that happens during a proof.
  */
 const recentPrograms = new WeakMap<object, Map<string, { found: PinnedPrograms; at: number }>>();
@@ -118,7 +118,7 @@ async function fetchPinnedPrograms(
     }
     verifyingKeys.push(...Object.values(pin.functions).map(({ verifyingKey }) => verifyingKey));
   }
-  return { programs, verifyingKeys };
+  return { programs, verifyingKeys: Object.freeze(verifyingKeys) };
 }
 
 /**
@@ -193,10 +193,13 @@ export async function executeLocalProgram(options: {
         }
       : sdkSigner(sdk, rpc, account, programs, (created) => (sdkAccount = created));
     // Not long before the proof, which depends on it.
-    const chain = loaded.then(() => rpc.getLatestHeight(signal));
+    const chain = loaded.then(() => rpc.getLatestHeight(ending.signal));
     chain.catch(() => undefined);
-    const balance = feePayer.kind === "self" ? rpc.getPublicCreditsBalance(account.address, signal) : 0n;
-    if (balance) balance.catch(() => undefined);
+    const balance =
+      feePayer.kind === "self"
+        ? loaded.then(() => rpc.getPublicCreditsBalance(account.address, ending.signal))
+        : Promise.resolve(0n);
+    balance.catch(() => undefined);
     const authorization = await aleoOperation(
       () => sign({ program: programName, function: functionName, inputs }),
       "local_proving_failed",
