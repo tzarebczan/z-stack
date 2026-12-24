@@ -98,6 +98,29 @@ function definitelyRejected(error: unknown): boolean {
 function ensureAttemptRoom(record: GiftRecord): void {
   if ((record.rejectedAttempts?.length ?? 0) >= 256) throw new GiftError("storage");
 }
+/**
+ * A claim intent that never reserved a transaction id was never handed to the network:
+ * backends must await `beforeSubmit` (which stores the id) before forwarding bytes.
+ * Return it to the state it can be retried from, keeping earlier rejection evidence.
+ */
+function releaseUnsubmittedClaim(record: GiftRecord): GiftRecord {
+  const base = { id: record.id, revision: record.revision, role: record.role, link: record.link, address: record.address,
+    amountZat: record.amountZat, ...(record.rejectedAttempts ? { rejectedAttempts: record.rejectedAttempts } : {}),
+    ...(record.fundingTxid ? { fundingTxid: record.fundingTxid } : {}) };
+  const attempts = (record.rejectedAttempts ?? []).filter((a): a is Extract<GiftRejectedAttempt, { kind: "redemption" }> => a.kind === "redemption");
+  const last = attempts[attempts.length - 1];
+  return last
+    ? { ...base, phase: "redemption-rejected", claimTxid: last.txid, destination: last.destination, feeZat: last.feeZat }
+    : { ...base, phase: "funded" };
+}
+/** The funding counterpart of releaseUnsubmittedClaim. */
+function releaseUnsubmittedFunding(record: GiftRecord): GiftRecord {
+  const base = { id: record.id, revision: record.revision, role: record.role, link: record.link, address: record.address,
+    amountZat: record.amountZat, ...(record.rejectedAttempts ? { rejectedAttempts: record.rejectedAttempts } : {}) };
+  const attempts = (record.rejectedAttempts ?? []).filter((a): a is Extract<GiftRejectedAttempt, { kind: "funding" }> => a.kind === "funding");
+  const last = attempts[attempts.length - 1];
+  return last ? { ...base, phase: "funding-rejected", fundingTxid: last.txid, feeZat: last.feeZat } : { ...base, phase: "draft" };
+}
 function plainRecipient(destination: string): void {
   if (!destination || destination !== destination.trim() || /[\s:?&#]/.test(destination)) throw new GiftError("invalid_link");
 }
@@ -129,7 +152,8 @@ export function createGiftCards(options: GiftCardsOptions) {
     const account = await backend.derive(card);
     return { account, id: giftIdentity(card.network, account.fingerprint) };
   };
-  const inspectOpen = async (record: GiftRecord, card: GiftCard, wallet: GiftWallet): Promise<GiftInspection> => {
+  const inspectOpen = async (initial: GiftRecord, card: GiftCard, wallet: GiftWallet): Promise<GiftInspection> => {
+    let record = initial;
     const snapshot = await wallet.sync();
     // Expected address is the configured shielded profile; snapshots may use a full UA.
     const account = await backend.derive(card);
@@ -170,6 +194,18 @@ export function createGiftCards(options: GiftCardsOptions) {
     let updated = record;
     if ((record.phase === "funding" || record.phase === "draft") && availableZat >= giftFundingAmount(card) && inbound.length > 0)
       updated = await commit(record, { ...record, phase: "funded" });
+    // Callers hold the card lock, so an intent without a reserved transaction id has no
+    // live attempt behind it: it failed or was interrupted before anything was sent.
+    // A claim can only ever spend this card's own notes, so releasing it is always safe.
+    else if (record.phase === "redeeming" && record.claimTxid === undefined)
+      updated = await commit(record, releaseUnsubmittedClaim(record));
+    // Funding spends the sender's wallet, so release only when the card shows no sign
+    // of an arriving payment (a lost journal write after a broadcast must not allow a
+    // second payment while the first is still unconfirmed).
+    else if (record.phase === "funding" && record.fundingTxid === undefined && record.role === "issued" && availableZat === 0n
+      && !(snapshot.balance.totalPending ?? 0) && !history.some(tx => tx.status === "pending"))
+      updated = await commit(record, releaseUnsubmittedFunding(record));
+    record = updated;
     const lookup = async (txid: string) => {
       let transaction = history.find(tx => tx.txid.toLowerCase() === txid.toLowerCase());
       let complete = history.length < 500;
@@ -271,6 +307,8 @@ export function createGiftCards(options: GiftCardsOptions) {
         const fee = integer((await source.estimateFee(record.address, zecAmount(giftFundingAmount(card)))).feeZat);
         if (fee > review.maxFeeZat) throw new GiftError("review_changed");
         record = await commit(record, { ...record, phase: "funding", fundingTxid: undefined, feeZat: fee.toString() });
+        // True once the id reservation is stored: only from then on may bytes be forwarded.
+        let reserved = false;
         try {
           const result = await source.send(record.address, zecAmount(giftFundingAmount(card)), {
             maxFeeZat: review.maxFeeZat.toString(),
@@ -278,6 +316,7 @@ export function createGiftCards(options: GiftCardsOptions) {
               signal.throwIfAborted();
               if (record.phase !== "funding") throw new GiftError("conflict");
               record = await commit(record, { ...record, fundingTxid: txid });
+              reserved = true;
             },
           });
           const txid = txidOf(result);
@@ -292,6 +331,15 @@ export function createGiftCards(options: GiftCardsOptions) {
             throw new GiftError("broadcast_rejected");
           }
           if (txid && record.phase === "funding" && record.fundingTxid === undefined) await commit(record, { ...record, fundingTxid: txid });
+          // No reservation and no transaction id: the payment was never handed to the
+          // network (failed proving, lost connection, journal write refused). Make the
+          // card fundable again instead of leaving it waiting on a payment that does not exist.
+          if (!txid && !reserved && record.phase === "funding" && record.fundingTxid === undefined) {
+            let released = false;
+            try { await commit(record, releaseUnsubmittedFunding(record)); released = true; } catch { /* inspection retries the release */ }
+            if (error instanceof GiftError && error.code !== "storage") throw error;
+            throw new GiftError(released ? "not_sent" : "storage");
+          }
           throw new GiftError("unresolved");
         }
       });
@@ -322,6 +370,7 @@ export function createGiftCards(options: GiftCardsOptions) {
           const state = await ready(record, card, wallet, review.destination);
           if (state.feeZat > review.maxFeeZat) throw new GiftError("review_changed");
           record = await commit(state.record, { ...state.record, phase: "redeeming", claimTxid: undefined, destination: review.destination, feeZat: state.feeZat.toString() });
+          let reserved = false;
           try {
             const result = await wallet.send(review.destination, zecAmount(card.amountZat), {
               minConfirmations: GIFT_CONFIRMATIONS,
@@ -330,6 +379,7 @@ export function createGiftCards(options: GiftCardsOptions) {
                 signal.throwIfAborted();
                 if (record.phase !== "redeeming") throw new GiftError("conflict");
                 record = await commit(record, { ...record, claimTxid: txid });
+                reserved = true;
               },
             });
             const txid = txidOf(result);
@@ -343,6 +393,12 @@ export function createGiftCards(options: GiftCardsOptions) {
               throw new GiftError("broadcast_rejected");
             }
             if (txid && record.phase === "redeeming" && record.claimTxid === undefined) await commit(record, { ...record, claimTxid: txid });
+            if (!txid && !reserved && record.phase === "redeeming" && record.claimTxid === undefined) {
+              let released = false;
+              try { await commit(record, releaseUnsubmittedClaim(record)); released = true; } catch { /* inspection retries the release */ }
+              if (error instanceof GiftError && error.code !== "storage") throw error;
+              throw new GiftError(released ? "not_sent" : "storage");
+            }
             throw new GiftError("unresolved");
           }
         } finally { await wallet.close(); }

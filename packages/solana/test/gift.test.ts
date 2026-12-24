@@ -13,6 +13,7 @@ import {
   TOKEN_PROGRAM_ID,
   createAssociatedTokenAccountIdempotentInstruction,
   createCloseAccountInstruction,
+  createTransferCheckedInstruction,
   getAssociatedTokenAddressSync,
 } from '@solana/spl-token';
 import { Buffer } from 'buffer';
@@ -238,4 +239,60 @@ test('self-funded CYPH gift adds claim reserve and sweeps cleanly without sponso
   );
   assert.equal(builtClaim.feeMode, 'self-funded');
   assert.equal(builtClaim.feePayer, giftAddress);
+});
+
+test('sponsored token transfers must spend the signer ATA and name the destination owner', () => {
+  const sponsor = Keypair.generate();
+  const signer = Keypair.generate();
+  const recipient = Keypair.generate();
+  const mint = new PublicKey(SOLANA_USDC.mint);
+  const ata = (owner: PublicKey) =>
+    getAssociatedTokenAddressSync(mint, owner, false, TOKEN_PROGRAM_ID, ASSOCIATED_TOKEN_PROGRAM_ID);
+  const build = (source: PublicKey, withAta: boolean) => {
+    const msg = new TransactionMessage({
+      payerKey: sponsor.publicKey,
+      recentBlockhash: FAKE_BLOCKHASH,
+      instructions: [
+        ...(withAta
+          ? [
+              createAssociatedTokenAccountIdempotentInstruction(
+                sponsor.publicKey,
+                ata(recipient.publicKey),
+                recipient.publicKey,
+                mint,
+                TOKEN_PROGRAM_ID,
+                ASSOCIATED_TOKEN_PROGRAM_ID,
+              ),
+            ]
+          : []),
+        createTransferCheckedInstruction(
+          source,
+          mint,
+          ata(recipient.publicKey),
+          signer.publicKey,
+          1_000_000n,
+          SOLANA_USDC.decimals,
+          [],
+          TOKEN_PROGRAM_ID,
+        ),
+      ],
+    }).compileToV0Message();
+    const tx = new VersionedTransaction(msg);
+    tx.sign([signer]);
+    return Buffer.from(tx.serialize()).toString('base64');
+  };
+  const validate = (encoded: string) =>
+    validateSolanaGiftTransaction(encoded, {
+      expectedSponsor: sponsor.publicKey.toBase58(),
+      kind: 'fund',
+    });
+
+  const good = validate(build(ata(signer.publicKey), true));
+  assert.equal(good.createsAta, true);
+  assert.match(good.authoritySignature, /^[1-9A-HJ-NP-Za-km-z]{64,88}$/);
+  // The same message validates to the same identifier, before and after the sponsor signs.
+  assert.equal(validate(build(ata(signer.publicKey), true)).authoritySignature, good.authoritySignature);
+
+  assert.throws(() => validate(build(Keypair.generate().publicKey, true)), /associated token account/i);
+  assert.throws(() => validate(build(ata(signer.publicKey), false)), /destination owner/i);
 });
