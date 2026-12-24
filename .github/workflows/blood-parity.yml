@@ -75,6 +75,18 @@ jobs:
         working-directory: spikes/blood-scan/blood
       - run: node gate.mjs ${{ matrix.options }}
         working-directory: spikes/blood-scan
+      # The blocks never change, so the light wallet server is seldom asked.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            spikes/blood-scan/build/blocks/*
+            !spikes/blood-scan/build/blocks/*.pack
+          key: mainnet-blocks-${{ hashFiles('spikes/blood-scan/blocks.json', 'spikes/blood-scan/blocks.mjs') }}
+          enableCrossOsArchive: true
+      - run: node --test blocks.test.mjs
+        working-directory: spikes/blood-scan
+      - run: node blocks.mjs ${{ matrix.options }}
+        working-directory: spikes/blood-scan
       - name: Build for Android phones
         if: matrix.runner == 'ubuntu-24.04'
         working-directory: spikes/blood-scan/blood
