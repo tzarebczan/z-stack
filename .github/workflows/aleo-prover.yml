@@ -1,0 +1,42 @@
+name: aleo-prover
+# The prover is its own Cargo workspace, which the main workflow does not build.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - ".github/workflows/aleo-prover.yml"
+      - "crates/aleo-prover/**"
+      - "patches/snarkvm/**"
+      - "scripts/fetch-aleo-setup.mjs"
+      - "vendor/snarkvm/**"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.3"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: crates/aleo-prover
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: node scripts/fetch-aleo-setup.mjs
+      - name: Prove and verify a sponsored private transfer, and test the fee signer
+        run: cargo test --locked --manifest-path crates/aleo-prover/Cargo.toml --workspace
