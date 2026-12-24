@@ -66,7 +66,7 @@ await executeUsdcxTransfer({ ...transfer, local: { prover, feePayer: { kind: "se
   for its server.
 - **Uncertain broadcasts.** The transaction's ID is known before it is sent, and `beforeSubmit` receives it. Save it
   there: a `submission_unknown` error means that ID may still confirm. `maySubmit` is asked before every attempt to send,
-  for example whether this tab still holds a lock.
+  for example whether this tab still holds a lock. That also holds for transfers that Provable proves.
 - **What the network still learns.** The node that serves state paths sees which record commitment is about to be spent,
   and the node that takes the broadcast sees the IP address it comes from, unless a proxy hides it. The record scanner,
   which finds the records to spend, still holds the view key and sees every record.

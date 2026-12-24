@@ -816,7 +816,10 @@ describe("@z-stack/aleo RPC, records & transfers", () => {
           }
         },
       });
-    const run = async (proverFetch: typeof fetch) => {
+    const run = async (
+      proverFetch: typeof fetch,
+      { signal, maySubmit }: { signal?: AbortSignal; maySubmit?: () => boolean } = {},
+    ) => {
       const sdk = retryingSdk();
       const account = await deriveAleoAccountWithSdk(TEST_MNEMONIC, sdk);
       try {
@@ -828,17 +831,23 @@ describe("@z-stack/aleo RPC, records & transfers", () => {
           recipient: SECOND_ALEO_ADDRESS,
           amount: 1_000_000n,
           proverFetch,
+          signal,
+          maySubmit,
         });
         return "ok";
       } catch (error) {
         return error instanceof AleoError ? error.code : "other";
       }
     };
-    const scripted = (posts: Array<Response | Error>, pubkey: () => Response | Error) => {
+    const scripted = (
+      posts: Array<Response | Error | (() => Response)>,
+      pubkey: () => Response | Error,
+    ) => {
       const seenHeaders: string[] = [];
       const fn: typeof fetch = async (input, init) => {
         seenHeaders.push(new Headers(init?.headers).get("X-Aleo-SDK-Version") ?? "");
-        const next = String(input).endsWith("/pubkey") ? pubkey() : posts.shift()!;
+        const answer = String(input).endsWith("/pubkey") ? pubkey : posts.shift()!;
+        const next = typeof answer === "function" ? answer() : answer;
         if (next instanceof Error) throw next;
         return next;
       };
@@ -867,6 +876,60 @@ describe("@z-stack/aleo RPC, records & transfers", () => {
     const happy = scripted([status(200)], okKey);
     assert.equal(await run(happy.fn), "ok");
     assert.ok(happy.seenHeaders.every((value) => value === "test"));
+
+    // The wallet locks while the prover's key is fetched, so nothing may be posted any more.
+    let locked = false;
+    const lock = () => {
+      locked = true;
+      return okKey();
+    };
+    const unlocked = { maySubmit: () => !locked };
+    const unsent = [status(200)];
+    assert.equal(await run(scripted(unsent, lock).fn, unlocked), "cancelled");
+    assert.equal(unsent.length, 1);
+    const stop = new AbortController();
+    const abort = () => {
+      stop.abort();
+      return okKey();
+    };
+    assert.equal(await run(scripted(unsent, abort).fn, { signal: stop.signal }), "cancelled");
+    assert.equal(unsent.length, 1);
+    // It stays cancelled, even if submitting were allowed again a moment later.
+    let asked = 0;
+    const once = { maySubmit: () => ++asked !== 1 };
+    assert.equal(await run(scripted(unsent, okKey).fn, once), "cancelled");
+    assert.equal(unsent.length, 1);
+    // Asking may abort the signal, which counts at once.
+    const late = new AbortController();
+    const aborting = {
+      signal: late.signal,
+      maySubmit: () => {
+        late.abort();
+        return true;
+      },
+    };
+    let fetched = 0;
+    const seenKey = () => {
+      fetched += 1;
+      return okKey();
+    };
+    assert.equal(await run(scripted(unsent, seenKey).fn, aborting), "cancelled");
+    assert.deepEqual([fetched, unsent.length], [0, 1]);
+    // It locks before a retry: not even a key is fetched any more, but the first attempt may have been broadcast.
+    locked = false;
+    let keys = 0;
+    const countedKey = () => {
+      keys += 1;
+      return okKey();
+    };
+    const lockingFailure = () => {
+      locked = true;
+      return status(500);
+    };
+    const retry = [lockingFailure, status(200)];
+    assert.equal(await run(scripted(retry, countedKey).fn, unlocked), "submission_unknown");
+    assert.equal(retry.length, 1);
+    assert.equal(keys, 1);
   });
 
   it("never reselects a private record that an unconfirmed transfer already spent", async () => {
