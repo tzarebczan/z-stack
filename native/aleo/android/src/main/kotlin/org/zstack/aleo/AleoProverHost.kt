@@ -3,6 +3,7 @@ package org.zstack.aleo
 import java.io.Closeable
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import org.json.JSONException
 import org.json.JSONObject
@@ -27,12 +28,13 @@ class AleoProverHost(
     private class Session(val id: String) {
         @Volatile var cancelled = false
         var engine: AleoEngine? = null
+        var ownsSlot = false // Only the worker acquires and releases it.
     }
 
     private val directory = setupDirectory
     private val setup = SetupFiles(setupDirectory, setupUrl)
 
-    /** Runs the calls of all sessions in turn, so that there is never memory for two provers. */
+    /** Runs this host's calls and cleanup in turn. Other hosts may still be shutting down. */
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "aleo-prover") }
     private var session: Session? = null
 
@@ -79,8 +81,33 @@ class AleoProverHost(
         val ended = session ?: return
         session = null
         ended.cancelled = true
-        synchronized(ended) { ended.engine }?.interrupt()
-        worker.execute { synchronized(ended) { ended.engine }?.close() }
+        synchronized(ended) { ended.engine?.interrupt() }
+        worker.execute { release(ended) }
+    }
+
+    /** Wait on the worker only. A reset must not sit behind another host's entire proof. */
+    private fun acquire(session: Session) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
+        while (!session.cancelled) {
+            if (slot.tryAcquire(100, TimeUnit.MILLISECONDS)) {
+                session.ownsSlot = true
+                return
+            }
+            if (System.nanoTime() - deadline >= 0) throw AleoProverException("Another prover is busy", true)
+        }
+        throw AleoProverException("The proof was cancelled", true)
+    }
+
+    /** Failed startup and a queued reset can both reach here. Never hold a lock across native teardown. */
+    private fun release(session: Session) {
+        if (!session.ownsSlot) return
+        val engine = synchronized(session) { session.engine.also { session.engine = null } }
+        try {
+            engine?.close()
+        } finally {
+            session.ownsSlot = false
+            slot.release()
+        }
     }
 
     private fun answer(session: Session, call: JSONObject) {
@@ -101,16 +128,7 @@ class AleoProverHost(
     }
 
     private fun run(session: Session, call: JSONObject): Any = when (val name = call.getString("call")) {
-        "start" -> {
-            if (session.engine != null) throw AleoProverException("The prover has already started", false)
-            val engine = AleoEngine(directory, threads)
-            synchronized(session) { session.engine = engine }
-            // It may have ended before there was an engine to interrupt.
-            if (session.cancelled) engine.interrupt()
-            val started = engine.call(JSONObject().put("call", "start"))
-            load(session, engine, call, call.getJSONObject("options").getInt("setupExponent"))
-            started
-        }
+        "start" -> start(session, call)
         "setup" -> {
             load(session, engine(session), call, call.getInt("setupExponent"))
             JSONObject.NULL
@@ -121,6 +139,24 @@ class AleoProverHost(
         }
         // The engine has more, which are not for pages.
         else -> throw AleoProverException("There is no call $name", false)
+    }
+
+    private fun start(session: Session, call: JSONObject): Any {
+        if (session.engine != null) throw AleoProverException("The prover has already started", false)
+        acquire(session)
+        try {
+            if (session.cancelled) throw AleoProverException("The proof was cancelled", true)
+            val engine = AleoEngine(directory, threads)
+            synchronized(session) { session.engine = engine }
+            // A reset during construction had no engine to interrupt.
+            if (session.cancelled) throw AleoProverException("The proof was cancelled", true)
+            val started = engine.call(JSONObject().put("call", "start"))
+            load(session, engine, call, call.getJSONObject("options").getInt("setupExponent"))
+            return started
+        } catch (error: Throwable) {
+            release(session)
+            throw error
+        }
     }
 
     private fun engine(session: Session) =
@@ -144,6 +180,8 @@ class AleoProverHost(
     }
 
     companion object {
+        // One native engine per process, from construction through close, including all setup file writes.
+        private val slot = Semaphore(1, true)
         private const val PROGRESS_NS = 100_000_000L
 
         /** More threads than this gain little and cost memory. */
