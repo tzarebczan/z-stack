@@ -95,7 +95,7 @@ export function aleoLocalProvingObstacle(
 }
 
 /**
- * How many threads a proof can use here: one per core, up to {@link MAX_THREADS}. Without cross-origin isolation (the COOP
+ * How many threads a proof can use here: one per core, up to 16. Without cross-origin isolation (the COOP
  * and COEP headers) it is one, and a proof takes several times as long.
  */
 export function aleoProvingThreads(scope: BrowserScope = globalThis as never): number {
