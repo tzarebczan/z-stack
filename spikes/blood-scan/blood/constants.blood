@@ -5,6 +5,43 @@ namespace zscan
 const NOTE_COMMIT_Q: Affine = Affine { x: Fp { a: 0xaefc79c31e2fba15, b: 0x10c6370000701e37, c: 0x63efc78af48a9584, d: 0x3998013ce71adebf }, y: Fp { a: 0x5c4cc60ece2aa224, b: 0xaf05f9880e44fe69, c: 0x4d0dd0de1bf37335, d: 0x352e30cd7bb2cd0a } }
 /// The base for the randomness of a note commitment.
 const NOTE_COMMIT_R: Affine = Affine { x: Fp { a: 0x7932c3107d00827f, b: 0xb5d46e1f9d0cc9ae, c: 0x92e88c333e9e1745, d: 0x2d20bcd5985dde13 }, y: Fp { a: 0xb8876f9d43c5ada8, b: 0x2d9779a3d43db3a7, c: 0x6575b5c3453b7de0, d: 0x1f3bac1a14e0ca51 } }
+/// The columns of Windows for that base.
+const NOTE_COMMIT_R_XS: [Fp; 24] = [
+    Fp { a: 0x7932c3107d00827f, b: 0xb5d46e1f9d0cc9ae, c: 0x92e88c333e9e1745, d: 0x2d20bcd5985dde13 },
+    Fp { a: 0xdd64b8775d31dddc, b: 0xf7e15b0661ef9369, c: 0xe1b18a0553ec7242, d: 0x2d6041cf5ee2ab2a },
+    Fp { a: 0xf875bc7c8f059fff, b: 0xcd866f89a21bbed7, c: 0x9de2badc7207538c, d: 0x2b616b99bc79444f },
+    Fp { a: 0x9d00495af8fd7a63, b: 0x38b815d059c6a7f0, c: 0xbce4f42fa674fc24, d: 0x3349ba754eb0c60 },
+    Fp { a: 0x8b2a7e7e14ecabc0, b: 0x41c9ad5fba41b084, c: 0x609bf4dc52544235, d: 0x3bdaeefe14fa51cc },
+    Fp { a: 0x90413527a80f31d9, b: 0xf4b8e7ff6bada0cc, c: 0x1a67651299c3340b, d: 0x147496271de81f07 },
+    Fp { a: 0xca54963250867919, b: 0xae4cba67ab3e62a7, c: 0x7b0d45b64ed10412, d: 0x25a6d472df995253 },
+    Fp { a: 0x8b26b29a9722829c, b: 0xf1588a9b739825dd, c: 0x4f402f35d5ebb904, d: 0x267e3fbc0d1803e4 },
+    Fp { a: 0xe905c05cef1c2408, b: 0x626fc40154d9c3a8, c: 0xebe6dacb154559d, d: 0x339d969dcb7df7ad },
+    Fp { a: 0x141a96b22b01997b, b: 0xabcc2454d0e491de, c: 0xfe96ab43795f83ba, d: 0x1d19c2c4c2bfa591 },
+    Fp { a: 0x278e0c688e40b66c, b: 0x4bb198e1defcff77, c: 0x49a9883e04337839, d: 0xeaf92696b4da073 },
+    Fp { a: 0xe7d34dc8e4918af5, b: 0x3a58cd61e050bf5, c: 0x46576a1b103dae, d: 0xf93cbd5673a3e41 },
+    Fp { a: 0xce99d4a9ea6255d6, b: 0xc41cbaa421f5434a, c: 0xdd0909414d583bc, d: 0x2633ffb94cb389fb },
+    Fp { a: 0x23bf547430991328, b: 0xe663a5cf60eccbb2, c: 0xc62eabf5ccba26df, d: 0x196c8ffe72e797d9 },
+    Fp { a: 0xa464fdd94462b8b7, b: 0x8e52c24c240973c8, c: 0x5c726fdb307fc06f, d: 0x17ff750c950df5ed },
+    Fp { a: 0x71be53f61f109be9, b: 0xbf6ad98ba146fdbd, c: 0xadcd91d99643d34d, d: 0x1cce80324b76c4ec },
+    Fp { a: 0xd021de6c93e3597b, b: 0x2c48ffd720b364df, c: 0x5e590620100d931d, d: 0x1f41ac8c9c242a3f },
+    Fp { a: 0x40db12b077cc88ab, b: 0xa0dfb29cdfc5ccef, c: 0x1fb7cab732b40a02, d: 0x3585fb6bde5daf43 },
+    Fp { a: 0x79296807e2b9a996, b: 0x90e909088343acc, c: 0x1873bce589c5343a, d: 0x5ef01fcd8391b3d },
+    Fp { a: 0x145999c92270faa9, b: 0xe5e8f65591814535, c: 0x42d4b4663e7ac62d, d: 0x2d37988343dab55e },
+    Fp { a: 0xd8960eb200b0fe6c, b: 0x3ea6c9f43662fe67, c: 0x91937a8f98d63a0e, d: 0x1df111489e522438 },
+    Fp { a: 0xe52ca7512757bb00, b: 0x472a0b2d3cb28c9c, c: 0x1f69eef79982a514, d: 0x121ed9da6f30491f },
+    Fp { a: 0x2a739ce16b16ce31, b: 0xe5a71c483a0522ab, c: 0x28804a6e80af3b7d, d: 0x259b6808b58b7bf },
+    Fp { a: 0x35755b4949cce17d, b: 0x93c9cdd0fdbace9c, c: 0x2f23ef093d073ad, d: 0x3cb34011a771372f },
+]
+const NOTE_COMMIT_R_YS: [Fp; 8] = [
+    Fp { a: 0xb8876f9d43c5ada8, b: 0x2d9779a3d43db3a7, c: 0x6575b5c3453b7de0, d: 0x1f3bac1a14e0ca51 },
+    Fp { a: 0x999ee2dcd5a8b1de, b: 0x77bf2aab6dcec12e, c: 0xe1d5efa4bcc64183, d: 0x144647661b86ca9a },
+    Fp { a: 0xd0b9c5cf1708ef9e, b: 0x30d9b204f4e90125, c: 0xd056c9977ff6332d, d: 0x37176293cf2a025c },
+    Fp { a: 0xfebe0646b47e50fe, b: 0xe6b3ddc35786ef2b, c: 0x92eb36c47e7f2068, d: 0x27a4537b31a33827 },
+    Fp { a: 0x4a357501f334a31b, b: 0xd7ed5377dd03f13b, c: 0xc73a2a4b60b6875d, d: 0x1b7b972c59b99ebb },
+    Fp { a: 0x605796fc4164144e, b: 0xfda03c754c2f4c29, c: 0x6453170cce694402, d: 0x3d6af33b51fc427c },
+    Fp { a: 0x4286edeaae31842c, b: 0x6ede147e8ea01e65, c: 0xe831f251407560f2, d: 0x25f71bcfa330c092 },
+    Fp { a: 0x1fd3b0efa026d0b3, b: 0x3b35470e5870c971, c: 0xb59e9d0cb1d80725, d: 0x2162e6016720bada },
+]
 /// The Sinsemilla generator for each ten-bit word.
 const SINSEMILLA_S: [Affine; 1024] = [
     Affine { x: Fp { a: 0x46ddb2dfc43a9681, b: 0xfd599b60a810fbbc, c: 0x5b4712eed3ea6636, d: 0x29a77c2260abaf34 }, y: Fp { a: 0x43174e90199364cf, b: 0x7da60bd6e4882378, c: 0x2329947d552e2403, d: 0x44ed692e628213 } },

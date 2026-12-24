@@ -35,11 +35,56 @@ test "blake2b without a personalization is the standard one" {
 test "the constants follow from the hash to the curve" {
     assert hash_to_curve("z.cash:SinsemillaQ", "z.cash:Orchard-NoteCommit-M").to_affine() == Option.Some(NOTE_COMMIT_Q)
     assert hash_to_curve("z.cash:Orchard-NoteCommit-r", "").to_affine() == Option.Some(NOTE_COMMIT_R)
+    let w = Windows.new([NOTE_COMMIT_R])
+    for i in 0..24 { assert w.xs[i] == NOTE_COMMIT_R_XS[i] }
+    for i in 0..8 { assert w.ys[i] == NOTE_COMMIT_R_YS[i] }
+    for i in 0..60 {
+        let k = sample_scalar(i)
+        assert blinding(k).to_affine() == multiple(NOTE_COMMIT_R, k).to_affine()
+    }
     for j in 0..1024 {
         let word: [u8; 4] = [(j & 255).to_u8(), (j >> 8).to_u8(), 0, 0]
         assert SINSEMILLA_S[j].is_on_curve()
         assert hash_to_curve("z.cash:SinsemillaS", word).to_affine() == Option.Some(SINSEMILLA_S[j])
     }
+}
+
+/// 32 bytes that hold the limbs of `x`, plus p if `above`, with `sign` on top.
+fn point_bytes(x: Fp, above: bool, sign: u64) -> [u8; 32] {
+    let p: [u64; 4] = if above { [P0, P1, 0, P3] } else { [0u64; 4] }
+    let (a, k) = std.u64.add_carry(x.a, p[0], 0)
+    let (b, k) = std.u64.add_carry(x.b, p[1], k)
+    let (c, k) = std.u64.add_carry(x.c, p[2], k)
+    to_bytes([a, b, c, (x.d + p[3] + k) | sign << 63])
+}
+
+test "points decode only from their one encoding" {
+    let points: u64 = 0
+    for i in 0..200 {
+        // Small numbers first, which are the ones that p can be added to.
+        let raw = if i < 100 { Fp { a: i, b: 0, c: 0, d: 0 } } else { sample_fp(i).to_raw() }
+        let x = raw.mul(FP_R2)
+        let found = decode_point(point_bytes(raw, false, 0))
+        // Euler's criterion: (p - 1) / 2 = 2^31 t, with t = 2 ((t - 1) / 2) + 1.
+        let u = x.square().mul(x).add(FP_FIVE)
+        let half = u.pow_half_t()
+        let is_square = half.square().mul(u).square_n(31) == FP_ONE
+        assert (found is .Some(_)) == is_square
+        assert decode_point(point_bytes(raw, false, 1)) is .None == !is_square
+        if found is .Some(p) {
+            points += 1
+            assert p.x == x && p.is_on_curve() && !p.y.is_odd()
+            assert decode_point(point_bytes(raw, false, 1)) == Option.Some(p.neg())
+        }
+        if i < 100 {
+            assert decode_point(point_bytes(raw, true, 0)) is .None
+            assert decode_point(point_bytes(raw, true, 1)) is .None
+        }
+    }
+    assert points > 50
+    // The identity, with either sign.
+    assert decode_point(point_bytes(FP_ZERO, false, 0)) is .None
+    assert decode_point(point_bytes(FP_ZERO, false, 1)) is .None
 }
 
 test "additions handle every case" {
@@ -86,15 +131,29 @@ test "both ladders agree with doubling and adding" {
     }
     for i in 1..60 {
         let k = sample_scalar(i)
-        let d = k.digits()
-        let slow = w.multiply_jacobian(d)
+        let next = sample_scalar(i + 1)
+        let both = [k.digits(), next.digits()]
+        let slow = w.multiply_jacobian(both)
         assert multiple(points[i % 40], k).to_affine() == Option.Some(slow[i % 40])
-        let fast = w.multiply(d)
-        for j in 0..40 { assert fast[j] == slow[j] }
+        assert multiple(points[i % 40], next).to_affine() == Option.Some(slow[40 + i % 40])
+        let fast = w.multiply_affine(both)
+        for j in 0..80 { assert fast[j] == slow[j] }
+        let alone = w.multiply_affine([next.digits()])
+        for j in 0..40 { assert alone[j] == slow[40 + j] }
     }
     assert sample_scalar(100).digits().affine_safe
     // 2P + P has D = P.
     assert !Digits { codes: digit_codes([1, 1]), len: 2, affine_safe: false }.is_affine_safe()
+}
+
+test "windows are the same in either coordinates" {
+    let points: Vec<Affine> = []
+    for i in 0..9 { points.push(SINSEMILLA_S[i]) }
+    let affine = Windows.new(points)
+    let projective = Windows { n: 9, xs: Vec.filled(9 * 24, FP_ZERO), ys: Vec.filled(9 * 8, FP_ZERO) }
+    projective.fill_projective(points)
+    for i in 0..affine.xs.len() { assert affine.xs[i] == projective.xs[i] }
+    for i in 0..affine.ys.len() { assert affine.ys[i] == projective.ys[i] }
 }
 
 fn digit_codes(low: [u8]) -> [u8; 132] {

@@ -1,0 +1,53 @@
+bench batch-100
+bench batch-1024
+bench ours-2
+bench tx-16
+bench tx-2
+commitment not canonical
+key not canonical
+key of zero
+no results
+nullifier not canonical
+seed 0 pool 2 255 keys
+seed 0 pool 2 count 0 Hostile
+seed 0 pool 2 count 1 OursEvery(1)
+seed 0 pool 2 count 16 OursEvery(1)
+seed 0 pool 2 count 2 OursEvery(1)
+seed 0 pool 2 count 24 OursEvery(1)
+seed 0 pool 2 count 256 OursAt([0, 255])
+seed 0 pool 2 count 257 OursAt([0, 255, 256])
+seed 0 pool 2 count 300 Hostile
+seed 0 pool 2 count 31 OursEvery(1)
+seed 0 pool 2 count 32 OursEvery(1)
+seed 0 pool 2 count 33 OursEvery(1)
+seed 0 pool 2 count 600 OursAt([255, 256, 257, 511, 512, 513, 599])
+seed 0 pool 2 count 7 Hostile
+seed 0 pool 2 count 7 OursEvery(2)
+seed 0 pool 2 count 90 Hostile
+seed 0 pool 2 no key
+seed 0 pool 2 one key
+seed 0 pool 3 255 keys
+seed 0 pool 3 count 0 Hostile
+seed 0 pool 3 count 1 OursEvery(1)
+seed 0 pool 3 count 16 OursEvery(1)
+seed 0 pool 3 count 2 OursEvery(1)
+seed 0 pool 3 count 24 OursEvery(1)
+seed 0 pool 3 count 256 OursAt([0, 255])
+seed 0 pool 3 count 257 OursAt([0, 255, 256])
+seed 0 pool 3 count 300 Hostile
+seed 0 pool 3 count 31 OursEvery(1)
+seed 0 pool 3 count 32 OursEvery(1)
+seed 0 pool 3 count 33 OursEvery(1)
+seed 0 pool 3 count 600 OursAt([255, 256, 257, 511, 512, 513, 599])
+seed 0 pool 3 count 7 Hostile
+seed 0 pool 3 count 7 OursEvery(2)
+seed 0 pool 3 count 90 Hostile
+seed 0 pool 3 no key
+seed 0 pool 3 one key
+short key
+short output
+short results
+too few results
+too many keys
+too many results
+unknown pool

@@ -2,30 +2,44 @@
 //! and the malformed or tampered outputs a server could send.
 
 use blake2b_simd::blake2b;
+use chacha20::{
+    ChaCha20,
+    cipher::{KeyIvInit, StreamCipher, StreamCipherSeek},
+};
 use orchard::{
     Address, Note,
-    keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
+    keys::{
+        Diversifier, FullViewingKey, IncomingViewingKey, PreparedIncomingViewingKey, Scope,
+        SpendingKey,
+    },
     note::{ExtractedNoteCommitment, NoteVersion, Nullifier, RandomSeed, Rho},
     note_encryption::{DomainVersion, IronwoodVersion, NoteEncryptionDomain, OrchardVersion},
     value::NoteValue,
 };
-use zcash_note_encryption::{Domain, NoteEncryption};
+use zcash_note_encryption::{Domain, EphemeralKeyBytes, NoteEncryption};
 
-use crate::{KEY_LEN, OUTPUT_LEN};
+use crate::{KEY_LEN, OUTPUT_LEN, RESULT_LEN};
 
+#[derive(Clone)]
 pub struct Fixture {
     pub pool: u32,
     pub keys: Vec<u8>,
     pub outputs: Vec<u8>,
+    /// Length of the buffer for the results.
+    pub results_len: usize,
+    /// For each output that was sealed for one of our keys, the number of that key.
+    pub recipients: Vec<Option<usize>>,
 }
 
 /// Which outputs a fixture holds.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Mix {
     /// Payments between strangers, which is what nearly every block holds.
     Strangers,
     /// One output in `n` pays one of our keys.
     OursEvery(usize),
+    /// The outputs with these numbers do.
+    OursAt(&'static [usize]),
     /// Every kind of output, a third of them tampered with or malformed.
     Hostile,
 }
@@ -87,16 +101,20 @@ fn build_pool<V: DomainVersion>(
     }
 
     let mut outputs = Vec::with_capacity(count * OUTPUT_LEN);
+    let mut recipients = Vec::with_capacity(count);
     for i in 0..count {
         let pays_us = match mix {
             Mix::Strangers => false,
             Mix::OursEvery(n) => i % n == n / 2,
+            Mix::OursAt(numbers) => numbers.contains(&i),
             Mix::Hostile => i % 4 != 0,
         };
         let pick = u64::from_le_bytes(stream.bytes()) as usize;
         let diversifier = Diversifier::from_bytes(stream.bytes());
+        let (account, scope) = (pick % accounts, (pick >> 32) % 2);
+        recipients.push(pays_us.then_some(2 * account + scope));
         let recipient = if pays_us {
-            ours[pick % accounts].address(diversifier, scopes[(pick >> 32) % 2])
+            ours[account].address(diversifier, scopes[scope])
         } else {
             stream.viewing_key().address(diversifier, Scope::External)
         };
@@ -108,9 +126,20 @@ fn build_pool<V: DomainVersion>(
         };
         // An ephemeral key that opens the output, but that the note itself does not lead to.
         let foreign = matches!(mix, Mix::Hostile) && i % 30 == 13;
-        let mut output = seal::<V>(&mut stream, recipient, version, foreign);
+        let value = match i % 7 {
+            0 => 0,
+            1 => 21_000_000 * 100_000_000,
+            2 => 1 << 51,
+            3 => 1 << 63,
+            4 => u64::MAX,
+            _ => u64::from_le_bytes(stream.bytes()),
+        };
+        let mut output = seal::<V>(&mut stream, recipient, value, version, foreign);
         if matches!(mix, Mix::Hostile) {
             tamper(&mut stream, i, &mut output);
+            if i % 30 == 14 {
+                negate_ephemeral_key::<V>(&mut output, &ours[account].to_ivk(scopes[scope]));
+            }
         }
         outputs.extend_from_slice(&output);
     }
@@ -118,18 +147,71 @@ fn build_pool<V: DomainVersion>(
         pool,
         keys,
         outputs,
+        results_len: count * RESULT_LEN,
+        recipients,
     }
+}
+
+/// The outputs of one transaction in one pool.
+#[derive(Clone)]
+pub struct Transaction {
+    pub height: u32,
+    pub pool: u32,
+    pub outputs: Vec<u8>,
+}
+
+/// A payment that `hide` made.
+#[derive(Debug, PartialEq)]
+pub struct Payment {
+    pub height: u32,
+    /// The number of the key, from 0.
+    pub key: usize,
+    pub value: u64,
+}
+
+/// Makes up a wallet with two accounts, and adds a payment to it to every tenth transaction, somewhere
+/// between the outputs that are there. Returns the wallet's keys and the payments in their order.
+pub fn hide(seed: u64, transactions: &mut [Transaction]) -> (Vec<u8>, Vec<Payment>) {
+    let mut stream = Stream(seed, 0);
+    let ours = [stream.viewing_key(), stream.viewing_key()];
+    let scopes = [Scope::External, Scope::Internal];
+    let keys = ours
+        .iter()
+        .flat_map(|key| scopes.map(|scope| key.to_ivk(scope).to_bytes()))
+        .flatten()
+        .collect();
+    let mut payments = Vec::new();
+    for transaction in transactions.iter_mut().step_by(10) {
+        let [key, at, value] = [(); 3].map(|()| u64::from_le_bytes(stream.bytes::<8>()) as usize);
+        let (key, value) = (key % 4, value as u64 % (1_000 * 100_000_000));
+        let diversifier = Diversifier::from_bytes(stream.bytes());
+        let recipient = ours[key / 2].address(diversifier, scopes[key % 2]);
+        let output = match transaction.pool {
+            2 => seal::<OrchardVersion>(&mut stream, recipient, value, NoteVersion::V2, false),
+            3 => seal::<IronwoodVersion>(&mut stream, recipient, value, NoteVersion::V3, false),
+            _ => panic!("no such pool"),
+        };
+        let at = at % (transaction.outputs.len() / OUTPUT_LEN + 1) * OUTPUT_LEN;
+        transaction.outputs.splice(at..at, output);
+        payments.push(Payment {
+            height: transaction.height,
+            key,
+            value,
+        });
+    }
+    (keys, payments)
 }
 
 fn seal<V: DomainVersion>(
     stream: &mut Stream,
     recipient: Address,
+    value: u64,
     version: NoteVersion,
     foreign_ephemeral_key: bool,
 ) -> [u8; OUTPUT_LEN] {
     let nullifier = stream.nullifier();
     let rho = Rho::from_bytes(&nullifier.to_bytes()).unwrap();
-    let value = NoteValue::from_raw(u64::from_le_bytes(stream.bytes()) >> 13);
+    let value = NoteValue::from_raw(value);
     let mut note = || -> Note {
         stream.until(|bytes| {
             let rseed = RandomSeed::from_bytes(bytes, &rho).into_option()?;
@@ -149,6 +231,28 @@ fn seal<V: DomainVersion>(
     output[64..96].copy_from_slice(&NoteEncryptionDomain::<V>::epk_bytes(encryption.epk()).0);
     output[96..].copy_from_slice(&encryption.encrypt_note_plaintext()[..52]);
     output
+}
+
+/// Seals an output again under its ephemeral key with the other sign. It still opens, and only that sign
+/// is not what the note leads to.
+fn negate_ephemeral_key<V: DomainVersion>(
+    output: &mut [u8; OUTPUT_LEN],
+    recipient: &IncomingViewingKey,
+) {
+    let recipient = PreparedIncomingViewingKey::new(recipient);
+    for sign in [0, 0x80] {
+        output[95] ^= sign;
+        let bytes = EphemeralKeyBytes(output[64..96].try_into().unwrap());
+        let point = NoteEncryptionDomain::<V>::epk(&bytes).unwrap();
+        let secret = NoteEncryptionDomain::<V>::ka_agree_dec(
+            &recipient,
+            &NoteEncryptionDomain::<V>::prepare_epk(point),
+        );
+        let key = NoteEncryptionDomain::<V>::kdf(secret, &bytes);
+        let mut stream = ChaCha20::new_from_slices(key.as_ref(), &[0; 12]).unwrap();
+        stream.seek(64);
+        stream.apply_keystream(&mut output[96..]);
+    }
 }
 
 /// The modulus of the Pallas base field, little-endian.
