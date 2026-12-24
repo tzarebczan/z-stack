@@ -8,6 +8,38 @@ import {
   USDCX_DECIMALS,
   type AleoNetworkConfig,
 } from "./network";
+import type { AleoProgramSource } from "./prover-protocol";
+
+/** Attempts at broadcasting one transaction, and how long each may take. */
+const BROADCAST_ATTEMPTS = 3;
+const BROADCAST_MS = 30_000;
+const READ_ATTEMPTS = 3;
+const READ_MS = 30_000;
+const READ_RETRY_BASE_MS = 250;
+const RETRYABLE_READ_STATUSES = new Set([429, 502, 503, 504]);
+/** Longer waits than this, in seconds, are for the caller to decide. */
+const MAX_RETRY_AFTER = 10;
+/** Answers that mean the network looked at a transaction and refused it. */
+const DEFINITE_REFUSALS = new Set([400, 401, 403, 404, 405, 413, 422]);
+const MAX_PROGRAMS = 32;
+
+/** Waits, but not once `signal` is aborted. */
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    if (signal?.aborted) done();
+    else signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
+function importsOf(source: string): string[] {
+  return Array.from(source.matchAll(/^\s*import\s+([a-z][a-z0-9_]*\.aleo)\s*;/gm), (match) => match[1]!);
+}
 
 export type FetchLike = typeof fetch;
 
@@ -61,23 +93,36 @@ export function parseUsdcx(input: string): bigint {
   return micro;
 }
 
-const READ_RETRIES = 2;
-const READ_RETRY_BASE_MS = 250;
-const RETRYABLE_READ_STATUSES = new Set([429, 502, 503, 504]);
-
-function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(new AleoError("cancelled"));
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new AleoError("cancelled"));
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
+/** Reads one answer, or fails if it takes too long. */
+async function get(
+  url: string,
+  fetchFn: FetchLike,
+  signal?: AbortSignal,
+): Promise<{ response: Response; text: string }> {
+  const limit = new AbortController();
+  const abort = () => limit.abort();
+  const timer = setTimeout(abort, READ_MS);
+  signal?.addEventListener("abort", abort, { once: true });
+  if (signal?.aborted) abort();
+  try {
+    const response = await fetchFn(url, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      signal: limit.signal,
+    });
+    if (response.ok) return { response, text: await response.text() };
+    // Nobody reads it, and it would keep its connection.
+    await response.body?.cancel().catch(() => undefined);
+    return { response, text: "" };
+  } catch (error) {
+    if (limit.signal.aborted && !signal?.aborted) {
+      throw new AleoError("rpc_unavailable", error, `No answer in ${READ_MS / 1000} seconds`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+  }
 }
 
 async function fetchJsonOrNull<T>(
@@ -85,24 +130,19 @@ async function fetchJsonOrNull<T>(
   fetchFn: FetchLike,
   signal?: AbortSignal,
 ): Promise<T | null> {
-  // Reads are idempotent, so a throttled or briefly unavailable endpoint is retried
-  // a bounded number of times instead of failing a send that needs several lookups.
-  let res: Response;
-  for (let attempt = 0; ; attempt++) {
-    res = await fetchFn(url, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-      signal,
-    });
-    if (attempt >= READ_RETRIES || !RETRYABLE_READ_STATUSES.has(res.status)) break;
-    await res.body?.cancel().catch(() => undefined);
-    await abortableDelay(READ_RETRY_BASE_MS * 2 ** attempt, signal);
+  // Reads can be repeated, so a server that is busy or briefly away is asked again, when it says to if it does.
+  let { response, text } = await get(url, fetchFn, signal);
+  for (let attempt = 1; attempt < READ_ATTEMPTS && RETRYABLE_READ_STATUSES.has(response.status); attempt++) {
+    const seconds = Number(response.headers.get("Retry-After") ?? Number.NaN);
+    if (seconds > MAX_RETRY_AFTER) break;
+    await pause(Math.max(seconds >= 0 ? 1000 * seconds : 0, READ_RETRY_BASE_MS * 2 ** (attempt - 1)), signal);
+    if (signal?.aborted) throw new AleoError("cancelled");
+    ({ response, text } = await get(url, fetchFn, signal));
   }
-  if (res.status === 404) return null;
-  if (!res.ok) {
-    throw new AleoError("rpc_unavailable", undefined, `HTTP ${res.status}`);
+  if (response.status === 404) return null;
+  if (!response.ok) {
+    throw new AleoError("rpc_unavailable", undefined, `HTTP ${response.status}`);
   }
-  const text = await res.text();
   if (!text.trim() || text.trim() === "null") return null;
   try {
     return JSON.parse(text) as T;
@@ -259,6 +299,169 @@ export class AleoRpcClient {
     });
   }
 
+  /** The latest edition of a deployed program, with its source. */
+  async getProgram(programId: string, signal?: AbortSignal): Promise<AleoProgramSource> {
+    return aleoOperation(async () => {
+      const path = `/program/${encodeURIComponent(programId)}`;
+      const [source, latest] = await Promise.all([
+        fetchJsonOrNull<string>(this.url(path), this.fetchFn, signal),
+        fetchJsonOrNull<number | string>(this.url(`${path}/latest_edition`), this.fetchFn, signal),
+      ]);
+      const edition = Number(latest);
+      if (
+        typeof source !== "string" ||
+        !source.includes(`program ${programId};`) ||
+        latest === null ||
+        !Number.isInteger(edition) ||
+        edition < 0 ||
+        edition > 65_535
+      ) {
+        throw new AleoError("invalid_response", undefined, `Invalid program ${programId}`);
+      }
+      return { source, edition };
+    });
+  }
+
+  /** A program and everything it imports, imports first. `credits.aleo` is built in and left out. */
+  async getProgramWithImports(
+    programId: string,
+    signal?: AbortSignal,
+  ): Promise<ReadonlyMap<string, AleoProgramSource>> {
+    const loaded = new Map<string, Promise<AleoProgramSource>>();
+    const load = async (id: string): Promise<void> => {
+      if (id === this.network.creditsProgram || loaded.has(id)) return;
+      if (loaded.size >= MAX_PROGRAMS) {
+        throw new AleoError("invalid_response", undefined, "Too many imported programs");
+      }
+      const program = this.getProgram(id, signal);
+      loaded.set(id, program);
+      await Promise.all(importsOf((await program).source).map(load));
+    };
+    await load(programId);
+
+    const sorted = new Map<string, AleoProgramSource>();
+    const visiting = new Set<string>();
+    const add = async (id: string): Promise<void> => {
+      if (sorted.has(id) || !loaded.has(id)) return;
+      if (visiting.has(id)) throw new AleoError("invalid_response", undefined, "Circular program imports");
+      visiting.add(id);
+      const program = await loaded.get(id)!;
+      for (const imported of importsOf(program.source)) await add(imported);
+      sorted.set(id, program);
+    };
+    await add(programId);
+    return sorted;
+  }
+
+  /** The paths from records' commitments to the latest state root, in the given order. */
+  async getStatePaths(commitments: readonly string[], signal?: AbortSignal): Promise<string[]> {
+    return aleoOperation(async () => {
+      if (!commitments.length || !commitments.every((value) => /^\d+field$/.test(value))) {
+        throw new AleoError("invalid_response", undefined, "Invalid record commitment");
+      }
+      const value = await fetchJsonOrNull<unknown>(
+        this.url(`/statePaths?commitments=${commitments.join(",")}`),
+        this.fetchFn,
+        signal,
+      );
+      if (
+        !Array.isArray(value) ||
+        value.length !== commitments.length ||
+        !value.every((path) => typeof path === "string" && path.startsWith("path1"))
+      ) {
+        throw new AleoError("invalid_response", undefined, "Invalid state paths");
+      }
+      return value as string[];
+    });
+  }
+
+  async getLatestStateRoot(signal?: AbortSignal): Promise<string> {
+    return aleoOperation(async () => {
+      const value = await fetchJsonOrNull<string>(this.url("/stateRoot/latest"), this.fetchFn, signal);
+      if (typeof value !== "string" || !/^sr1[a-z0-9]{58}$/.test(value)) {
+        throw new AleoError("invalid_response", undefined, "Invalid state root");
+      }
+      return value;
+    });
+  }
+
+  /**
+   * Broadcasts a proven transaction. Sending the same one again is harmless, so a lost answer is retried.
+   *
+   * Throws `broadcast_failed` only if the network definitely did not take it, and otherwise `submission_unknown`. Both
+   * carry the transaction's ID.
+   *
+   * @param options.mayContinue Asked before every attempt. Once it says no, or `signal` is aborted, nothing more is sent.
+   */
+  async broadcastTransaction(
+    transaction: string,
+    transactionId: string,
+    options: { signal?: AbortSignal; mayContinue?: () => boolean } = {},
+  ): Promise<void> {
+    const { signal, mayContinue } = options;
+    const stopped = () => {
+      try {
+        return signal?.aborted === true || mayContinue?.() === false;
+      } catch {
+        // Whoever cannot tell should not send.
+        return true;
+      }
+    };
+    let failure: unknown;
+    let seen = false;
+    for (let attempt = 0; attempt < BROADCAST_ATTEMPTS; attempt++) {
+      if (attempt > 0) await pause(1000 * 2 ** (attempt - 1), signal);
+      if (stopped()) {
+        if (seen) break;
+        throw new AleoError("cancelled", failure);
+      }
+      let response: Response;
+      let body: string;
+      const timeout = new AbortController();
+      const abort = () => timeout.abort();
+      const timer = setTimeout(abort, BROADCAST_MS);
+      signal?.addEventListener("abort", abort, { once: true });
+      try {
+        response = await this.fetchFn(this.url("/transaction/broadcast"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: transaction,
+          signal: timeout.signal,
+        });
+        body = await response.text();
+      } catch (error) {
+        failure = error;
+        seen = true;
+        continue;
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+      }
+      if (response.ok) {
+        // The network answers with the ID. Any other answer may come from something in between.
+        if (body.trim().replace(/^"|"$/g, "") === transactionId) return;
+        failure = `HTTP ${response.status} without the transaction's ID`;
+        seen = true;
+        continue;
+      }
+      const detail = body.slice(0, 300);
+      failure = `HTTP ${response.status}: ${detail}`;
+      if (DEFINITE_REFUSALS.has(response.status)) {
+        // An earlier attempt may have got through, which makes this one a duplicate.
+        if (seen) break;
+        throw new AleoError("broadcast_failed", failure, detail, transactionId);
+      }
+      // Busy (429) means it was not taken; anything else may have been.
+      if (response.status !== 429) seen = true;
+    }
+    throw new AleoError(
+      seen ? "submission_unknown" : "broadcast_failed",
+      failure,
+      typeof failure === "string" ? failure : undefined,
+      transactionId,
+    );
+  }
+
   /** Checks whether an Aleo transaction ID has been confirmed on-chain. */
   async getTransactionStatus(
     transactionId: string,
@@ -275,14 +478,14 @@ export class AleoRpcClient {
       }
       const record = confirmed as Record<string, unknown>;
       const statusStr = String(record.status ?? "").toLowerCase();
-      if (statusStr === "rejected") {
+      const transaction = (record.transaction ?? {}) as { id?: unknown; type?: unknown };
+      const matches = transaction.id === transactionId;
+      // A rejected transaction leaves only its fee in the block, as a transaction with an ID of its own.
+      if (statusStr === "rejected" && (matches || transaction.type === "fee")) {
         return { transactionId, status: "rejected" };
       }
-      // Require an explicit accepted confirmation shape (status === "accepted" or transaction payload).
-      const hasTxPayload =
-        (typeof record.transaction === "object" && record.transaction !== null) ||
-        (typeof record.execution === "object" && record.execution !== null);
-      if (statusStr !== "accepted" && !hasTxPayload) {
+      // Anything else, such as an answer about another transaction, settles nothing.
+      if (statusStr !== "accepted" || !matches) {
         return { transactionId, status: "pending" };
       }
       const heightRaw =

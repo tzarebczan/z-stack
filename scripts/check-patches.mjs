@@ -40,15 +40,27 @@ function archiveHashes(bytes, prefix) {
     assert.match(value, /^[0-7]+$/, "unsupported tar numeric field");
     return Number.parseInt(value, 8);
   };
+  let longName;
   let offset = 0;
   for (; offset + 512 <= tar.length; ) {
     const header = tar.subarray(offset, offset + 512);
     if (header.every(byte => byte === 0)) break;
     const checksum = header.reduce((sum, byte, index) => sum + (index >= 148 && index < 156 ? 32 : byte), 0);
     assert.equal(checksum, octal(header.subarray(148, 156)), "invalid tar header checksum");
-    const namePrefix = text(header.subarray(345, 500));
-    const name = (namePrefix ? `${namePrefix}/` : "") + text(header.subarray(0, 100));
     const type = header[156];
+    if (type === 76) {
+      // GNU tar: the body is the name of the next entry, which is too long for its header.
+      assert.ok(longName === undefined, "archive names an entry twice");
+      const start = offset + 512;
+      const size = octal(header.subarray(124, 136));
+      assert.ok(size <= 4096 && start + size <= tar.length, "unsupported long archive path");
+      longName = text(tar.subarray(start, start + size));
+      offset = start + Math.ceil(size / 512) * 512;
+      continue;
+    }
+    const namePrefix = longName === undefined && text(header.subarray(257, 263)) === "ustar" ? text(header.subarray(345, 500)) : "";
+    const name = longName ?? (namePrefix ? `${namePrefix}/` : "") + text(header.subarray(0, 100));
+    longName = undefined;
     assert.ok(type === 0 || type === 48 || type === 53, "archive contains a non-regular entry");
     assert.ok(name.startsWith(prefix), "archive entry has the wrong crate prefix");
     const path = name.slice(prefix.length).replace(/\/$/, "");
@@ -66,8 +78,9 @@ function archiveHashes(bytes, prefix) {
   return hashes;
 }
 
-export function verifyPatches(sourceRoot, archivesDirectory) {
-  const patches = join(sourceRoot, "patches", "zakura");
+/** Verifies one family of crates: `vendor/<family>` against `patches/<family>`. */
+export function verifyPatches(sourceRoot, archivesDirectory, family = "zakura") {
+  const patches = join(sourceRoot, "patches", family);
   const manifest = JSON.parse(readFileSync(join(patches, "manifest.json"), "utf8"));
   const scratch = mkdtempSync(join(tmpdir(), "z-stack-patches-"));
   const results = [];
@@ -80,9 +93,9 @@ export function verifyPatches(sourceRoot, archivesDirectory) {
       for (const [path, hash] of Object.entries(crate.files)) {
         assert.ok(safePath(path) && validDigest(hash), `${crate.package}: invalid baseline path or digest`);
       }
-      const original = treeHashes(join(sourceRoot, "vendor", "zakura", crate.package));
+      const original = treeHashes(join(sourceRoot, "vendor", family, crate.package));
       const copy = join(scratch, crate.package);
-      cpSync(join(sourceRoot, "vendor", "zakura", crate.package), copy, { recursive: true });
+      cpSync(join(sourceRoot, "vendor", family, crate.package), copy, { recursive: true });
       const apply = extra => execFileSync("git", ["-c", "apply.ignoreWhitespace=no", "apply", "--whitespace=nowarn", ...extra, join(patches, crate.patch)], { cwd: scratch });
       // Git requires matching context; no whitespace ignoring or three-way fallback.
       apply(["--reverse"]);
@@ -108,7 +121,9 @@ export function verifyPatches(sourceRoot, archivesDirectory) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   assert.ok(args.length === 0 || args.length === 2 && args[0] === "--archives", "usage: check-patches.mjs [--archives <cached-crate-directory>]");
-  for (const crate of verifyPatches(root, args[1] ? resolve(args[1]) : undefined)) {
-    console.log(`${crate.package} ${crate.version}: recorded baseline and exact patch round-trip verified${crate.archiveVerified ? "; cached archive verified" : " (offline; archive not checked)"}`);
+  for (const family of ["zakura", "snarkvm"]) {
+    for (const crate of verifyPatches(root, args[1] ? resolve(args[1]) : undefined, family)) {
+      console.log(`${crate.package} ${crate.version}: recorded baseline and exact patch round-trip verified${crate.archiveVerified ? "; cached archive verified" : " (offline; archive not checked)"}`);
+    }
   }
 }

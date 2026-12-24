@@ -5,6 +5,7 @@ import {
   ALEO_MAINNET,
   ALEO_TESTNET,
   AleoError,
+  AleoRecordScanner,
   AleoRpcClient,
   EMPTY_FREEZELIST_ROOT,
   buildAleoDerivationPath,
@@ -610,7 +611,11 @@ describe("@z-stack/aleo RPC, records & transfers", () => {
         }
         if (url.includes("/transaction/confirmed/at1accepted")) {
           return new Response(
-            JSON.stringify({ status: "accepted", block_height: 15_000_000, transaction: {} }),
+            JSON.stringify({
+              status: "accepted",
+              block_height: 15_000_000,
+              transaction: { type: "execute", id: "at1accepted" },
+            }),
             { status: 200 },
           );
         }
@@ -666,6 +671,102 @@ describe("@z-stack/aleo RPC, records & transfers", () => {
       }),
     );
     assert.equal(registeredImmediately, "early-uuid-123");
+  });
+
+  it("takes only the network's word about a transaction itself", async () => {
+    const statusOf = async (answer: unknown) => {
+      const rpc = new AleoRpcClient({ fetch: async () => new Response(JSON.stringify(answer)) });
+      return (await rpc.getTransactionStatus("at1mine")).status;
+    };
+    const mine = { type: "execute", id: "at1mine" };
+    assert.equal(await statusOf({ status: "accepted", transaction: mine }), "confirmed");
+    assert.equal(await statusOf({ status: "accepted", transaction: { ...mine, id: "at1other" } }), "pending");
+    assert.equal(await statusOf({ transaction: mine }), "pending");
+    // Only the fee of a rejected transaction is left, under an ID of its own.
+    assert.equal(await statusOf({ status: "rejected", transaction: { type: "fee", id: "at1fee" } }), "rejected");
+    assert.equal(await statusOf({ status: "rejected", transaction: { type: "execute", id: "at1other" } }), "pending");
+  });
+
+  it("asks again when a busy server says when, and gives up on one that never answers", async (t) => {
+    let requests = 0;
+    const answering = (...answers: Response[]) =>
+      new AleoRpcClient({ fetch: async () => (requests++, answers.shift()!) });
+    const busy = (seconds: string) => new Response("", { status: 503, headers: { "Retry-After": seconds } });
+    assert.equal(await answering(busy("0"), new Response("7")).getLatestHeight(), 7);
+    assert.equal(requests, 2);
+    await assert.rejects(answering(busy("3600")).getLatestHeight(), { code: "rpc_unavailable" });
+    assert.equal(requests, 3);
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const silent = new AleoRpcClient({
+      fetch: (_, init) =>
+        new Promise((_, reject) => {
+          init!.signal!.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+    });
+    const height = silent.getLatestHeight();
+    t.mock.timers.tick(30_000);
+    await assert.rejects(height, { code: "rpc_unavailable" });
+  });
+
+  it("does not hand over the view key again once scanning was stopped, and retries a failed registration", async () => {
+    let registrations = 0;
+    let fails = true;
+    const stop = new AbortController();
+    const sdk = createMockSdk({
+      RecordScanner: class {
+        uuid = "uuid";
+        async registerEncrypted() {
+          registrations++;
+          if (fails) throw new Error("offline");
+          return { ok: true as const, data: { uuid: "uuid" } };
+        }
+        async status() {
+          stop.abort();
+          return { ok: false as const, status: 422, error: { message: "unknown registration" } };
+        }
+        async findRecords() {
+          return { ok: true as const, data: [] };
+        }
+      },
+    });
+    const scanner = new AleoRecordScanner({ sdk, viewKey: "AViewKey1test", network: ALEO_MAINNET });
+    await assert.rejects(scanner.waitForSync());
+    fails = false;
+    await assert.rejects(scanner.waitForSync({ signal: stop.signal }), { code: "cancelled" });
+    assert.equal(registrations, 2);
+  });
+
+  it("revokes a registration that was still under way, and does not repeat it", async () => {
+    let registrations = 0;
+    let revocations = 0;
+    let finish = () => {};
+    const sdk = createMockSdk({
+      RecordScanner: class {
+        uuid = "uuid";
+        async registerEncrypted() {
+          registrations++;
+          await new Promise<void>((resolve) => (finish = resolve));
+          return { ok: true as const, data: { uuid: "uuid" } };
+        }
+        async revoke() {
+          revocations++;
+          return { ok: true as const };
+        }
+      },
+    });
+    const registered: string[] = [];
+    const scanner = new AleoRecordScanner({
+      sdk,
+      viewKey: "AViewKey1test",
+      network: ALEO_MAINNET,
+      onRegistered: (uuid) => registered.push(uuid),
+    });
+    const scan = scanner.findUnspentRecords("usdcx_stablecoin.aleo", "Token", { waitForSync: true });
+    await scanner.revoke();
+    finish();
+    await assert.rejects(scan, { code: "cancelled" });
+    assert.deepEqual([registrations, revocations, registered], [1, 2, []]);
   });
 
   it("classifies a failed submission from the prove POSTs that were actually sent", async () => {

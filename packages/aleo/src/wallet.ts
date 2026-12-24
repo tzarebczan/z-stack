@@ -3,6 +3,7 @@ import {
   type AleoDerivedAccount,
   type AleoDeriveOptions,
 } from "./account";
+import type { AleoLocalProving } from "./local";
 import { ALEO_MAINNET, freezeAleoNetwork, type AleoNetworkConfig } from "./network";
 import { AleoRpcClient, type AleoTransactionStatus, type FetchLike } from "./rpc";
 import { AleoRecordScanner, type AleoScanProgress, type AleoUsdcxTokenRecord } from "./scanner";
@@ -11,6 +12,7 @@ import {
   executeUsdcxTransfer,
   joinUsdcxRecords,
   type UsdcxBalance,
+  type UsdcxBeforeSubmit,
   type UsdcxTransferMode,
   type UsdcxTransferProgress,
   type UsdcxTransferResult,
@@ -56,17 +58,20 @@ export interface AleoWallet {
     onPublicBalance?: (publicUsdcx: bigint) => void;
     signal?: AbortSignal;
   }): Promise<UsdcxBalance>;
-  /** Executes a private, public, shield, or unshield USDCx transfer via delegated proving. */
+  /** Executes a private, public, shield, or unshield USDCx transfer, proven by Provable or, with `local`, on this device. */
   transferUsdcx(params: {
     mode: UsdcxTransferMode;
     recipient: string;
     amount: bigint;
     useFeeMaster?: boolean;
+    local?: AleoLocalProving;
     records?: readonly AleoUsdcxTokenRecord[];
     excludeRecordKeys?: readonly string[];
     onRecordSelected?: (recordKey: string) => void;
     signal?: AbortSignal;
-    beforeSubmit?: () => void | Promise<void>;
+    beforeSubmit?: UsdcxBeforeSubmit;
+    /** See {@link executeUsdcxTransfer}. */
+    maySubmit?: () => boolean;
     onScannerRegistered?: (uuid: string) => void;
     onProgress?: (progress: UsdcxTransferProgress) => void;
   }): Promise<UsdcxTransferResult>;
@@ -74,8 +79,11 @@ export interface AleoWallet {
   shieldOwnUsdcx(params: {
     amount: bigint;
     useFeeMaster?: boolean;
+    local?: AleoLocalProving;
     signal?: AbortSignal;
-    beforeSubmit?: () => void | Promise<void>;
+    beforeSubmit?: UsdcxBeforeSubmit;
+    /** See {@link executeUsdcxTransfer}. */
+    maySubmit?: () => boolean;
     onProgress?: (progress: UsdcxTransferProgress) => void;
   }): Promise<UsdcxTransferResult>;
   /** Consolidates two private Token records into one via `usdcx_stablecoin.aleo/join`. */
@@ -83,8 +91,11 @@ export interface AleoWallet {
     firstRecord: AleoUsdcxTokenRecord;
     secondRecord: AleoUsdcxTokenRecord;
     useFeeMaster?: boolean;
+    local?: AleoLocalProving;
     signal?: AbortSignal;
-    beforeSubmit?: () => void | Promise<void>;
+    beforeSubmit?: UsdcxBeforeSubmit;
+    /** See {@link executeUsdcxTransfer}. */
+    maySubmit?: () => boolean;
     onProgress?: (progress: UsdcxTransferProgress) => void;
   }): Promise<{ transactionId: string; combinedAmount: bigint; explorerUrl: string }>;
   /** Revokes any active remote scanner registration. */
@@ -121,7 +132,11 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
 
   let cachedSdk: Promise<ProvableSdkModule> | null = null;
   let cachedAddress: string | undefined = options.cachedAddress;
-  let cachedScanner: { viewKey: string; instance: AleoRecordScanner } | null = null;
+  let cachedScanner: {
+    viewKey: string;
+    instance: AleoRecordScanner;
+    listeners: Set<(uuid: string) => void>;
+  } | null = null;
 
   async function getSdk(): Promise<ProvableSdkModule> {
     if (!cachedSdk) {
@@ -140,6 +155,31 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
     const account = await deriveAleoAccountWithSdk(mnemonic, sdk, options.derivation);
     cachedAddress = account.address;
     return fn(account, sdk);
+  }
+
+  /** One for each view key, so that {@link AleoWallet.revokeScanner} covers every registration made here. */
+  function scannerFor(
+    account: AleoDerivedAccount,
+    sdk: ProvableSdkModule,
+    onRegistered?: (uuid: string) => void,
+  ): AleoRecordScanner {
+    if (!cachedScanner || cachedScanner.viewKey !== account.viewKey) {
+      const listeners = new Set<(uuid: string) => void>();
+      const instance = new AleoRecordScanner({
+        sdk,
+        network,
+        viewKey: account.viewKey,
+        onRegistered: (uuid) => listeners.forEach((listener) => listener(uuid)),
+      });
+      cachedScanner = { viewKey: account.viewKey, instance, listeners };
+    }
+    const { instance, listeners } = cachedScanner;
+    if (onRegistered) {
+      const uuid = instance.getUuid();
+      if (uuid) onRegistered(uuid);
+      listeners.add(onRegistered);
+    }
+    return instance;
   }
 
   return {
@@ -179,21 +219,8 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
           })
           .catch((error) => ({ ok: false as const, error }));
 
-        if (!cachedScanner || cachedScanner.viewKey !== account.viewKey) {
-          cachedScanner = {
-            viewKey: account.viewKey,
-            instance: new AleoRecordScanner({
-              sdk,
-              network,
-              viewKey: account.viewKey,
-              onRegistered: opts.onRegistered,
-            }),
-          };
-        } else if (opts.onRegistered && cachedScanner.instance.getUuid()) {
-          opts.onRegistered(cachedScanner.instance.getUuid()!);
-        }
-
-        const scanning = cachedScanner.instance.findUnspentUsdcxRecords(network.usdcxProgram, {
+        const scanner = scannerFor(account, sdk, opts.onRegistered);
+        const scanning = scanner.findUnspentUsdcxRecords(network.usdcxProgram, {
           waitForSync: opts.waitForSync ?? true,
           syncTimeoutMs: opts.syncTimeoutMs,
           signal: opts.signal,
@@ -215,12 +242,13 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
           totalUsdcx: publicUsdcx + privateUsdcx,
           records,
           privateScanned: true,
-          scannerUuid: cachedScanner.instance.getUuid(),
+          scannerUuid: scanner.getUuid(),
         };
       });
     },
 
     async transferUsdcx(params): Promise<UsdcxTransferResult> {
+      const spends = params.mode === "private" || params.mode === "unshield";
       return withDerivedAccount((account, sdk) =>
         executeUsdcxTransfer({
           sdk,
@@ -230,11 +258,14 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
           recipient: params.recipient,
           amount: params.amount,
           useFeeMaster: params.useFeeMaster,
+          local: params.local,
           records: params.records,
+          scanner: spends && !params.records ? scannerFor(account, sdk, params.onScannerRegistered) : undefined,
           excludeRecordKeys: params.excludeRecordKeys,
           onRecordSelected: params.onRecordSelected,
           signal: params.signal,
           beforeSubmit: params.beforeSubmit,
+          maySubmit: params.maySubmit,
           onScannerRegistered: params.onScannerRegistered,
           proverFetch: options.fetch,
           onProgress: params.onProgress,
@@ -252,8 +283,10 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
           recipient: account.address,
           amount: params.amount,
           useFeeMaster: params.useFeeMaster,
+          local: params.local,
           signal: params.signal,
           beforeSubmit: params.beforeSubmit,
+          maySubmit: params.maySubmit,
           proverFetch: options.fetch,
           onProgress: params.onProgress,
         }),
@@ -264,13 +297,15 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
       return withDerivedAccount((account, sdk) =>
         joinUsdcxRecords({
           sdk,
-          network,
+          rpc,
           account,
           firstRecord: params.firstRecord,
           secondRecord: params.secondRecord,
           useFeeMaster: params.useFeeMaster,
+          local: params.local,
           signal: params.signal,
           beforeSubmit: params.beforeSubmit,
+          maySubmit: params.maySubmit,
           proverFetch: options.fetch,
           onProgress: params.onProgress,
         }),

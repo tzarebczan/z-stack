@@ -22,6 +22,14 @@ const messages = {
     "Part of your private USDCx is still confirming from an earlier transfer. Try again in a minute.",
   sdk_unavailable: "The Aleo SDK runtime (@provablehq/sdk) could not be loaded.",
   broadcast_failed: "The Aleo transaction could not be submitted.",
+  local_proving_unavailable:
+    "This device could not load the prover. Check your connection, or prove with Provable instead.",
+  unsupported_program:
+    "USDCx on Aleo has changed since this version was made. Update it, or prove with Provable instead.",
+  local_proving_failed: "Proving on this device failed. Nothing was sent.",
+  insufficient_fee_balance: "There is not enough public ALEO to pay the network fee.",
+  fee_sponsor_unavailable:
+    "The network fee could not be sponsored right now. Try again later, or pay it in ALEO.",
 } as const;
 
 export type AleoErrorCode = keyof typeof messages;
@@ -32,6 +40,8 @@ export type AleoErrorCode = keyof typeof messages;
  */
 export class AleoError extends Error {
   readonly transactionId?: string;
+  /** What went wrong technically, such as an HTTP status or a sponsor's reason. Never meant for users. */
+  declare readonly detail?: string;
 
   constructor(
     readonly code: AleoErrorCode,

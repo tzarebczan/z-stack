@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `@z-stack/aleo` can prove USDCx transfers and joins on the user's device (`local`), in threaded WebAssembly and, where that helps, on the GPU, instead of delegating them to Provable. Delegated proving with Provable's FeeMaster stays the default. The network fee comes from the sender's public ALEO or from a sponsor, for whose server there is a fee signer. `joinUsdcxRecords` takes `rpc` in place of `network`, and `beforeSubmit` receives the transaction ID when it is known. `prepareUsdcxTransfer` builds the keys ahead of a transfer. Only the USDCx programs pinned in `USDCX_PROGRAMS` are proven. Build the prover with `pnpm build:aleo-prover`.
+
 ## 0.1.0-alpha.18
 
 - Fix a from-scratch scan stall (#102). A compact-block range the server refuses only for size, such as a 1,000-block page near height 1.72M that exceeds the 32 MiB response ceiling, is now split in half, fetched, and applied in height order, and later ranges keep the smaller size. Before, the scan stopped at "response body size limit exceeded". Only size refusals split: verification failures, frame-size and message-count limits, and every other error still end the scan, and a single block that is refused still fails. `createBlockPrefetch` takes `splitOnError`; the 32 MiB ceiling and byte reservation are unchanged.
