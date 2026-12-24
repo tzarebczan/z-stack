@@ -307,7 +307,9 @@ async function executeDelegatedProgram(options: ProgramCall): Promise<string> {
   onProgress?.({ stage: "broadcasting" });
   const fetchFn: ProverTransport =
     options.fetch ?? ((input, init) => globalThis.fetch(input, init));
-  const stopped = () => signal?.aborted === true || options.maySubmit?.() === false;
+  let halted = false;
+  /** Once stopped, it stays stopped. */
+  const stopped = () => (halted ||= signal?.aborted === true || options.maySubmit?.() === false);
   const ledger = createProverLedger(
     fetchFn,
     {

@@ -839,11 +839,15 @@ describe("@z-stack/aleo RPC, records & transfers", () => {
         return error instanceof AleoError ? error.code : "other";
       }
     };
-    const scripted = (posts: Array<Response | Error>, pubkey: () => Response | Error) => {
+    const scripted = (
+      posts: Array<Response | Error | (() => Response)>,
+      pubkey: () => Response | Error,
+    ) => {
       const seenHeaders: string[] = [];
       const fn: typeof fetch = async (input, init) => {
         seenHeaders.push(new Headers(init?.headers).get("X-Aleo-SDK-Version") ?? "");
-        const next = String(input).endsWith("/pubkey") ? pubkey() : posts.shift()!;
+        const answer = String(input).endsWith("/pubkey") ? pubkey : posts.shift()!;
+        const next = typeof answer === "function" ? answer() : answer;
         if (next instanceof Error) throw next;
         return next;
       };
@@ -890,13 +894,26 @@ describe("@z-stack/aleo RPC, records & transfers", () => {
     };
     assert.equal(await run(scripted(unsent, abort).fn, { signal: stop.signal }), "cancelled");
     assert.equal(unsent.length, 1);
-    // It locks before a retry: there is no further attempt, but the first one may have been broadcast.
+    // It stays cancelled, even if submitting were allowed again a moment later.
+    let asked = 0;
+    const once = { maySubmit: () => ++asked !== 1 };
+    assert.equal(await run(scripted(unsent, okKey).fn, once), "cancelled");
+    assert.equal(unsent.length, 1);
+    // It locks before a retry: not even a key is fetched any more, but the first attempt may have been broadcast.
     locked = false;
     let keys = 0;
-    const lockLater = () => (++keys === 2 ? lock() : okKey());
-    const retry = [status(500), status(200)];
-    assert.equal(await run(scripted(retry, lockLater).fn, unlocked), "submission_unknown");
+    const countedKey = () => {
+      keys += 1;
+      return okKey();
+    };
+    const lockingFailure = () => {
+      locked = true;
+      return status(500);
+    };
+    const retry = [lockingFailure, status(200)];
+    assert.equal(await run(scripted(retry, countedKey).fn, unlocked), "submission_unknown");
     assert.equal(retry.length, 1);
+    assert.equal(keys, 1);
   });
 
   it("never reselects a private record that an unconfirmed transfer already spent", async () => {
