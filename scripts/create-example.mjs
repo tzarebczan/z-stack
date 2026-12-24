@@ -44,7 +44,7 @@ export function inspectArchives(directory, version = JSON.parse(readFileSync(joi
     assert.ok(lstatSync(file).isFile() && !lstatSync(file).isSymbolicLink(), 'Archives must be regular files');
     const members = archiveMembers(file);
     const manifest = JSON.parse(members.get('package/package.json')?.toString() || 'null');
-    assert.ok(manifest && /^@z-stack\/(core|passkey|sdk|base|gift-cards|solana|swaps)$/.test(manifest.name), 'Unexpected archive package');
+    assert.ok(manifest && /^@z-stack\/(core|passkey|sdk|base|gift-cards|solana|swaps|aleo|bitcoin)$/.test(manifest.name), 'Unexpected archive package');
     assert.equal(manifest.name, `@z-stack/${names[candidates.indexOf(filename)]}`, "Archive filename does not match its package");
     assert.equal(manifest.version, version, 'Archive manifest version differs from the selected version');
     assert.ok(!packages.has(manifest.name), `Multiple versions of ${manifest.name}: choose a directory with one matching set`);

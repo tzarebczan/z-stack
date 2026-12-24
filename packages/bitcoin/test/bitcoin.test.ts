@@ -173,6 +173,65 @@ describe("scanning", () => {
     await assert.rejects(scanner.scan(), fails("invalid_response"));
   });
 
+  it("does not hide unconfirmed payments that the server counts but does not list", async () => {
+    const { chain, account, scanner } = wallet();
+    const { script, scriptHash } = account.address(0, 0);
+    chain.fund(script, 10_000n);
+    chain.fund(script, 5_000n, 0);
+    let short = 1;
+    chain.intercept = (path) => {
+      if (!path.endsWith(`${scriptHash}/txs`) || short-- <= 0) return undefined;
+      return Response.json([...chain.entries.keys()].map((txid) => chain.describe(txid)).filter((tx) => tx.status.confirmed && tx.vout[0]!.scriptpubkey === script));
+    };
+    // Read again once, as something may have changed in between.
+    assert.equal((await scanner.scan()).total, 15_000n);
+    short = Infinity;
+    chain.fund(script, 1_000n, 0);
+    await assert.rejects(scanner.scan(), fails("invalid_response"));
+  });
+
+  it("reads the confirmed history behind a first page full of unconfirmed payments", async () => {
+    const { chain, account, scanner } = wallet();
+    const { script } = account.address(0, 0);
+    chain.fund(script, 10_000n);
+    for (let index = 0; index < 60; index += 1) chain.fund(script, 1_000n, 0);
+    chain.intercept = (path) => {
+      if (!path.endsWith("/txs")) return undefined;
+      return Response.json([...chain.entries.keys()].map((txid) => chain.describe(txid)).filter((tx) => !tx.status.confirmed).slice(0, 50));
+    };
+    assert.equal((await scanner.scan()).spendable, 10_000n);
+  });
+
+  it("stops every request once one fails, and reports that failure", async () => {
+    const { chain, scanner } = wallet();
+    let running = 0;
+    chain.intercept = async (path) => {
+      if (!path.startsWith("/scripthash")) return undefined as never;
+      const first = running === 0;
+      running += 1;
+      await new Promise((resolve) => setTimeout(resolve, first ? 1 : 5));
+      return first ? new Response("busy", { status: 503 }) : Response.json({ chain_stats: { tx_count: 0, funded_txo_sum: 0, spent_txo_sum: 0 }, mempool_stats: { tx_count: 0, funded_txo_sum: 0, spent_txo_sum: 0 } });
+    };
+    await assert.rejects(scanner.scan(), fails("network_unavailable"));
+    const asked = chain.requests.length;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(chain.requests.length, asked);
+    assert.ok(asked <= 17, String(asked));
+  });
+
+  it("waits when the server says that it is asked too much", async () => {
+    const { chain, account, scanner } = wallet();
+    chain.fund(account.address(0, 0).script, 10_000n);
+    let busy = 3;
+    chain.intercept = (path) =>
+      path.startsWith("/scripthash") && busy-- > 0 ? new Response("", { status: 429, headers: { "retry-after": "0.01" } }) : undefined;
+    assert.equal((await scanner.scan()).total, 10_000n);
+    chain.intercept = (path) => (path.startsWith("/scripthash") ? new Response("", { status: 429 }) : undefined);
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 20);
+    await assert.rejects(scanner.scan({ signal: stop.signal }), fails("cancelled"));
+  });
+
   it("asks little when nothing changed, and still sees new payments", async () => {
     const { chain, account, scanner } = wallet();
     for (let index = 0; index < 12; index += 1) chain.fund(account.address(0, index).script, 1_000n);
@@ -284,6 +343,14 @@ describe("payments", () => {
     verifySignatures((await sign(payment, setup)).hex, payment);
   });
 
+  it("leaves out coins that cost more than they are worth, so that they cannot stop a payment", async () => {
+    const { chain, account, scanner } = wallet();
+    chain.fund(account.address(0, 0).script, 300n, 10);
+    chain.fund(account.address(0, 1).script, 10_000n, 5);
+    const payment = prepareBitcoinPayment({ account, snapshot: await scanner.scan(), recipient: RECIPIENT, amount: 8_700n, feeRate: 10 });
+    assert.deepEqual(payment.inputs.map((coin) => coin.value), [10_000n]);
+  });
+
   it("adds change that is too small to spend to the fee", async () => {
     const { chain, account, scanner } = wallet();
     chain.fund(account.address(0, 0).script, 20_000n);
@@ -330,17 +397,37 @@ describe("payments", () => {
     const [paid, change] = payment.outputs;
     await assert.rejects(sign({ ...payment, outputs: [paid!, { ...change!, address: RECIPIENT }] }, setup), fails("signing_failed"));
     await assert.rejects(sign({ ...payment, fee: payment.fee - 1n }, setup), fails("signing_failed"));
+    // Nor when anything else than the reviewed payment and change would be paid.
+    const other = "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy";
+    for (const outputs of [
+      [{ ...paid!, address: other }, change!],
+      [{ ...paid!, value: paid!.value - 1n }, { ...change!, value: change!.value + 1n }],
+      [paid!, { address: other, value: change!.value }],
+      [paid!, { address: change!.address, value: change!.value }],
+      [change!, paid!],
+      [paid!, { ...change!, value: change!.value - 1_000n }, { address: other, value: 1_000n }],
+      [change!],
+      [],
+    ]) {
+      await assert.rejects(sign({ ...payment, outputs }, setup), fails("signing_failed"));
+    }
   });
 });
 
 describe("broadcasts", () => {
   it("tells a refusal from an unclear answer", async () => {
-    const { chain } = wallet();
+    const { chain, account } = wallet();
+    const txid = chain.fund(account.address(0, 0).script, 1_000n);
+    const raw = await chain.source.rawTransaction(txid);
     const answer = (response: () => Response | Promise<Response>) => {
       chain.intercept = (path) => (path === "/tx" ? response() : undefined);
-      return chain.source.broadcast("00");
+      return chain.source.broadcast(raw);
     };
-    await answer(() => new Response("a".repeat(64)));
+    await answer(() => new Response(`${txid}\n`));
+    for (const body of ["", "<html>Welcome</html>", "a".repeat(64)]) {
+      await assert.rejects(answer(() => new Response(body)), fails("submission_unknown"));
+    }
+    await assert.rejects(chain.source.broadcast("00"), fails("rejected"));
     await answer(() => new Response('sendrawtransaction RPC error: {"code":-27,"message":"Transaction already in block chain"}', { status: 400 }));
     await answer(() => new Response('sendrawtransaction RPC error: {"code":-26,"message":"txn-already-in-mempool"}', { status: 400 }));
     await assert.rejects(answer(() => new Response('sendrawtransaction RPC error: {"code":-26,"message":"dust"}', { status: 400 })), fails("rejected"));
@@ -406,6 +493,76 @@ describe("fee bumps", () => {
     const after = await scanner.scan({ pending });
     assert.deepEqual([after.unlisted, after.replaced], [[], [replacement.txid]]);
     assert.equal(after.total, 20_000n - setup.payment.fee);
+  });
+
+  it("goes on with the payment when only its replacement can no longer confirm", async () => {
+    const setup = await sent(40_000n, [40_500n, 30_000n]);
+    const { account, snapshot, signed, chain, scanner } = setup;
+    const bump = prepareBitcoinFeeBump({ account, snapshot, txid: signed.txid, feeRate: 5 });
+    const replacement = await sign(bump, setup);
+    const pending = [{ tx: signed.tx }, { tx: replacement.tx, replaces: [signed.txid] }];
+    const extra = bump.inputs.find((coin) => coin.value === 30_000n)!;
+
+    // Another device of this wallet spends the coin that only the replacement needs.
+    const elsewhere = prepareBitcoinPayment({
+      account,
+      snapshot: { ...snapshot, coins: [extra] },
+      recipient: RECIPIENT,
+      amount: 10_000n,
+      feeRate: 1,
+    });
+    chain.confirm(chain.accept((await sign(elsewhere, setup)).hex));
+    const after = await scanner.scan({ pending });
+    assert.deepEqual([after.unlisted, after.replaced], [[], [replacement.txid]]);
+    assert.ok(after.transactions.has(signed.txid));
+    assert.equal(after.total, 20_000n - elsewhere.fee + setup.payment.outputs[1]!.value);
+
+    // Also when the server has dropped the payment: it is then to be sent again.
+    chain.entries.delete(signed.txid);
+    const dropped = await scanner.scan({ pending });
+    assert.deepEqual([dropped.unlisted, dropped.replaced], [[signed.txid], [replacement.txid]]);
+    assert.equal(dropped.total, after.total);
+  });
+
+  it("counts one version when a server lists both, even without knowing of the bump", async () => {
+    const setup = await sent(40_000n, [60_000n]);
+    const { account, snapshot, signed, chain, scanner } = setup;
+    const bump = prepareBitcoinFeeBump({ account, snapshot, txid: signed.txid, feeRate: 8 });
+    const old = chain.entries.get(signed.txid)!;
+    const replacement = chain.accept((await sign(bump, setup)).hex);
+    chain.entries.set(signed.txid, old);
+    const both = await scanner.scan();
+    assert.equal(both.total, 20_000n - bump.fee);
+    assert.deepEqual([both.transactions.has(replacement), both.transactions.has(signed.txid)], [true, false]);
+    // The confirmed one counts, whatever it paid.
+    old.block = { height: chain.tip, time: 1 };
+    assert.equal((await scanner.scan()).total, 20_000n - setup.payment.fee);
+  });
+
+  it("does not sign a bump of a payment that the server misdescribes", async () => {
+    const setup = await sent(40_000n, [60_000n, 70_000n]);
+    const { chain, account, signed, scanner } = setup;
+    const describe = chain.describe.bind(chain);
+    const [other] = (await scanner.scan()).coins.filter((coin) => coin.txid !== signed.txid);
+    const refuses = async (change: (row: ReturnType<typeof describe>) => object) => {
+      chain.describe = (id) => (id === signed.txid ? { ...describe(id), ...change(describe(id)) } : describe(id));
+      const snapshot = await new BitcoinScanner(account, chain.source).scan();
+      const bump = prepareBitcoinFeeBump({ account, snapshot, txid: signed.txid, feeRate: 8 });
+      await assert.rejects(sign(bump, setup), fails("previous_transaction_mismatch"));
+    };
+    // Other coins: both payments could confirm.
+    await refuses((row) => ({
+      vin: row.vin.map((input) => ({
+        ...input,
+        txid: other!.txid,
+        vout: other!.vout,
+        prevout: { scriptpubkey: other!.owner.script, value: Number(other!.value) },
+      })),
+    }));
+    await refuses((row) => ({
+      vout: row.vout.map((output, index) => (index === 0 ? { scriptpubkey: `0014${"11".repeat(20)}`, scriptpubkey_address: "bc1qzyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3h8ffkz", value: output.value } : output)),
+    }));
+    await refuses((row) => ({ vout: row.vout.map((output, index) => (index === 0 ? { ...output, value: output.value + 5_000 } : output)) }));
   });
 
   it("adds a coin when the change is too small, and always pays what nodes demand of a replacement", async () => {

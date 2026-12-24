@@ -90,8 +90,9 @@ if (canBumpBitcoinFee(account, snapshot, txid)) {
 ```
 
 The replacement pays the same recipient the same amount. The higher fee comes out of the change, or from another
-confirmed coin if the change is too small. Both spend the same coins, so only one can confirm. While it is pending,
-pass `{ tx: replacement.tx, replaces: [txid] }` to `scan` in place of the original.
+confirmed coin if the change is too small. Both spend the same coins, so only one can confirm. Signing checks that
+against the original's raw bytes. While neither is confirmed, pass both to `scan`: the original as before, and
+`{ tx: replacement.tx, replaces: [txid] }`. The snapshot counts the one that can still confirm.
 
 ## Test networks
 

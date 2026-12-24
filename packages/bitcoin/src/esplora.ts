@@ -1,3 +1,4 @@
+import { decodeBitcoinTransaction } from "./decode.js";
 import { BitcoinError } from "./errors.js";
 
 /** One output, as the server describes it. `script` is hex. */
@@ -46,8 +47,11 @@ export interface BitcoinFeeRates {
 export interface BitcoinSource {
   tipHeight(signal?: AbortSignal): Promise<number>;
   scriptStats(scriptHash: string, signal?: AbortSignal): Promise<BitcoinScriptStats>;
-  /** Every transaction that touches the script, among them `confirmed` in blocks, as `scriptStats` counted. */
-  scriptTransactions(scriptHash: string, confirmed: number, signal?: AbortSignal): Promise<BitcoinTx[]>;
+  /**
+   * Every transaction that touches the script. Fails with `invalid_response` if there are fewer than `scriptStats`
+   * counted, except that servers list no more than 50 unconfirmed ones.
+   */
+  scriptTransactions(scriptHash: string, stats: BitcoinScriptStats, signal?: AbortSignal): Promise<BitcoinTx[]>;
   /** The raw transaction, as hex. */
   rawTransaction(txid: string, signal?: AbortSignal): Promise<string>;
   feeRates(signal?: AbortSignal): Promise<BitcoinFeeRates>;
@@ -73,11 +77,38 @@ export const MAX_FEE_RATE = 2_000;
 const TXID = /^[0-9a-f]{64}$/;
 const HEX = /^(?:[0-9a-f]{2})*$/;
 const MAX_PAGES = 80;
+/** Esplora lists at most this many unconfirmed transactions of a script, and has no way to ask for the others. */
+const UNCONFIRMED_LISTED = 50;
+/** How often a request that is over the server's limit is repeated, and for how long to wait if it does not say. */
+const LIMIT_RETRIES = 10;
+const LIMIT_WAIT_SECONDS = 5;
+const LIMIT_WAIT_MAX_SECONDS = 60;
 /** Answers of a node that already has the transaction, in its mempool or in a block. */
 const ALREADY_KNOWN = /txn-already-in-mempool|txn-already-known|already in (?:block ?chain|mempool|utxo set)/i;
 const NODE_REJECTION = /sendrawtransaction RPC error|"?code"?\s*:\s*-2[5-7]/i;
 
 type Json = Record<string, unknown>;
+interface Answer {
+  readonly status: number;
+  readonly body: string;
+  /** Seconds, or 0 or `NaN` if the server did not say. */
+  readonly retryAfter: number;
+}
+
+function wait(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const stop = () => {
+      clearTimeout(timer);
+      reject(new BitcoinError("cancelled"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", stop);
+      resolve();
+    }, ms);
+    if (signal?.aborted) stop();
+    else signal?.addEventListener("abort", stop, { once: true });
+  });
+}
 
 function invalid(cause?: unknown): never {
   throw new BitcoinError("invalid_response", cause);
@@ -154,7 +185,7 @@ export function createEsploraSource(options: EsploraOptions): BitcoinSource {
   const send = options.fetch ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
   const timeoutMs = options.timeoutMs ?? 20_000;
 
-  async function request(path: string, init: RequestInit, signal?: AbortSignal): Promise<{ status: number; body: string }> {
+  async function request(path: string, init: RequestInit, signal?: AbortSignal): Promise<Answer> {
     const deadline = AbortSignal.timeout(timeoutMs);
     try {
       const response = await send(`${root}${path}`, {
@@ -163,14 +194,19 @@ export function createEsploraSource(options: EsploraOptions): BitcoinSource {
         redirect: "error",
         signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
       });
-      return { status: response.status, body: await response.text() };
+      return { status: response.status, body: await response.text(), retryAfter: Number(response.headers.get("retry-after")) };
     } catch (error) {
       throw new BitcoinError(signal?.aborted ? "cancelled" : "network_unavailable", error);
     }
   }
 
   async function get(path: string, signal?: AbortSignal): Promise<string> {
-    const { status, body } = await request(path, { method: "GET" }, signal);
+    let answer = await request(path, { method: "GET" }, signal);
+    for (let retry = 0; answer.status === 429 && retry < LIMIT_RETRIES; retry += 1) {
+      await wait(Math.min(answer.retryAfter || LIMIT_WAIT_SECONDS, LIMIT_WAIT_MAX_SECONDS) * 1000, signal);
+      answer = await request(path, { method: "GET" }, signal);
+    }
+    const { status, body } = answer;
     // mempool.space answers fee estimates with status 203.
     if (status < 200 || status > 299) throw new BitcoinError("network_unavailable", new Error(`HTTP ${status}`));
     return body;
@@ -199,7 +235,7 @@ export function createEsploraSource(options: EsploraOptions): BitcoinSource {
       return { confirmed, unconfirmed, fingerprint: [confirmed, unconfirmed, ...sums].join(":") };
     },
 
-    async scriptTransactions(scriptHash, confirmed, signal) {
+    async scriptTransactions(scriptHash, { confirmed, unconfirmed }, signal) {
       const path = `/scripthash/${matching(scriptHash, TXID)}/txs`;
       const all = new Map<string, BitcoinTx>();
       let inBlocks = 0;
@@ -213,10 +249,14 @@ export function createEsploraSource(options: EsploraOptions): BitcoinSource {
           if (tx.block && !all.get(tx.txid)?.block) inBlocks += 1;
           all.set(tx.txid, tx);
         }
-        if (inBlocks >= confirmed) return [...all.values()];
-        // Answers that contradict each other, such as after a block was replaced, must not hide coins.
-        if (inBlocks === known) invalid();
-        next = `${path}/chain/${page.filter((tx) => tx.block).at(-1)!.txid}`;
+        // Answers that contradict each other, such as after a block was replaced, must not hide coins or spends.
+        if (inBlocks >= confirmed) {
+          return all.size >= confirmed + Math.min(unconfirmed, UNCONFIRMED_LISTED) ? [...all.values()] : invalid();
+        }
+        const last = page.filter((tx) => tx.block).at(-1);
+        if (inBlocks === known && count > 0) invalid();
+        // Unconfirmed ones can fill the first page.
+        next = last ? `${path}/chain/${last.txid}` : `${path}/chain`;
       }
     },
 
@@ -232,14 +272,21 @@ export function createEsploraSource(options: EsploraOptions): BitcoinSource {
     },
 
     async broadcast(hex, signal) {
-      let answer: { status: number; body: string };
+      let answer: Answer;
+      let id: string;
+      try {
+        ({ id } = decodeBitcoinTransaction(hex));
+      } catch (error) {
+        throw new BitcoinError("rejected", error);
+      }
       try {
         answer = await request("/tx", { method: "POST", headers: { "content-type": "text/plain" }, body: hex }, signal);
       } catch (error) {
         throw new BitcoinError("submission_unknown", error);
       }
       const { status, body } = answer;
-      if ((status >= 200 && status <= 299) || ALREADY_KNOWN.test(body)) return;
+      // Anything else with a good status, such as a proxy's page, says nothing about the payment.
+      if ((status >= 200 && status <= 299 && body.trim() === id) || ALREADY_KNOWN.test(body)) return;
       const cause = new Error(`HTTP ${status}: ${body.slice(0, 300)}`);
       throw new BitcoinError(status === 400 && NODE_REJECTION.test(body) ? "rejected" : "submission_unknown", cause);
     },

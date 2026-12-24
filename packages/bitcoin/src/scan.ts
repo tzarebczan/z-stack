@@ -9,6 +9,7 @@ const SETTLED_CONFIRMATIONS = 6;
 /** Mined coins cannot be spent for this many blocks. */
 const COINBASE_MATURITY = 100;
 const PARALLEL_REQUESTS = 8;
+const READ_ATTEMPTS = 3;
 /** Unused addresses that a `recent` scan looks at on each chain, in case one was paid since. */
 const RECENT_GAP = 3;
 
@@ -63,7 +64,10 @@ export interface BitcoinSnapshot {
 /** A transaction this wallet submitted, which the server may not list yet. */
 export interface PendingBitcoinTx {
   readonly tx: BitcoinTx;
-  /** The transactions whose fee this one raises. They count as gone even while the server still lists one. */
+  /**
+   * The transactions whose fee this one raises. They count as gone even while the server still lists one, unless
+   * this one can no longer confirm. Pass those that this wallet submitted as `pending`, too: one may still win.
+   */
   readonly replaces?: readonly string[];
 }
 
@@ -89,7 +93,7 @@ interface ScriptState {
   readonly transactions: readonly BitcoinTx[];
 }
 
-/** Runs `run` for every item, a few at a time, and returns the results in order. */
+/** Runs `run` for every item, a few at a time, and returns the results in order. Ends once no call is running. */
 async function inParallel<T, R>(items: readonly T[], run: (item: T) => Promise<R>): Promise<R[]> {
   const results = new Array<R>(items.length);
   let next = 0;
@@ -99,8 +103,14 @@ async function inParallel<T, R>(items: readonly T[], run: (item: T) => Promise<R
       results[index] = await run(items[index]!);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(PARALLEL_REQUESTS, items.length) }, worker));
+  await allDone(Array.from({ length: Math.min(PARALLEL_REQUESTS, items.length) }, worker));
   return results;
+}
+
+/** Like `Promise.all`, but a failure is reported only when the others have ended, too. */
+async function allDone(running: readonly Promise<unknown>[]): Promise<void> {
+  const failed = (await Promise.allSettled(running)).find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
 }
 
 /** Reads an account's coins and history, and re-reads only what changed since the last scan. */
@@ -114,29 +124,55 @@ export class BitcoinScanner {
   ) {}
 
   async scan(options: BitcoinScanOptions = {}): Promise<BitcoinSnapshot> {
-    const { signal } = options;
+    // The first failure ends the scan's other requests.
+    const failure = new AbortController();
+    const signal = options.signal ? AbortSignal.any([options.signal, failure.signal]) : failure.signal;
+    let cause: unknown;
     // Nothing is kept from a scan that fails part way through.
     const scripts = new Map(this.scripts);
     const tip = await this.source.tipHeight(signal);
-    const read = async (address: BitcoinAddress): Promise<boolean> => {
-      if (signal?.aborted) throw new BitcoinError("cancelled");
-      const stats = await this.source.scriptStats(address.scriptHash, signal);
+    const load = async (address: BitcoinAddress): Promise<boolean> => {
+      if (signal.aborted) throw new BitcoinError("cancelled");
+      let stats = await this.source.scriptStats(address.scriptHash, signal);
       const known = scripts.get(address.scriptHash);
       const settled = known?.transactions.every((tx) => tx.block && tip - tx.block.height + 1 >= SETTLED_CONFIRMATIONS);
       const used = stats.confirmed + stats.unconfirmed > 0;
       if (known?.fingerprint !== stats.fingerprint || !settled) {
-        const transactions = used ? await this.source.scriptTransactions(address.scriptHash, stats.confirmed, signal) : [];
+        let transactions: BitcoinTx[] = [];
+        for (let attempt = 1; used; attempt += 1) {
+          try {
+            transactions = await this.source.scriptTransactions(address.scriptHash, stats, signal);
+            break;
+          } catch (error) {
+            // Something may have changed between the two answers.
+            if (attempt === READ_ATTEMPTS || !(error instanceof BitcoinError && error.code === "invalid_response")) throw error;
+            stats = await this.source.scriptStats(address.scriptHash, signal);
+          }
+        }
         scripts.set(address.scriptHash, { fingerprint: stats.fingerprint, used, transactions });
       }
       return used;
     };
+    const read = async (address: BitcoinAddress): Promise<boolean> => {
+      try {
+        return await load(address);
+      } catch (error) {
+        cause ??= error;
+        failure.abort();
+        throw error;
+      }
+    };
 
-    if (this.complete && options.depth === "recent") {
-      await inParallel(this.recentAddresses(scripts), read);
-    } else {
-      const known = options.depth === "recent" ? options.resume : undefined;
-      const gap = known ? RECENT_GAP : ADDRESS_GAP;
-      await Promise.all(([0, 1] as const).map((chain) => this.readChain(chain, read, gap, known?.[chain])));
+    try {
+      if (this.complete && options.depth === "recent") {
+        await inParallel(this.recentAddresses(scripts), read);
+      } else {
+        const known = options.depth === "recent" ? options.resume : undefined;
+        const gap = known ? RECENT_GAP : ADDRESS_GAP;
+        await allDone(([0, 1] as const).map((chain) => this.readChain(chain, read, gap, known?.[chain])));
+      }
+    } catch (error) {
+      throw cause ?? error;
     }
 
     const snapshot = summarize(this.account, scripts, options.pending ?? [], tip);
@@ -213,32 +249,55 @@ function coinsOf(account: BitcoinAccount, transactions: ReadonlyMap<string, Bitc
   return coins;
 }
 
-/** Adds submitted transactions that the server does not list, unless others spent their coins. */
-function addPending(transactions: Map<string, BitcoinTx>, pending: readonly PendingBitcoinTx[]) {
-  const missing = pending.filter(({ tx }) => !transactions.has(tx.txid));
-  for (const { replaces = [] } of missing) {
-    if (replaces.some((txid) => transactions.get(txid)?.block)) continue;
-    for (const txid of replaces) transactions.delete(txid);
-  }
+/**
+ * Decides which of the listed and the submitted transactions count. Of those that spend the same coin only one can
+ * confirm, and a server may list two of them: addresses are read one after the other, and not from the same node.
+ *
+ * A confirmed one wins, then a fee bump over what it replaces, then what the server lists (the higher fee first, as
+ * replacements must pay more), then the rest. What was built on a loser is out as well.
+ */
+function reconcile(listed: ReadonlyMap<string, BitcoinTx>, pending: readonly PendingBitcoinTx[]) {
+  const missing = pending.filter(({ tx }) => !listed.has(tx.txid));
+  const bumps = missing.filter(({ replaces }) => replaces?.length).reverse();
+  const others = missing.filter(({ replaces }) => !replaces?.length);
+  const candidates = new Map([...listed, ...missing.map(({ tx }) => [tx.txid, tx] as const)]);
+  const byFee = (a: BitcoinTx, b: BitcoinTx) => (a.fee === b.fee ? 0 : a.fee > b.fee ? -1 : 1);
+  const unconfirmed = [...listed.values()].filter((tx) => !tx.block).sort(byFee);
+
+  const transactions = new Map<string, BitcoinTx>();
   const spentBy = new Map<string, BitcoinTx>();
-  const add = (tx: BitcoinTx) => {
-    transactions.set(tx.txid, tx);
-    for (const input of tx.inputs) spentBy.set(outpoint(input.txid, input.vout), tx);
-  };
-  for (const tx of [...transactions.values()]) add(tx);
-  const unlisted: string[] = [];
-  const replaced: string[] = [];
-  for (const { tx } of missing) {
-    const conflicts = tx.inputs.flatMap((input) => spentBy.get(outpoint(input.txid, input.vout)) ?? []);
-    // A payment built on a replaced one can never confirm either.
-    const orphaned = tx.inputs.some((input) => replaced.includes(input.txid));
-    if (orphaned || conflicts.some((other) => other.block)) replaced.push(tx.txid);
-    else {
-      unlisted.push(tx.txid);
-      if (conflicts.length === 0) add(tx);
+  /** `dead` can never confirm. `beaten` lost to a transaction that is not confirmed either. */
+  const results = new Map<string, "counts" | "beaten" | "dead">();
+  const judge = (tx: BitcoinTx): "counts" | "beaten" | "dead" => {
+    const known = results.get(tx.txid);
+    if (known) return known;
+    // Until it is decided. Only a server that invents transactions could make them build on each other.
+    results.set(tx.txid, "beaten");
+    const against = tx.block ? [] : tx.inputs.flatMap(({ txid }) => {
+      const parent = candidates.get(txid);
+      return parent ? [judge(parent)] : [];
+    });
+    for (const input of tx.inputs) {
+      const rival = spentBy.get(outpoint(input.txid, input.vout));
+      if (rival) against.push(rival.block ? "dead" : "beaten");
     }
-  }
-  return { unlisted, replaced };
+    const result = against.includes("dead") ? "dead" : against.includes("beaten") ? "beaten" : "counts";
+    results.set(tx.txid, result);
+    if (result === "counts") {
+      transactions.set(tx.txid, tx);
+      for (const input of tx.inputs) spentBy.set(outpoint(input.txid, input.vout), tx);
+    }
+    return result;
+  };
+  for (const tx of listed.values()) if (tx.block) judge(tx);
+  for (const { tx } of bumps) judge(tx);
+  for (const tx of unconfirmed) judge(tx);
+  for (const { tx } of others) judge(tx);
+
+  const superseded = new Set(pending.filter(({ tx }) => transactions.has(tx.txid)).flatMap(({ replaces = [] }) => replaces));
+  const unlisted = missing.map(({ tx }) => tx.txid).filter((txid) => results.get(txid) !== "dead" && !superseded.has(txid));
+  const replaced = missing.map(({ tx }) => tx.txid).filter((txid) => results.get(txid) === "dead");
+  return { transactions, unlisted, replaced };
 }
 
 function summarize(
@@ -247,8 +306,7 @@ function summarize(
   pending: readonly PendingBitcoinTx[],
   tip: number,
 ): BitcoinSnapshot {
-  const transactions = transactionsOf(scripts);
-  const missing = addPending(transactions, pending);
+  const { transactions, ...missing } = reconcile(transactionsOf(scripts), pending);
 
   const coins = coinsOf(account, transactions, tip);
   // Unconfirmed coins count as the wallet's own only if everything they descend from is, too.

@@ -119,7 +119,8 @@ export class TestChain {
       if (rest === "txs") {
         const confirmed = txs.filter((tx) => tx.status.confirmed);
         const start = after ? confirmed.findIndex((tx) => tx.txid === after) + 1 : 0;
-        return Response.json([...(after ? [] : txs.filter((tx) => !tx.status.confirmed)), ...confirmed.slice(start, start + this.page)]);
+        const unconfirmed = path.includes("/chain") ? [] : txs.filter((tx) => !tx.status.confirmed).slice(0, 50);
+        return Response.json([...unconfirmed, ...confirmed.slice(start, start + this.page)]);
       }
       const stats = (rows: typeof txs) => ({ tx_count: rows.length, funded_txo_sum: 0, spent_txo_sum: 0 });
       return Response.json({

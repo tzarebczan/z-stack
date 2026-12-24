@@ -3,6 +3,7 @@ import { Transaction } from "@scure/btc-signer/transaction.js";
 import { p2wpkh } from "@scure/btc-signer/payment.js";
 import type { BitcoinAccount, BitcoinPath, BitcoinSigner } from "./account.js";
 import { bitcoinAddressScript } from "./address.js";
+import { decodeBitcoinTransaction } from "./decode.js";
 import { BitcoinError } from "./errors.js";
 import { MAX_FEE_RATE, MIN_FEE_RATE, type BitcoinSource, type BitcoinTx } from "./esplora.js";
 import type { BitcoinCoin, BitcoinSnapshot } from "./scan.js";
@@ -72,6 +73,12 @@ function spendingOrder(a: BitcoinCoin, b: BitcoinCoin): number {
   return settled || (a.value === b.value ? 0 : a.value > b.value ? -1 : 1);
 }
 
+/** In spending order, without coins that cost more to spend than they are worth. */
+function worthSpending(coins: readonly BitcoinCoin[], feeRate: number): BitcoinCoin[] {
+  const cost = feeFor(Math.ceil(INPUT_WEIGHT / 4), feeRate);
+  return coins.filter((coin) => coin.value > cost).sort(spendingOrder);
+}
+
 /** Splits what is left after the payment into fee and change. Change too small to be worth keeping goes to the fee. */
 function settle(inputs: number, available: bigint, scripts: readonly Uint8Array[], change: Uint8Array, rate: number, minimum = 0n) {
   const atLeast = (vsize: number) => {
@@ -119,9 +126,7 @@ export function prepareBitcoinPayment({ account, snapshot, recipient, amount, fe
   });
 
   if (amount === "max") {
-    // Coins that cost more to spend than they are worth stay where they are.
-    const cost = feeFor(Math.ceil(INPUT_WEIGHT / 4), feeRate);
-    const inputs = snapshot.coins.filter((coin) => coin.value > cost).sort(spendingOrder);
+    const inputs = worthSpending(snapshot.coins, feeRate);
     const vsize = vsizeOf(inputs.length, [script]);
     const fee = feeFor(vsize, feeRate);
     const value = sum(inputs) - fee;
@@ -133,7 +138,7 @@ export function prepareBitcoinPayment({ account, snapshot, recipient, amount, fe
   if (amount < dust) throw new BitcoinError("below_dust");
   const change = bitcoinAddressScript(snapshot.change.address, account.network);
   const inputs: BitcoinCoin[] = [];
-  for (const coin of [...snapshot.coins].sort(spendingOrder)) {
+  for (const coin of worthSpending(snapshot.coins, feeRate)) {
     inputs.push(coin);
     const available = sum(inputs) - amount;
     const result = available > 0n ? settle(inputs.length, available, [script], change, feeRate) : null;
@@ -181,7 +186,7 @@ export function prepareBitcoinFeeBump({ account, snapshot, txid, feeRate }: Prep
     value: previous!.value,
     owner: account.own(previous!.script)!,
   }));
-  const extra = snapshot.coins.filter((coin) => coin.height !== undefined).sort(spendingOrder);
+  const extra = worthSpending(snapshot.coins, feeRate).filter((coin) => coin.height !== undefined);
   for (;;) {
     const minimum = tx.fee + BigInt(Math.ceil(vsizeOf(inputs.length, [script, change]) * REPLACEMENT_STEP));
     const result = settle(inputs.length, sum(inputs) - paid.value, [script], change, feeRate, minimum);
@@ -209,15 +214,41 @@ export function prepareBitcoinFeeBump({ account, snapshot, txid, feeRate }: Prep
   }
 }
 
-/** Reads the transactions a payment spends from. Signing checks the coins against them, so a server cannot misstate a value. */
+/**
+ * Reads the transactions a payment spends from and the one it replaces. Signing checks the payment against them, so
+ * a server cannot misstate a coin's value, or pass off a second payment as a higher fee for the first.
+ */
 export async function loadPreviousTransactions(
   source: BitcoinSource,
   payment: BitcoinPayment,
   signal?: AbortSignal,
 ): Promise<ReadonlyMap<string, string>> {
-  const txids = [...new Set(payment.inputs.map((input) => input.txid))];
+  const txids = [...new Set([...payment.inputs.map((input) => input.txid), ...(payment.replaces ? [payment.replaces] : [])])];
   const raw = await Promise.all(txids.map((txid) => source.rawTransaction(txid, signal)));
   return new Map(txids.map((txid, index) => [txid, raw[index]!]));
+}
+
+/** Throws unless only one of the two can confirm, and the recipient gets the same from either. */
+function assertReplaces(payment: BitcoinPayment, account: BitcoinAccount, raw: string | undefined): void {
+  try {
+    if (!raw) throw new Error("Missing the replaced transaction");
+    const { id, inputs, outputs } = decodeBitcoinTransaction(raw);
+    const spends = (txid: string, vout: number) => payment.inputs.some((coin) => coin.txid === txid && coin.vout === vout);
+    const recipient = hex.encode(bitcoinAddressScript(payment.recipient, account.network));
+    const paid = outputs.filter(({ script }) => !account.own(script));
+    if (
+      id !== payment.replaces ||
+      inputs.length === 0 ||
+      !inputs.every(({ txid, vout }) => spends(txid, vout)) ||
+      paid.length !== 1 ||
+      paid[0]!.script !== recipient ||
+      paid[0]!.value !== payment.amount
+    ) {
+      throw new Error("The replaced transaction is a different payment");
+    }
+  } catch (error) {
+    throw new BitcoinError("previous_transaction_mismatch", error);
+  }
 }
 
 /** Signs a reviewed payment. Every amount is checked against the previous transactions first. */
@@ -234,10 +265,20 @@ export function signBitcoinPayment(
   if (signer.xpub !== account.xpub || payment.xpub !== account.xpub) throw new BitcoinError("wrong_wallet");
   const { encoding } = account.network;
   const total = payment.outputs.reduce((value, output) => value + output.value, 0n);
-  if (sum(payment.inputs) - total !== payment.fee || payment.outputs.length > 2) throw new BitcoinError("signing_failed");
-  for (const { address, change } of payment.outputs) {
-    if (change && account.address(change.chain, change.index).address !== address) throw new BitcoinError("signing_failed");
+  // What was reviewed, and besides it only change that comes back to this account.
+  const [paid, back, ...others] = payment.outputs;
+  if (
+    !paid ||
+    paid.change ||
+    paid.address !== payment.recipient ||
+    paid.value !== payment.amount ||
+    (back && (!back.change || account.address(back.change.chain, back.change.index).address !== back.address)) ||
+    others.length > 0 ||
+    sum(payment.inputs) - total !== payment.fee
+  ) {
+    throw new BitcoinError("signing_failed");
   }
+  if (payment.replaces) assertReplaces(payment, account, previous.get(payment.replaces));
 
   const tx = new Transaction({ strictPrevoutValidation: true });
   try {
