@@ -243,6 +243,8 @@ jobs:
           pnpm build:gift-cards
           pnpm build:solana
           pnpm build:swaps
+          pnpm build:aleo
+          pnpm build:bitcoin
       - name: Prepare consumer archives once
         run: |
           pnpm pack:sdk
@@ -261,6 +263,8 @@ jobs:
           pnpm check:gift-cards
           pnpm check:solana
           pnpm check:swaps
+          pnpm check:aleo
+          pnpm check:bitcoin
           pnpm check:accounts
           pnpm test
           pnpm check:docs

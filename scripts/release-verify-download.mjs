@@ -20,7 +20,7 @@ import { buildConsumer } from "./build-consumer.mjs";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const sha256 = path => createHash("sha256").update(readFileSync(path)).digest("hex");
 
-const PACKAGE_NAMES = ["core", "passkey", "sdk", "base", "gift-cards", "solana", "swaps", "aleo"];
+const PACKAGE_NAMES = ["core", "passkey", "sdk", "base", "gift-cards", "solana", "swaps", "aleo", "bitcoin"];
 
 export function shortVersion(version) {
   return version.replace(/^0\.1\.0-/, "");

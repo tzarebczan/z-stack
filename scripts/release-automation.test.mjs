@@ -106,6 +106,7 @@ test("expectedAssets matches the published alpha asset shape", () => {
     "z-stack-solana-0.1.0-alpha.17.tgz",
     "z-stack-swaps-0.1.0-alpha.17.tgz",
     "z-stack-aleo-0.1.0-alpha.17.tgz",
+    "z-stack-bitcoin-0.1.0-alpha.17.tgz",
   ]);
 });
 
@@ -167,7 +168,7 @@ test("verifyDownloadedAssets accepts a consistent synthetic release", () => {
     assert.equal(receipt.preview.revision, COMMIT);
     assert.equal(receipt.preview.nestedArchivesAllSeven, true);
     assert.ok(receipt.acceptance.innerChecksumsVerified > 0);
-    assert.equal(receipt.preview.manifestSha256.length, 9);
+    assert.equal(receipt.preview.manifestSha256.length, 10);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

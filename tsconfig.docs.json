@@ -21,6 +21,7 @@
     "packages/sdk/src/gift-keys.ts",
     "packages/solana/src/index.ts",
     "packages/swaps/src/index.ts",
-    "packages/aleo/src/index.ts"
+    "packages/aleo/src/index.ts",
+    "packages/bitcoin/src/index.ts"
   ]
 }

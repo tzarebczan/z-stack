@@ -46,7 +46,7 @@ This release was built and published by the automated release workflow. Both pro
 
 Workflow run: ${runUrl}
 
-Assets: all seven package archives (core, passkey, sdk, base, gift-cards, solana, swaps) and the preview bundle. Verify with the full-set checksums file, the preview \`.sha256\` sidecar and the extracted preview's internal \`SHA256SUMS\`.
+Assets: all nine package archives (core, passkey, sdk, base, gift-cards, solana, swaps, aleo, bitcoin) and the preview bundle. Verify with the full-set checksums file, the preview \`.sha256\` sidecar and the extracted preview's internal \`SHA256SUMS\`.
 
 This preview does not qualify production Private Cloud, mainnet spending, funded consensus-upgrade acceptance, physical devices, or macOS/Windows. Passing checks is not an independent security audit.
 `;

@@ -1,0 +1,102 @@
+{
+  "package": "@z-stack/bitcoin",
+  "edges": "runtime",
+  "dependencies": [
+    {
+      "name": "@noble/curves",
+      "version": "2.5.0",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@noble/curves/-/curves-2.5.0.tgz",
+      "legalFiles": [
+        {
+          "filename": "LICENSE",
+          "sha256": "4f221aee6e072336700c408c68ab3b96a3fc09f6aebe6f48f1bd99e5ef13faec"
+        }
+      ]
+    },
+    {
+      "name": "@noble/hashes",
+      "version": "2.4.0",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@noble/hashes/-/hashes-2.4.0.tgz",
+      "legalFiles": [
+        {
+          "filename": "LICENSE",
+          "sha256": "4f221aee6e072336700c408c68ab3b96a3fc09f6aebe6f48f1bd99e5ef13faec"
+        }
+      ]
+    },
+    {
+      "name": "@noble/hashes",
+      "version": "2.5.0",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@noble/hashes/-/hashes-2.5.0.tgz",
+      "legalFiles": [
+        {
+          "filename": "LICENSE",
+          "sha256": "4f221aee6e072336700c408c68ab3b96a3fc09f6aebe6f48f1bd99e5ef13faec"
+        }
+      ]
+    },
+    {
+      "name": "@scure/base",
+      "version": "2.5.1",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@scure/base/-/base-2.5.1.tgz",
+      "legalFiles": [
+        {
+          "filename": "LICENSE",
+          "sha256": "3239e134eb6e6d64538ca76498c7fcb08a395249dd9d4af9927bf6d0169ee429"
+        }
+      ]
+    },
+    {
+      "name": "@scure/bip32",
+      "version": "2.5.0",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@scure/bip32/-/bip32-2.5.0.tgz",
+      "legalFiles": [
+        {
+          "filename": "LICENSE",
+          "sha256": "1565efd0ec4580bfaa96c7eeaaa9af3791baa1cc562c3bde62d0a055910b9ec7"
+        }
+      ]
+    },
+    {
+      "name": "@scure/bip39",
+      "version": "2.4.0",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@scure/bip39/-/bip39-2.4.0.tgz",
+      "legalFiles": [
+        {
+          "filename": "LICENSE",
+          "sha256": "1565efd0ec4580bfaa96c7eeaaa9af3791baa1cc562c3bde62d0a055910b9ec7"
+        }
+      ]
+    },
+    {
+      "name": "@scure/btc-signer",
+      "version": "2.5.0",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@scure/btc-signer/-/btc-signer-2.5.0.tgz",
+      "legalFiles": [
+        {
+          "filename": "LICENSE",
+          "sha256": "4f221aee6e072336700c408c68ab3b96a3fc09f6aebe6f48f1bd99e5ef13faec"
+        }
+      ]
+    },
+    {
+      "name": "micro-packed",
+      "version": "0.12.0",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/micro-packed/-/micro-packed-0.12.0.tgz",
+      "legalFiles": [
+        {
+          "filename": "LICENSE",
+          "sha256": "4f221aee6e072336700c408c68ab3b96a3fc09f6aebe6f48f1bd99e5ef13faec"
+        }
+      ]
+    }
+  ]
+}
