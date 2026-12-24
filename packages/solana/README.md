@@ -49,6 +49,22 @@ const signed = await signPreparedSolanaSwap(prepared, {
 // Persist a spending reservation before handing signed bytes to a submitter.
 ```
 
+Plain transfers of SOL, USDC and CYPH are paid for by the sender.
+`reviewSolanaTransfer` reads the fee, any rent for opening the recipient's token
+account and the spendable balance. It refuses addresses that are not wallets, such
+as token accounts and programs. `buildSolanaTransfer` signs, and
+`checkSolanaTransfer` simulates the signed bytes so a transfer that would fail is
+never sent. The signature is known before broadcast: save it first, and follow it
+with `getSolanaTransactionStatus` whatever the broadcast call reports.
+
+```ts
+const review = await reviewSolanaTransfer({ rpc, sender: address, recipient, asset: 'usdc' });
+const signed = await withSolanaSigner(freshlyUnlockedPhrase, signer =>
+  buildSolanaTransfer({ rpc, signer, recipient, asset: 'usdc', amountAtomic: '1500000' }));
+await checkSolanaTransfer(rpc, signed);
+// Persist signed.signature and signed.lastValidBlockHeight, then broadcast signed.transaction.
+```
+
 `SOLANA_USDC` and `SOLANA_CYPH` pin mint, token program and decimals. CYPH uses
 Token2022 and has issuer-controlled extensions, including a permanent delegate.
 This package does not make token holdings private. Balances expose exact atomic
