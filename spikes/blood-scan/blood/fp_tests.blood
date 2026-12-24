@@ -1,0 +1,92 @@
+namespace zscan
+
+/// Deterministic field elements that reach every limb pattern, edge values first.
+fn sample_fp(i: u64) -> Fp {
+    if i == 0 { return FP_ZERO }
+    if i == 1 { return FP_ONE }
+    if i == 2 { return FP_ONE.neg() }
+    if i == 3 { return Fp { a: P0 - 1, b: P1, c: 0, d: P3 } }
+    if i == 4 { return Fp { a: 1, b: 0, c: 0, d: 0 } }
+    let r = FP_ZETA.add(FP_FIVE)
+    let x = FP_R2
+    for k in 0..12 {
+        if (i >> k) & 1 == 1 { x = x.mul(r).add(FP_ONE) } else { x = x.square() }
+    }
+    x
+}
+
+test "constants agree with one another" {
+    assert FP_ONE.mul(FP_R2) == FP_R2
+    assert FP_R2.square() == FP_R3
+    assert FP_ONE.to_raw() == Fp { a: 1, b: 0, c: 0, d: 0 }
+    assert FP_ZETA.square().add(FP_ZETA).add(FP_ONE) == FP_ZERO
+}
+
+test "both multiplications agree" {
+    for i in 0..60 {
+        let x = sample_fp(i)
+        assert fp_square64(x) == fp_mul64(x, x)
+        assert fp_square29(x) == fp_mul64(x, x)
+        for j in 0..60 {
+            let y = sample_fp(j)
+            let z = fp_mul64(x, y)
+            assert z.is_reduced()
+            assert z == fp_mul29(x, y)
+            assert z == fp_mul64(y, x)
+            assert x.add(FP_ONE).mul(y) == z.add(y)
+            assert x.sub(y).add(y) == x
+        }
+    }
+}
+
+test "canonical bytes only" {
+    let bytes: [u8; 32] = [0u8; 32]
+    std.bytes.store_u64_le_slice(mut bytes, 0, P0)
+    std.bytes.store_u64_le_slice(mut bytes, 8, P1)
+    std.bytes.store_u64_le_slice(mut bytes, 24, P3)
+    assert Fp.from_bytes(bytes) is .None
+    std.bytes.store_u64_le_slice(mut bytes, 0, P0 - 1)
+    assert Fp.from_bytes(bytes) == Option.Some(FP_ONE.neg())
+}
+
+test "inversion" {
+    let many: [Fp; 65] = [FP_ONE; 65]
+    let scratch: [Fp; 65] = [FP_ZERO; 65]
+    assert FP_ZERO.invert() == FP_ZERO
+    for i in 1..400 {
+        let x = sample_fp(i)
+        assert x.mul(x.invert()) == FP_ONE
+        if i <= 65 { many[i - 1] = x }
+    }
+    for n in 0..=65 {
+        let v = many
+        invert_all(mut v[0..n], mut scratch)
+        for i in 0..n { assert v[i] == many[i].invert() }
+        for i in n..65 { assert v[i] == many[i] }
+    }
+}
+
+test "square roots" {
+    let seen: [bool; 1024] = [false; 1024]
+    for i in 0..256 {
+        let h = root_hash(ROOT_POWERS_3[i])
+        assert !seen[h]
+        seen[h] = true
+    }
+    assert ROOT_POWERS_3[255].mul(ROOT_POWERS_3[1]) == FP_ONE
+    assert ROOT_POWERS_3[128] == FP_ONE.neg()
+    assert FP_ROOT.sqrt() is .None
+    for i in 0..200 {
+        let x = sample_fp(i)
+        let .Some(r) = x.square().sqrt() else { return assert false }
+        assert r == x || r == x.neg()
+        if i > 0 {
+            assert x.square().mul(FP_ROOT).sqrt() is .None
+            let d = sample_fp(i + 1)
+            let (square, r) = sqrt_ratio(x, d)
+            let expected = if square { x } else { x.mul(FP_ROOT) }
+            assert r.square().mul(d) == expected
+            assert square == (x.mul(d).sqrt() is .Some(_))
+        }
+    }
+}

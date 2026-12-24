@@ -1,0 +1,76 @@
+name: blood-parity
+# Compares the Blood port of trial decryption with the Rust crates (spikes/blood-scan).
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - ".github/workflows/blood-parity.yml"
+      - "spikes/blood-scan/**"
+      - "vendor/zakura/**"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  BLOOD_VERSION: "0.0.22"
+
+jobs:
+  gate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            blood: linux-x86_64
+            sha256: f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
+          - runner: ubuntu-24.04-arm
+            blood: linux-arm64
+            sha256: 2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468
+          - runner: macos-15
+            blood: macos-arm64
+            sha256: c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
+            # Xcode has no linker for WebAssembly, and the modules are the same everywhere.
+            options: --native-only
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.3"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98"
+          targets: wasm32-unknown-unknown
+      - name: Install Blood
+        run: |
+          archive="blood-$BLOOD_VERSION-${{ matrix.blood }}.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$archive"
+          echo "${{ matrix.sha256 }}  $RUNNER_TEMP/$archive" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - name: Install the WebAssembly linker
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld
+      - run: blood check && blood lint
+        working-directory: spikes/blood-scan/blood
+      - run: node gate.mjs ${{ matrix.options }}
+        working-directory: spikes/blood-scan
+      - name: Build for Android phones
+        if: matrix.runner == 'ubuntu-24.04'
+        working-directory: spikes/blood-scan/blood
+        run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" blood build . --target android-arm64 --emit cdylib -o ../build/libzscan-android.so
+      - name: Build for iPhones
+        if: runner.os == 'macOS'
+        working-directory: spikes/blood-scan/blood
+        run: blood build . --target ios-arm64 --emit staticlib -o ../build/libzscan-ios.a

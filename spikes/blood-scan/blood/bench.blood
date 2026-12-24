@@ -1,0 +1,30 @@
+namespace zscan
+
+pub fn bench_mul_1000(mut b: std.perf.Bencher) -> u64 {
+    let x = FP_R2
+    while b.step() {
+        for _ in 0..1000 { x = x.mul(FP_R2) }
+    }
+    x.a
+}
+
+pub fn bench_square_1000(mut b: std.perf.Bencher) -> u64 {
+    let x = FP_R2
+    while b.step() { x = x.square_n(1000) }
+    x.a
+}
+
+pub fn bench_invert(mut b: std.perf.Bencher) -> u64 {
+    let x = FP_R2
+    while b.step() { x = x.invert().add(FP_ONE) }
+    x.a
+}
+
+pub fn bench_sqrt(mut b: std.perf.Bencher) -> u64 {
+    let x = FP_R2
+    while b.step() {
+        let v = x.pow_half_t()
+        x = root_from_power(x.mul(v), v).add(FP_ONE)
+    }
+    x.a
+}

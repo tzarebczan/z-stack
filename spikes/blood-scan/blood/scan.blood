@@ -1,0 +1,118 @@
+/// Trial decryption of compact outputs, with the byte layout of rust/src/lib.rs.
+namespace zscan
+
+/// nullifier (32), cmx (32), ephemeral key (32), ciphertext (52).
+const OUTPUT_LEN: u64 = 148
+/// Raw incoming viewing key: dk (32), ivk (32).
+const KEY_LEN: u64 = 64
+/// key number + 1 or 0 (1), raw address (43), value (8), rseed (32).
+const RESULT_LEN: u64 = 84
+/// As many as the first byte of a result can tell apart.
+const MAX_KEYS: u64 = 255
+const MALFORMED: u32 = 0xffffffff
+/// Outputs handled at a time, so that their multiples stay in the processor's cache.
+const MAX_BATCH: u64 = 256
+
+/// Decrypts `outputs` with `keys` and writes one result for each. Returns the number found, or
+/// MALFORMED, in which case `results` is untouched. `pool` is the note version: 2 or 3.
+@export("blood_scan")
+pub fn blood_scan(pool: u32, keys: [u8], outputs: [u8], mut results: [u8]) -> u32 {
+    if pool != 2 && pool != 3 { return MALFORMED }
+    if keys.len() > MAX_KEYS * KEY_LEN { return MALFORMED }
+    if keys.len() % KEY_LEN != 0 || outputs.len() % OUTPUT_LEN != 0 { return MALFORMED }
+    let count = outputs.len() / OUTPUT_LEN
+    if results.len() != count * RESULT_LEN { return MALFORMED }
+
+    let ivks: Vec<Digits> = []
+    for i in 0..keys.len() / KEY_LEN {
+        let bytes = keys[i * KEY_LEN + 32..(i + 1) * KEY_LEN]
+        let .Some(ivk) = Fp.from_bytes(bytes) else { return MALFORMED }
+        if ivk.is_zero() { return MALFORMED }
+        // p is below q, so the key is also a scalar.
+        ivks.push(Fq { a: load_u64(bytes, 0), b: load_u64(bytes, 8), c: load_u64(bytes, 16), d: load_u64(bytes, 24) }.digits())
+    }
+    for i in 0..count {
+        let output = outputs[i * OUTPUT_LEN..(i + 1) * OUTPUT_LEN]
+        if Fp.from_bytes(output[0..32]) is .None || Fp.from_bytes(output[32..64]) is .None { return MALFORMED }
+    }
+
+    for b in mut results { b = 0 }
+    let found: u32 = 0
+    let from: u64 = 0
+    while from < count {
+        let to = std.num.min(from + MAX_BATCH, count)
+        found += scan_batch(pool.to_u8(), ivks, outputs[from * OUTPUT_LEN..to * OUTPUT_LEN], mut results[from * RESULT_LEN..to * RESULT_LEN])
+        from = to
+    }
+    found
+}
+
+fn scan_batch(version: u8, ivks: [Digits], outputs: [u8], mut results: [u8]) -> u32 {
+    // Outputs whose ephemeral key is not a point belong to nobody.
+    let points: Vec<Affine> = []
+    let indexes: Vec<u64> = []
+    for i in 0..outputs.len() / OUTPUT_LEN {
+        if decode_point(outputs[i * OUTPUT_LEN + 64..i * OUTPUT_LEN + 96]) is .Some(p) {
+            points.push(p)
+            indexes.push(i)
+        }
+    }
+    let windows = Windows.new(points)
+    let found: u32 = 0
+    for key in 0..ivks.len() {
+        let secrets = windows.multiply(ivks[key])
+        for j in 0..secrets.len() {
+            let i = indexes[j]
+            // The first key that opens an output keeps it.
+            if results[i * RESULT_LEN] != 0 { continue }
+            let output = outputs[i * OUTPUT_LEN..(i + 1) * OUTPUT_LEN]
+            let plaintext = decrypt(secrets[j], output)
+            if plaintext[0] != version { continue }
+            let opened = open_note(version, ivks[key], plaintext, output[0..32], output[32..64], output[64..96])
+            if opened is .Some(note) {
+                found += 1
+                let result = i * RESULT_LEN
+                results[result] = (key + 1).to_u8()
+                for b in 0..11 { results[result + 1 + b] = note.diversifier[b] }
+                for b in 0..32 { results[result + 12 + b] = note.pk_d[b] }
+                std.bytes.store_u64_le_slice(mut results, result + 44, note.value)
+                for b in 0..32 { results[result + 52 + b] = note.rseed[b] }
+            }
+        }
+    }
+    found
+}
+
+/// Decodes a point; `.None` for the identity and for bytes that encode none.
+fn decode_point(bytes: [u8]) -> Option<Affine> requires bytes.len == 32 {
+    let top = load_u64(bytes, 24)
+    let raw = Fp { a: load_u64(bytes, 0), b: load_u64(bytes, 8), c: load_u64(bytes, 16), d: top & std.u64.MAX >> 1 }
+    if !raw.is_reduced() { return .None }
+    let x = raw.mul(FP_R2)
+    // 5 is not a square, so x = 0, which encodes the identity, has no y.
+    let .Some(y) = x.square().mul(x).add(FP_FIVE).sqrt() else { return .None }
+    .Some(Affine { x, y: if y.is_odd() == (top >> 63 == 1) { y } else { y.neg() } })
+}
+
+/// Derives the symmetric key from the shared secret, and decrypts the 52 bytes of a compact ciphertext.
+fn decrypt(secret: Affine, output: [u8]) -> [u8; 52] requires output.len == OUTPUT_LEN {
+    let personal: [u8; 16] = b"Zcash_OrchardKDF"
+    let point = secret.encode()
+    let m: [u64; 16] = [0u64; 16]
+    for i in 0..4 {
+        m[i] = point[i]
+        m[4 + i] = load_u64(output, 64 + 8 * i)
+    }
+    let h = BLAKE2B_IV
+    h[0] ^= 0x01010000 ^ 32
+    h[6] ^= load_u64(personal, 0)
+    h[7] ^= load_u64(personal, 8)
+    blake2b_block(mut h, m, 64, true)
+    let nonce: [u8; 12] = [0u8; 12]
+    let stream: [u8; 64] = [0u8; 64]
+    // Block 0 is the key that authenticates a full ciphertext, which a compact one leaves out.
+    std.crypto.chacha20_block(to_bytes([h[0], h[1], h[2], h[3]]), 1, nonce, mut stream)
+    let r: [u8; 52] = [0u8; 52]
+    for i in 0..52 { r[i] = output[96 + i] ^ stream[i] }
+    r
+}

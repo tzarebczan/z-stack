@@ -1,0 +1,185 @@
+//! Deterministic compact outputs: payments to our keys, payments to strangers,
+//! and the malformed or tampered outputs a server could send.
+
+use blake2b_simd::blake2b;
+use orchard::{
+    Address, Note,
+    keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
+    note::{ExtractedNoteCommitment, NoteVersion, Nullifier, RandomSeed, Rho},
+    note_encryption::{DomainVersion, IronwoodVersion, NoteEncryptionDomain, OrchardVersion},
+    value::NoteValue,
+};
+use zcash_note_encryption::{Domain, NoteEncryption};
+
+use crate::{KEY_LEN, OUTPUT_LEN};
+
+pub struct Fixture {
+    pub pool: u32,
+    pub keys: Vec<u8>,
+    pub outputs: Vec<u8>,
+}
+
+/// Which outputs a fixture holds.
+#[derive(Clone, Copy)]
+pub enum Mix {
+    /// Payments between strangers, which is what nearly every block holds.
+    Strangers,
+    /// One output in `n` pays one of our keys.
+    OursEvery(usize),
+    /// Every kind of output, a third of them tampered with or malformed.
+    Hostile,
+}
+
+struct Stream(u64, u64);
+
+impl Stream {
+    fn bytes<const N: usize>(&mut self) -> [u8; N] {
+        self.1 += 1;
+        let hash = blake2b(&[self.0.to_le_bytes(), self.1.to_le_bytes()].concat());
+        hash.as_bytes()[..N].try_into().unwrap()
+    }
+
+    fn until<const N: usize, T>(&mut self, parse: impl Fn([u8; N]) -> Option<T>) -> T {
+        loop {
+            if let Some(value) = parse(self.bytes()) {
+                return value;
+            }
+        }
+    }
+
+    fn viewing_key(&mut self) -> FullViewingKey {
+        FullViewingKey::from(&self.until(|bytes| SpendingKey::from_bytes(bytes).into_option()))
+    }
+
+    fn nullifier(&mut self) -> Nullifier {
+        self.until(|bytes: [u8; 32]| Nullifier::from_bytes(&bytes).into_option())
+    }
+}
+
+/// Builds `count` outputs for `accounts` accounts, each with an external and an internal key.
+pub fn build(seed: u64, pool: u32, accounts: usize, count: usize, mix: Mix) -> Fixture {
+    match pool {
+        2 => build_pool::<OrchardVersion>(seed, pool, accounts, count, mix),
+        3 => build_pool::<IronwoodVersion>(seed, pool, accounts, count, mix),
+        _ => panic!("no such pool"),
+    }
+}
+
+fn build_pool<V: DomainVersion>(
+    seed: u64,
+    pool: u32,
+    accounts: usize,
+    count: usize,
+    mix: Mix,
+) -> Fixture {
+    let mut stream = Stream(seed, 0);
+    let ours: Vec<_> = (0..accounts).map(|_| stream.viewing_key()).collect();
+    let scopes = [Scope::External, Scope::Internal];
+    let mut keys: Vec<u8> = ours
+        .iter()
+        .flat_map(|key| scopes.map(|scope| key.to_ivk(scope).to_bytes()))
+        .flatten()
+        .collect();
+    assert_eq!(keys.len(), accounts * 2 * KEY_LEN);
+    if matches!(mix, Mix::Hostile) && accounts > 1 {
+        // A key given twice: the first one to open an output must be the one reported.
+        keys.extend_from_within(..KEY_LEN);
+    }
+
+    let mut outputs = Vec::with_capacity(count * OUTPUT_LEN);
+    for i in 0..count {
+        let pays_us = match mix {
+            Mix::Strangers => false,
+            Mix::OursEvery(n) => i % n == n / 2,
+            Mix::Hostile => i % 4 != 0,
+        };
+        let pick = u64::from_le_bytes(stream.bytes()) as usize;
+        let diversifier = Diversifier::from_bytes(stream.bytes());
+        let recipient = if pays_us {
+            ours[pick % accounts].address(diversifier, scopes[(pick >> 32) % 2])
+        } else {
+            stream.viewing_key().address(diversifier, Scope::External)
+        };
+        // The other pool's note version, sealed correctly, must not be accepted.
+        let other = matches!(mix, Mix::Hostile) && i % 12 == 5;
+        let version = match (V::NOTE_VERSION, other) {
+            (NoteVersion::V2, false) | (NoteVersion::V3, true) => NoteVersion::V2,
+            _ => NoteVersion::V3,
+        };
+        // An ephemeral key that opens the output, but that the note itself does not lead to.
+        let foreign = matches!(mix, Mix::Hostile) && i % 30 == 13;
+        let mut output = seal::<V>(&mut stream, recipient, version, foreign);
+        if matches!(mix, Mix::Hostile) {
+            tamper(&mut stream, i, &mut output);
+        }
+        outputs.extend_from_slice(&output);
+    }
+    Fixture {
+        pool,
+        keys,
+        outputs,
+    }
+}
+
+fn seal<V: DomainVersion>(
+    stream: &mut Stream,
+    recipient: Address,
+    version: NoteVersion,
+    foreign_ephemeral_key: bool,
+) -> [u8; OUTPUT_LEN] {
+    let nullifier = stream.nullifier();
+    let rho = Rho::from_bytes(&nullifier.to_bytes()).unwrap();
+    let value = NoteValue::from_raw(u64::from_le_bytes(stream.bytes()) >> 13);
+    let mut note = || -> Note {
+        stream.until(|bytes| {
+            let rseed = RandomSeed::from_bytes(bytes, &rho).into_option()?;
+            Note::from_parts(recipient, value, rho, rseed, version).into_option()
+        })
+    };
+    let (note, other) = (note(), note());
+    let mut encryption = NoteEncryption::<NoteEncryptionDomain<V>>::new(None, note, [0; 512]);
+    if foreign_ephemeral_key {
+        let esk = NoteEncryptionDomain::<V>::derive_esk(&other).unwrap();
+        encryption = NoteEncryption::new_with_esk(esk, None, note, [0; 512]);
+    }
+
+    let mut output = [0; OUTPUT_LEN];
+    output[..32].copy_from_slice(&nullifier.to_bytes());
+    output[32..64].copy_from_slice(&ExtractedNoteCommitment::from(note.commitment()).to_bytes());
+    output[64..96].copy_from_slice(&NoteEncryptionDomain::<V>::epk_bytes(encryption.epk()).0);
+    output[96..].copy_from_slice(&encryption.encrypt_note_plaintext()[..52]);
+    output
+}
+
+/// The modulus of the Pallas base field, little-endian.
+const P: [u8; 32] = [
+    0x01, 0x00, 0x00, 0x00, 0xed, 0x30, 0x2d, 0x99, 0x1b, 0xf9, 0x4c, 0x09, 0xfc, 0x98, 0x46, 0x22,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x40,
+];
+
+fn tamper(stream: &mut Stream, i: usize, output: &mut [u8; OUTPUT_LEN]) {
+    let at = u64::from_le_bytes(stream.bytes()) as usize;
+    match i % 30 {
+        // The ciphertext: a flipped bit in the diversifier, value or seed still has a valid lead byte.
+        1 => output[97 + at % 51] ^= 1 << (at >> 32 & 7),
+        2 => output[96] ^= 1 << (at % 8),
+        // Another note's commitment, nullifier or key.
+        3 => output[32..64].copy_from_slice(&stream.nullifier().to_bytes()),
+        4 => output[..32].copy_from_slice(&stream.nullifier().to_bytes()),
+        // An ephemeral key with the other sign, off the curve, the identity, or not canonical.
+        6 => output[95] ^= 0x80,
+        7 => output[64..96].copy_from_slice(&stream.nullifier().to_bytes()),
+        8 => output[64..96].fill(0),
+        9 => {
+            output[64..96].fill(0);
+            output[95] = 0x80;
+        }
+        10 => {
+            output[64..96].copy_from_slice(&P);
+            output[64] += (at % 200) as u8;
+            output[95] |= (at >> 32) as u8 & 0x80;
+        }
+        11 => output[64..96].fill(0xff),
+        _ => {}
+    }
+}
