@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use snarkvm_algorithms::{
     AlgebraicSponge, SNARK,
     crypto_hash::PoseidonSponge,
-    snark::varuna::{TestCircuit, VarunaHidingMode, VarunaSNARK, VarunaVersion},
+    snark::varuna::{TestCircuit, VarunaHidingMode, VarunaNonHidingMode, VarunaSNARK, VarunaVersion},
 };
 use snarkvm_curves::bls12_377::{Bls12_377, Fq};
 use snarkvm_utilities::{ToBytes, rand::TestRng};
@@ -41,5 +41,24 @@ fn proofs_of_mixed_sizes_stay_the_same() {
         assert!(Varuna::verify_batch(&verifier, &parameters, version, &to_verify, &proof).unwrap());
         let hash = Sha256::digest(proof.to_bytes_le().unwrap()).iter().map(|b| format!("{b:02x}")).collect::<String>();
         assert_eq!(hash, expected, "{version:?}");
+    }
+}
+
+/// Without hiding, the witness and the remainder of the third round can be zero.
+#[test]
+fn proves_zero_polynomials() {
+    type Varuna = VarunaSNARK<Bls12_377, Sponge, VarunaNonHidingMode>;
+    let rng = &mut TestRng::fixed(1005);
+    let srs = Varuna::universal_setup(1 << 10).unwrap();
+    let (prover, verifier) = (srs.to_universal_prover().unwrap(), srs.to_universal_verifier().unwrap());
+    let parameters = Sponge::sample_parameters();
+    for (a, b, mul_depth) in [(1, 1, 1), (0, 0, 3), (0, 1, 1), (2, 3, 2)] {
+        let (circuit, inputs) = TestCircuit::generate_circuit_with_fixed_witness(a, b, mul_depth, 32, 32);
+        let (key, verifying_key) = Varuna::circuit_setup(&srs, &circuit).unwrap();
+        for version in [VarunaVersion::V1, VarunaVersion::V2, VarunaVersion::V3] {
+            let proof = Varuna::prove(&prover, &parameters, &key, version, &circuit, rng).unwrap();
+            let valid = Varuna::verify(&verifier, &parameters, &verifying_key, version, inputs.as_slice(), &proof);
+            assert!(valid.unwrap(), "{a} {b} {version:?}");
+        }
     }
 }

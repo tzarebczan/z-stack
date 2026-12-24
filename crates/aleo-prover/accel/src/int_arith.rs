@@ -121,6 +121,7 @@ pub fn mul(a: &Fe, b: &Fe) -> Fe {
 #[inline(always)]
 pub fn sqr(a: &Fe) -> Fe { mul(a, a) }
 
+/// Takes `b` as `mul`, `norm` or `unpack` leave it, with a top limb no larger than that of `PAD`.
 #[inline(always)]
 pub fn sub(a: &Fe, b: &Fe) -> Fe {
     let mut r = *a;

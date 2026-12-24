@@ -1,6 +1,6 @@
 //! Pippenger's method over G1 with signed digits. Buckets are summed as trees of affine additions that share one
 //! inversion per batch, two additions per vector operation. No bucket is touched by two threads.
-use crate::{Choice, kernel::Kernel};
+use crate::kernel::Kernel;
 use rayon::prelude::*;
 use snarkvm_curves::{
     AffineCurve, ProjectiveCurve,
@@ -8,12 +8,7 @@ use snarkvm_curves::{
 };
 use snarkvm_fields::{Field, Fp384, Zero};
 use snarkvm_utilities::{BigInteger256, BigInteger384};
-use std::{
-    any::Any,
-    cell::RefCell,
-    mem::size_of,
-    sync::{Arc, Mutex},
-};
+use std::{any::Any, cell::RefCell};
 
 /// An affine point in a kernel's working form. Never the identity.
 #[repr(C, align(64))]
@@ -45,62 +40,10 @@ pub(crate) fn store<K: Kernel>(x: &K::V, y: &K::V) -> [Pt; 2] {
     [a, b]
 }
 
-struct BaseSlot {
-    from: usize,
-    len: usize,
-    kernel: Choice,
-    samples: Vec<(usize, G1Affine)>,
-    points: Arc<Vec<Pt>>,
-}
-/// One cached set of converted base points, matched by address and sampled points just like `gpu.rs`.
-/// Holding a single slot (dropped before allocating its replacement) avoids growing peak memory while
-/// hitting on consecutive sums over the same SRS prefix or shifted suffix.
-static BASE_CACHE: Mutex<Option<BaseSlot>> = Mutex::new(None);
-
-/// Drops cached converted base points. Call when SRS buffers are replaced or freed.
-pub fn forget_bases() {
-    *BASE_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-}
-
-/// Takes points out of snarkVM's form (reusing the cached conversion if `bases` is a subslice of it),
-/// or returns `None` if one is the identity.
-fn load_bases<K: Kernel>(bases: &[G1Affine]) -> Option<(Arc<Vec<Pt>>, usize)> {
-    const MIN_CACHE: usize = 1 << 13;
-    const SAMPLES: usize = 64;
-    let from = bases.as_ptr() as usize;
-    let len = bases.len();
-    let stride = size_of::<G1Affine>();
-
-    if len >= MIN_CACHE {
-        let mut cache = BASE_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(slot) = cache.as_ref()
-            && slot.kernel == K::CHOICE
-            && from >= slot.from
-            && (from - slot.from) % stride == 0
-        {
-            let offset = (from - slot.from) / stride;
-            if offset + len <= slot.len {
-                let mut checked = 0usize;
-                let mut ok = true;
-                for &(idx, ref pt) in &slot.samples {
-                    if idx >= offset && idx < offset + len {
-                        if bases[idx - offset] != *pt {
-                            ok = false;
-                            break;
-                        }
-                        checked += 1;
-                    }
-                }
-                if ok && checked >= 2 {
-                    return Some((slot.points.clone(), offset));
-                }
-            }
-        }
-        // Drop the old slot before allocating the new one so peak memory stays bounded to one set.
-        *cache = None;
-    }
-
-    let converted: Vec<Pt> = bases
+/// Takes points out of snarkVM's form, or returns `None` if one is the identity. The result is not kept for later sums:
+/// adding a point to its buckets takes about a hundred times the work of converting it.
+fn load_bases<K: Kernel>(bases: &[G1Affine]) -> Option<Vec<Pt>> {
+    bases
         .par_iter()
         .with_min_len(1024)
         .map(|p| {
@@ -112,19 +55,7 @@ fn load_bases<K: Kernel>(bases: &[G1Affine]) -> Option<(Arc<Vec<Pt>>, usize)> {
             K::store(&v, &mut point.x, &mut point.y);
             Some(point)
         })
-        .collect::<Option<Vec<Pt>>>()?;
-    let points = Arc::new(converted);
-
-    if len >= MIN_CACHE {
-        let step = len.div_ceil(SAMPLES).max(1);
-        let mut samples: Vec<(usize, G1Affine)> = (0..len).step_by(step).map(|i| (i, bases[i])).collect();
-        if samples.last().is_none_or(|&(i, _)| i != len - 1) {
-            samples.push((len - 1, bases[len - 1]));
-        }
-        let mut cache = BASE_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        *cache = Some(BaseSlot { from, len, kernel: K::CHOICE, samples, points: points.clone() });
-    }
-    Some((points, 0))
+        .collect()
 }
 
 fn point(x: Fq, y: Fq) -> G1Affine {
@@ -559,11 +490,11 @@ fn windows<K: Kernel>(bases: &[G1Affine], scalars: &[[u64; 4]], c: usize) -> Opt
         let sorted: Vec<_> = (0..turn.windows).into_par_iter().map(|w| sort_window(scalars, c, w)).collect();
         let request = crate::gpu::request(turn, bases, &sorted);
         let start = js_sys::Date::now();
-        let mut points: Option<(Arc<Vec<Pt>>, usize)> = None;
+        let mut points = None;
         let rest = if sorted.len() < count {
-            let (loaded, offset) = load_bases::<K>(bases)?;
-            let r = own(&loaded[offset..offset + bases.len()], sorted.len());
-            points = Some((loaded, offset));
+            let loaded = load_bases::<K>(bases)?;
+            let r = own(&loaded, sorted.len());
+            points = Some(loaded);
             r
         } else {
             Vec::new()
@@ -572,19 +503,18 @@ fn windows<K: Kernel>(bases: &[G1Affine], scalars: &[[u64; 4]], c: usize) -> Opt
         let mut sums: Vec<_> = match request.finish::<K>(own_ms) {
             Some(gpu) => gpu,
             None => {
-                let (loaded, offset) = match points {
+                let loaded = match points {
                     Some(loaded) => loaded,
                     None => load_bases::<K>(bases)?,
                 };
-                let slice = &loaded[offset..offset + bases.len()];
-                sorted.par_iter().map(|w| window::<K>(slice, w)).collect()
+                sorted.par_iter().map(|w| window::<K>(&loaded, w)).collect()
             }
         };
         sums.extend(rest);
         return Some(sums);
     }
-    let (points, offset) = load_bases::<K>(bases)?;
-    Some(own(&points[offset..offset + bases.len()], 0))
+    let points = load_bases::<K>(bases)?;
+    Some(own(&points, 0))
 }
 
 /// The sum of `scalars[i] * bases[i]`, or `None` if a base is the identity. Scalars are plain integers below 2^253.

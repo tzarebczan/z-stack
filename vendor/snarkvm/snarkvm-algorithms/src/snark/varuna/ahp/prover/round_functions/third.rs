@@ -145,7 +145,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
             VarunaVersion::V2 | VarunaVersion::V3 => None,
         };
 
-        let g_1 = DensePolynomial::from_coefficients_slice(&x_g_1_sum.coeffs[1..]);
+        let g_1 = DensePolynomial::from_coefficients_slice(x_g_1_sum.coeffs.get(1..).unwrap_or_default()); // [z-stack] It can be zero.
 
         drop(x_g_1_sum); // Be assured we don't use x_g_1_sum anymore
 
@@ -245,7 +245,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
             let mut z_comb_poly = DensePolynomial::zero();
             for ((w_poly, x_poly), &ic) in w_polys.iter().zip_eq(x_polys).zip_eq(instance_combiners) {
                 let mut z_j = w_poly.0.polynomial().as_dense().unwrap().mul_by_vanishing_poly(input_domain);
-                z_j.coeffs.iter_mut().zip(&x_poly.coeffs).for_each(|(z, x)| *z += x);
+                z_j += x_poly;
                 if ic.is_one() {
                     z_comb_poly += &z_j;
                 } else if !ic.is_zero() {
@@ -477,8 +477,8 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
 
                         let mut assignment =
                             w_poly.0.polynomial().as_dense().unwrap().mul_by_vanishing_poly(*input_domain);
-                        // Zip safety: `x_poly` is smaller than `z_poly`.
-                        assignment.coeffs.iter_mut().zip(&x_poly.coeffs).for_each(|(z, x)| *z += x);
+                        // [z-stack] Upstream adds the coefficients up to the length of the first, which is 0 without a witness.
+                        assignment += x_poly;
                         drop(z_time);
                         // j may not be used if the timer feature is disabled.
                         #[allow(unused_variables)]

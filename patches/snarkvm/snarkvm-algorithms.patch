@@ -238,7 +238,7 @@ index 325add3..4d713ca 100644
                      a
                  })
                  .unwrap();
-diff --git a/snarkvm-algorithms/z-stack/vendor/snarkvm/snarkvm-algorithms/src/fft/wasm32.rs b/snarkvm-algorithms/src/fft/wasm32.rs
+diff --git a/snarkvm-algorithms/src/fft/wasm32.rs b/snarkvm-algorithms/src/fft/wasm32.rs
 new file mode 100644
 index 0000000..c682c4a
 --- /dev/null
@@ -280,7 +280,7 @@ index 0000000..c682c4a
 +    // SAFETY: `F` is `Fr`.
 +    unsafe { core::mem::transmute_copy(&value) }
 +}
-diff --git a/snarkvm-algorithms/z-stack/vendor/snarkvm/snarkvm-algorithms/src/interrupt.rs b/snarkvm-algorithms/src/interrupt.rs
+diff --git a/snarkvm-algorithms/src/interrupt.rs b/snarkvm-algorithms/src/interrupt.rs
 new file mode 100644
 index 0000000..43fbd24
 --- /dev/null
@@ -317,7 +317,7 @@ index 0000000..43fbd24
 +        resume_unwind(Box::new(Interrupted));
 +    }
 +}
-diff --git a/snarkvm-algorithms/z-stack/vendor/snarkvm/snarkvm-algorithms/src/large_jobs.rs b/snarkvm-algorithms/src/large_jobs.rs
+diff --git a/snarkvm-algorithms/src/large_jobs.rs b/snarkvm-algorithms/src/large_jobs.rs
 new file mode 100644
 index 0000000..5fdf1f0
 --- /dev/null
@@ -1135,7 +1135,7 @@ index bd42474..6ba528f 100644
              // Sanity check that we're collecting data from the same circuits.
              assert_eq!(circuit_a, circuit_b);
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/third.rs b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/third.rs
-index d62364e..7dc3221 100644
+index d62364e..9c5a623 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/third.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/third.rs
 @@ -19,28 +19,32 @@ use crate::{
@@ -1233,6 +1233,15 @@ index d62364e..7dc3221 100644
  
          #[cfg(debug_assertions)]
          {
+@@ -120,7 +145,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+             VarunaVersion::V2 | VarunaVersion::V3 => None,
+         };
+ 
+-        let g_1 = DensePolynomial::from_coefficients_slice(&x_g_1_sum.coeffs[1..]);
++        let g_1 = DensePolynomial::from_coefficients_slice(x_g_1_sum.coeffs.get(1..).unwrap_or_default()); // [z-stack] It can be zero.
+ 
+         drop(x_g_1_sum); // Be assured we don't use x_g_1_sum anymore
+ 
 @@ -136,12 +161,162 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
          Ok((msg, oracles, state))
      }
@@ -1321,7 +1330,7 @@ index d62364e..7dc3221 100644
 +            let mut z_comb_poly = DensePolynomial::zero();
 +            for ((w_poly, x_poly), &ic) in w_polys.iter().zip_eq(x_polys).zip_eq(instance_combiners) {
 +                let mut z_j = w_poly.0.polynomial().as_dense().unwrap().mul_by_vanishing_poly(input_domain);
-+                z_j.coeffs.iter_mut().zip(&x_poly.coeffs).for_each(|(z, x)| *z += x);
++                z_j += x_poly;
 +                if ic.is_one() {
 +                    z_comb_poly += &z_j;
 +                } else if !ic.is_zero() {
@@ -1459,6 +1468,17 @@ index d62364e..7dc3221 100644
                              )?;
                              Self::calculate_lineval_sumcheck_instance_witness_polys(
                                  label,
+@@ -297,8 +477,8 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+ 
+                         let mut assignment =
+                             w_poly.0.polynomial().as_dense().unwrap().mul_by_vanishing_poly(*input_domain);
+-                        // Zip safety: `x_poly` is smaller than `z_poly`.
+-                        assignment.coeffs.iter_mut().zip(&x_poly.coeffs).for_each(|(z, x)| *z += x);
++                        // [z-stack] Upstream adds the coefficients up to the length of the first, which is 0 without a witness.
++                        assignment += x_poly;
+                         drop(z_time);
+                         // j may not be used if the timer feature is disabled.
+                         #[allow(unused_variables)]
 @@ -314,70 +494,93 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
          Ok(assignments)
      }
@@ -1642,7 +1662,7 @@ index 4f36848..0581af6 100644
                      a_polys: None,
                      b_polys: None,
                      lhs_polynomials: None,
-diff --git a/snarkvm-algorithms/z-stack/vendor/snarkvm/snarkvm-algorithms/src/snark/varuna/known_keys.rs b/snarkvm-algorithms/src/snark/varuna/known_keys.rs
+diff --git a/snarkvm-algorithms/src/snark/varuna/known_keys.rs b/snarkvm-algorithms/src/snark/varuna/known_keys.rs
 new file mode 100644
 index 0000000..be52e22
 --- /dev/null
@@ -1708,7 +1728,7 @@ index 4a7cd08..e00a1ac 100644
  pub use data_structures::*;
  
 diff --git a/snarkvm-algorithms/src/snark/varuna/varuna.rs b/snarkvm-algorithms/src/snark/varuna/varuna.rs
-index 62a293f..0627fd9 100644
+index 62a293f..da59d29 100644
 --- a/snarkvm-algorithms/src/snark/varuna/varuna.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/varuna.rs
 @@ -86,7 +86,9 @@ impl<E: PairingEngine, FS: AlgebraicSponge<E::Fq, 2>, SM: SNARKMode> VarunaSNARK
@@ -1751,7 +1771,20 @@ index 62a293f..0627fd9 100644
          if state.index_info != verifying_key.circuit_info {
              bail!("Circuit info mismatch, expected {:?}, got {:?}", verifying_key.circuit_info, state.index_info);
          }
-@@ -470,12 +485,13 @@ where
+@@ -416,7 +431,11 @@ where
+         // --------------------------------------------------------------------
+         // First round
+ 
+-        let prover_state = AHPForR1CS::<_, SM>::prover_first_round(prover_state, zk_rng)?;
++        let mut prover_state = AHPForR1CS::<_, SM>::prover_first_round(prover_state, zk_rng)?;
++        // [z-stack] Only the third round of later versions takes these.
++        if varuna_version == VarunaVersion::V1 {
++            prover_state.circuit_specific_states.values_mut().for_each(|state| state.z_evals = None);
++        }
+ 
+         let (first_commitments, first_commitment_randomnesses) = {
+             let _first_round_comm_time = timing_span!("Committing to first round polys").entered();
+@@ -470,12 +489,13 @@ where
              match varuna_version {
                  VarunaVersion::V1 => (None, prover_state, None, verifier_state),
                  VarunaVersion::V2 | VarunaVersion::V3 => {

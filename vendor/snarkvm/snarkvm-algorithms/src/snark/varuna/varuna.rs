@@ -431,7 +431,11 @@ where
         // --------------------------------------------------------------------
         // First round
 
-        let prover_state = AHPForR1CS::<_, SM>::prover_first_round(prover_state, zk_rng)?;
+        let mut prover_state = AHPForR1CS::<_, SM>::prover_first_round(prover_state, zk_rng)?;
+        // [z-stack] Only the third round of later versions takes these.
+        if varuna_version == VarunaVersion::V1 {
+            prover_state.circuit_specific_states.values_mut().for_each(|state| state.z_evals = None);
+        }
 
         let (first_commitments, first_commitment_randomnesses) = {
             let _first_round_comm_time = timing_span!("Committing to first round polys").entered();
