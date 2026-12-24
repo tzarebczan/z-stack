@@ -70,7 +70,7 @@ export interface BitcoinSnapshot {
   readonly next: readonly number[];
   /**
    * How many receiving, change and watched addresses may be given out, from the first. Scans read them all, and a
-   * recovery finds them even if every unconfirmed payment disappears.
+   * recovery finds them even if every payment that is not settled disappears.
    */
   readonly issuable: readonly number[];
   /** IDs of `pending` transactions that the server does not list. Broadcast those again. */
@@ -94,7 +94,8 @@ export interface BitcoinScanOptions {
    * `full` looks at every address up to the gap limit. `recent`, for frequent refreshes, looks at the
    * addresses that hold coins, were used lately, were skipped or come next. The first scan is full unless `resume` is given.
    * `extend` goes on up to the gap limit without reading any address twice, also after a scan that failed. It is for
-   * the recovery of an account, whose watched addresses may have to be added bit by bit.
+   * the recovery of an account, whose watched addresses may have to be added bit by bit. What it read in an earlier
+   * attempt may be out of date by then, so a `full` scan has to follow such a recovery before it counts as complete.
    */
   readonly depth?: "full" | "recent" | "extend";
   /**
@@ -191,10 +192,9 @@ export class BitcoinScanner {
 
     try {
       if (this.complete && options.depth === "recent") {
-        await inParallel(this.recentAddresses(scripts), read);
-        // What was found may move the end of a chain, and the addresses after it are given out next.
+        // What is found may move the end of a chain, and the addresses after it are given out next.
         for (;;) {
-          const unread = this.chains().flatMap((chain) => upTo(chain, nextIndex(chain, scripts) + RECENT_ADDRESS_GAP)).filter(({ scriptHash }) => !checked.has(scriptHash));
+          const unread = this.recentAddresses(scripts).filter(({ scriptHash }) => !checked.has(scriptHash));
           if (unread.length === 0) break;
           await inParallel(unread, read);
         }
@@ -240,10 +240,6 @@ type ScannedAddress = BitcoinAddress | WatchedBitcoinAddress;
 /** The address at an index. Only the watched ones end. */
 type AddressChain = (index: number) => ScannedAddress | undefined;
 
-function upTo(chain: AddressChain, count: number): ScannedAddress[] {
-  return Array.from({ length: count }, (_, index) => chain(index)).filter((address) => !!address);
-}
-
 /** Reads a chain until `gap` addresses in a row, all of them at `known` or later, are unused. */
 async function readChain(
   chain: AddressChain,
@@ -267,8 +263,10 @@ async function readChain(
  * that deep: one read earlier may have left its block since.
  */
 function isSettled(state: ScriptState | undefined): boolean {
-  return !!state?.transactions.every((tx) => tx.block && state.tip - tx.block.height + 1 >= SETTLED_CONFIRMATIONS);
+  return !!state?.transactions.every((tx) => isDeep(tx, state.tip));
 }
+
+const isDeep = ({ block }: BitcoinTx, tip: number) => !!block && tip - block.height + 1 >= SETTLED_CONFIRMATIONS;
 
 function nextIndex(chain: AddressChain, scripts: ReadonlyMap<string, ScriptState>, counts = (state: ScriptState) => state.used): number {
   let next = 0;
@@ -282,8 +280,8 @@ function nextIndex(chain: AddressChain, scripts: ReadonlyMap<string, ScriptState
 
 /** How many addresses of a chain can be given out without a later scan, or a recovery from nothing, missing them. */
 function issuableOf(chain: AddressChain, scripts: ReadonlyMap<string, ScriptState>): number {
-  // Unconfirmed payments may disappear, and a recovery then finds a longer gap.
-  const lasting = nextIndex(chain, scripts, ({ transactions }) => transactions.some((tx) => tx.block));
+  // Payments that are not settled may disappear, and a recovery then finds a longer gap.
+  const lasting = nextIndex(chain, scripts, ({ transactions, tip }) => transactions.some((tx) => isDeep(tx, tip)));
   const end = Math.min(nextIndex(chain, scripts) + RECENT_ADDRESS_GAP, lasting + ADDRESS_GAP);
   let index = 0;
   for (let address = chain(0); index < end && address && scripts.has(address.scriptHash); address = chain(index)) index += 1;

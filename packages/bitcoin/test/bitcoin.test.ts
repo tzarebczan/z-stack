@@ -246,6 +246,22 @@ describe("scanning", () => {
     assert.equal((await scanner.scan({ depth: "recent" })).incoming, 7_000n);
   });
 
+  it("does not ask again about old addresses whose coins are spent", async () => {
+    const { chain, account, scanner } = wallet();
+    for (let index = 0; index < 30; index += 1) chain.fund(account.address(0, index).script, 1_000n);
+    const snapshot = await scanner.scan();
+    const payment = prepareBitcoinPayment({ account, snapshot, recipient: RECIPIENT, amount: "max", feeRate: 1 });
+    const { hex: raw, txid } = await sign(payment, { chain, account, scanner });
+    chain.accept(raw);
+    chain.confirm(txid);
+    chain.tip += 10;
+    await scanner.scan();
+    chain.requests = [];
+    assert.equal((await scanner.scan({ depth: "recent" })).total, 0n);
+    // The tip, six receiving addresses around the next one, and three for change.
+    assert.equal(chain.requests.length, 10);
+  });
+
   it("resumes from an earlier scan with few requests, and follows addresses used since", async () => {
     const { chain, account } = wallet();
     chain.fund(account.address(0, 0).script, 1_000n);
@@ -420,6 +436,15 @@ describe("scanning", () => {
     chain.fund(watched[23]!.script, 60_000n);
     for (const txid of pending) chain.entries.delete(txid);
     assert.equal((await new BitcoinScanner(account, chain.source).scan()).total, 114_000n);
+  });
+
+  it("does not count on a payment that a reorganization can still undo", async () => {
+    const { chain, account, scanner } = wallet();
+    chain.fund(account.address(0, 0).script, 1_000n, 5);
+    for (let index = 1; index < 20; index += 1) chain.fund(account.address(0, index).script, 1_000n, 0);
+    assert.equal((await scanner.scan()).issuable[0], 20);
+    chain.tip += 1;
+    assert.equal((await scanner.scan()).issuable[0], 21);
   });
 
   it("goes on with a recovery without reading an address twice, also after a failure", async () => {
