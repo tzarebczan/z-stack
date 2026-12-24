@@ -6,31 +6,29 @@ import { readSavedSnapshot } from "../src/snapshot-storage.ts";
 import { BroadcastRejection } from "../src/index.ts";
 import { memoryIndexedDb } from "./idb-fixture.ts";
 
-test("address history sends the address in field 1 and the range in field 2", async (t) => {
+test("PQ blocks need the server's own statement that it serves them", async (t) => {
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
-  for (const address of ["t1short", "tu1" + "q".repeat(200)]) {
-    let sent = new Uint8Array();
-    globalThis.fetch = (async (url: unknown, init: RequestInit) => {
-      if (String(url).endsWith("/GetLatestBlock")) {
-        const frame = (flag: number, body: number[]) => [flag, 0, 0, 0, body.length, ...body];
-        return new Response(new Uint8Array([...frame(0, [0x08, 0xd8, 0x04]), ...frame(0x80, [...new TextEncoder().encode("grpc-status: 0\r\n")])]),
-          { headers: { "content-type": "application/grpc-web+proto" } });
-      }
-      sent = new Uint8Array(await new Response(init.body).arrayBuffer());
-      throw new Error("captured");
-    }) as typeof fetch;
-    await assert.rejects(grpcWebTransport("https://fixture.invalid", { network: "mainnet" }).tAddressTransactions!(address));
-    const body = sent.subarray(5); // gRPC frame header
-    const long = address.length > 127;
-    assert.equal(body[0], 0x0a);
-    assert.equal(long ? (body[1]! & 0x7f) | (body[2]! << 7) : body[1], address.length);
-    const at = long ? 3 : 2;
-    assert.equal(new TextDecoder().decode(body.subarray(at, at + address.length)), address);
-    assert.equal(body[at + address.length], 0x12);
-    // Blocks 1..600 (the tip): servers refuse an open-ended range.
-    assert.deepEqual([...body.subarray(at + address.length + 1)], [9, 0x0a, 2, 0x08, 1, 0x12, 3, 0x08, 0xd8, 0x04]);
-  }
+  const frame = (flag: number, body: number[]) => [flag, 0, 0, 0, body.length, ...body];
+  const reply = (...body: number[]) => new Response(new Uint8Array([...frame(0, body), ...frame(0x80, [...new TextEncoder().encode("grpc-status: 0\r\n")])]),
+    { headers: { "content-type": "application/grpc-web+proto" } });
+  let info: number[] = [];
+  const calls: string[] = [];
+  let range = new Uint8Array();
+  globalThis.fetch = (async (url: unknown, init: RequestInit) => {
+    const method = String(url).split("/").at(-1)!;
+    calls.push(method);
+    if (method === "GetLightdInfo") return reply(...info);
+    range = new Uint8Array(await new Response(init.body).arrayBuffer());
+    return reply(0x10, 7);
+  }) as typeof fetch;
+  const transport = grpcWebTransport("https://fixture.invalid", { network: "mainnet" });
+  // Field 19 is address lookup only; field 20 is compact data.
+  for (info of [[], [0x98, 1, 1], [0xa0, 1, 0]]) await assert.rejects(transport.pqBlocks!(7, 7), /pq_unavailable/);
+  assert.ok(!calls.includes("GetBlockRange"));
+  info = [0x98, 1, 1, 0xa0, 1, 1];
+  assert.deepEqual([...await transport.pqBlocks!(7, 7)], [0, 0, 0, 2, 0x10, 7]);
+  assert.deepEqual([...range.subarray(5)], [0x0a, 2, 8, 7, 0x12, 2, 8, 7, 0x1a, 1, 5]);
 });
 
 function storage(t: TestContext) {

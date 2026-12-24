@@ -5,7 +5,7 @@ import type { ScanSession } from "./scan-host";
 const READS = new Set<keyof ScanSession>([
   "snapshotJson", "toSnapshot", "persistenceSnapshot", "history", "historyQuery", "balanceWithConfirmations", "pendingRawTxs", "pendingSubmissions",
   "scannedHeight", "birthday", "nextHeight", "treesReady", "sinsemillaLive",
-  "subtreeRootCounts", "subtreeRootsStart", "transparentAddress",
+  "pqCoins", "subtreeRootCounts", "subtreeRootsStart", "transparentAddress",
   "supportsPrivateTransparentCheckpoints", "privateTransparentSnapshot", "supportsTransparentBlocks", "supportsTransparentSend", "supportsTexSend", "memoEnhancementTxids", "warmProvingKey",
   // The defer flag and the stale-history bit are process memory. The count
   // and the stale check only read them. Trial decryption and the history

@@ -30,6 +30,8 @@ export const SDK_TRANSPORT_CAPABILITIES = Object.freeze({
   pendingSubmissionRetry: true,
   /** Transparent outputs await the same durable application receipt as shielded sends. */
   transparentSendBeforeSubmit: true,
+  /** PQ coins are found through `pqBlocks`; no address is ever sent. */
+  pqBlocks: true,
 });
 
 export type TransparentUtxo = {
@@ -110,15 +112,12 @@ export type BlockTransport = {
     maxEntries?: number,
   ) => Promise<Array<{ completingHeight: number; rootHash: string }>>;
   /**
-   * Full raw transactions touching a transparent or PQ watch address
-   * (`GetTaddressTransactions`), oldest first. PQ transparent scanning in the
-   * WASM wallet matches the key commitment against these. Absent when the
-   * transport cannot serve transparent address history.
+   * The same block ranges with only PQ transparent inputs and outputs filled in
+   * (`PoolType.PQ_TRANSPARENT`), at most 1,000 blocks. Must reject unless the server
+   * states that it serves this data (`LightdInfo.pqCompactSupport`, or a signed reply
+   * that says so): blocks without it look the same as blocks without PQ payments.
    */
-  tAddressTransactions?: (
-    address: string,
-    signal?: AbortSignal,
-  ) => Promise<Array<{ height: number; txHex: string }>>;
+  pqBlocks?: (start: number, end: number, signal?: AbortSignal) => Promise<Uint8Array>;
   /**
    * Compact-block stream for start..=end. Pages one HTTP `/lwd/blocks` at
    * the 8,000-block HTTP cap and applies `page` blocks as the body arrives.
@@ -449,10 +448,14 @@ function encodeBlockId(height: number): Uint8Array {
   return new Uint8Array([0x08, ...encodeVarint(height)]);
 }
 
-function encodeBlockRange(start: number, end: number, allPools = false): Uint8Array {
+/** `PoolType` values: transparent, Sapling, Orchard, Ironwood. */
+const ALL_LEGACY_POOLS = [1, 2, 3, 4] as const;
+const PQ_TRANSPARENT_POOL = 5;
+
+function encodeBlockRange(start: number, end: number, pools: readonly number[] = []): Uint8Array {
   const a = encodeBlockId(start);
   const b = encodeBlockId(end);
-  return new Uint8Array([0x0a, a.length, ...a, 0x12, b.length, ...b, ...(allPools ? [0x1a, 4, 1, 2, 3, 4] : [])]);
+  return new Uint8Array([0x0a, a.length, ...a, 0x12, b.length, ...b, ...(pools.length ? [0x1a, pools.length, ...pools] : [])]);
 }
 
 /** `GetSubtreeRootsArg`: start_index=1, shielded_protocol=2, max_entries=3. */
@@ -514,20 +517,6 @@ function decodeSubtreeRoot(buf: Uint8Array): { completingHeight: number; rootHas
     throw new Error("invalid subtree root response");
   }
   return { completingHeight: height, rootHash: toHex(hash) };
-}
-
-/** `TransparentAddressBlockFilter`: address=1 (string), range=2 (BlockRange). */
-function encodeTaddressFilter(address: string, tip: number): Uint8Array {
-  const addr = new TextEncoder().encode(address);
-  const range = encodeBlockRange(1, tip);
-  // PQ lookup addresses can be 256 characters, past a one-byte length.
-  return new Uint8Array([0x0a, ...encodeVarint(addr.length), ...addr, 0x12, range.length, ...range]);
-}
-
-function toHexLocal(bytes: Uint8Array): string {
-  let s = "";
-  for (let i = 0; i < bytes.length; i++) s += bytes[i]!.toString(16).padStart(2, "0");
-  return s;
 }
 
 function shieldedProtocol(protocol: "sapling" | "orchard" | "ironwood"): number {
@@ -1144,9 +1133,9 @@ export function grpcWebTransport(lwdUrl: string, opts: GrpcWebTransportOpts = {}
       throw error;
     }
   }
-  const compactRange = async (start: number, end: number, allPools: boolean, signal?: AbortSignal) => {
+  const compactRange = async (start: number, end: number, pools: readonly number[], signal?: AbortSignal) => {
     const parts: Uint8Array[] = [];
-    await call("GetBlockRange", encodeBlockRange(start, end, allPools), GRPC_WEB_BLOCK_TIMEOUT_MS, signal,
+    await call("GetBlockRange", encodeBlockRange(start, end, pools), GRPC_WEB_BLOCK_TIMEOUT_MS, signal,
       { messages: rangeMessages(start, end), exact: true }, (frame) => {
         // The gRPC header after its flag is already a u32-BE length prefix.
         // Retain that view instead of storing decoded payloads then reframing them.
@@ -1155,7 +1144,13 @@ export function grpcWebTransport(lwdUrl: string, opts: GrpcWebTransportOpts = {}
     return concatBytes(parts);
   };
   return {
-    transparentBlocks: async (start, end, signal) => compactRange(start, end, true, signal),
+    transparentBlocks: async (start, end, signal) => compactRange(start, end, ALL_LEGACY_POOLS, signal),
+    pqBlocks: async (start, end, signal) => {
+      // Checked on every read: a different server may answer behind the same name.
+      const [info] = await call("GetLightdInfo", new Uint8Array(), 15_000, signal);
+      if (!info || protoVarint(info, 20) !== 1) throw new Error("pq_unavailable: this server does not serve post-quantum block data");
+      return compactRange(start, end, [PQ_TRANSPARENT_POOL], signal);
+    },
     sharedMemos: opts.sharedMemos === true ? async (start, end, signal) => {
       signal?.throwIfAborted();
       if (sharedMemosUnsupported) return null;
@@ -1229,7 +1224,7 @@ export function grpcWebTransport(lwdUrl: string, opts: GrpcWebTransportOpts = {}
       // Range sizes are already capped at 1k by sync tuning. Do not split a
       // timed-out request into parallel subranges outside the scan's shared
       // outage clock; prefetch will abort and restart from the in-memory cursor.
-      return compactRange(start, end, false, signal);
+      return compactRange(start, end, [], signal);
     },
     info: async (signal) => {
       const msgs = await call("GetLightdInfo", new Uint8Array(), 15_000, signal);
@@ -1269,31 +1264,6 @@ export function grpcWebTransport(lwdUrl: string, opts: GrpcWebTransportOpts = {}
         { messages: maxEntries > 0 ? maxEntries : RESPONSE_MESSAGE_MAX },
       );
       return msgs.map(decodeSubtreeRoot);
-    },
-    tAddressTransactions: async (address, signal) => {
-      // Servers refuse an open-ended range, so ask up to the current tip.
-      const latest = await call("GetLatestBlock", new Uint8Array(), 15_000, signal);
-      if (!latest[0]) throw new Error("empty GetLatestBlock");
-      const msgs = await call(
-        "GetTaddressTransactions",
-        encodeTaddressFilter(address, decodeBlockIdHeight(latest[0])),
-        180_000,
-        signal,
-        { messages: RESPONSE_MESSAGE_MAX },
-      );
-      const rows: Array<{ height: number; txHex: string }> = [];
-      for (const msg of msgs) {
-        // RawTransaction: data=1 (bytes), height=2 (uint64).
-        const fields = protoFieldsOf(msg, true);
-        const data = fields.find((f) => f.field === 1)?.value;
-        const height = fields.find((f) => f.field === 2)?.value;
-        if (!(data instanceof Uint8Array) || data.length === 0 || typeof height !== "number") {
-          throw new Error("invalid transparent history response");
-        }
-        rows.push({ height, txHex: toHexLocal(data) });
-      }
-      rows.sort((a, b) => a.height - b.height);
-      return rows;
     },
     submit: async (rawHex, signal) => {
       // Past a validator's own 120 s limit; a timeout is an unknown outcome,

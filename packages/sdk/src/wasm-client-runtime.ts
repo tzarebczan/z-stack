@@ -540,11 +540,17 @@ export type WasmClient = Omit<EngineClient, "getWallet"> & {
   ): Promise<WalletSnapshot & { txid?: string; txids?: string[] }>;
   /** PQ transparent receiving surface (NU8+). See `pqSend` for the reserve contract. */
   pqReceive(mnemonic: string, targetHeight: number): Promise<{ unifiedAddress: string; watchAddress: string; commitmentHex: string }>;
-  /** Scan the transparent-address history for PQ coins. No key material needed. */
-  pqScan(watchAddress: string, commitmentHex: string): Promise<{
-    coins: Array<{ txid: string; outpointN: number; height: number; valueZat: number; spent: boolean; spentBy?: string }>;
-    fundingTxsHex: string[];
+  /**
+   * PQ coins of one receiver commitment, read from ordinary block ranges. Rejects with
+   * `sync_required` until every scanned block was read: treat that as an unknown balance.
+   */
+  pqScan(commitmentHex: string): Promise<{
+    coins: Array<{ txid: string; outpointN: number; height: number; valueZat: number; coinbase: boolean; spent: boolean; spentBy?: string; spentHeight?: number }>;
     spendableZat: number;
+    /** Unspent mining rewards. Not included in `spendableZat`; `pqSend` leaves them alone. */
+    coinbaseZat: number;
+    /** The last block read. */
+    height: number;
   }>;
   /**
    * Send a PQ transparent payment from PQ-coin inputs only (v1). Persists the
