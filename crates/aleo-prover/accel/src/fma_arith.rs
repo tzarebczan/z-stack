@@ -1,4 +1,4 @@
-// Included by the modules of `fma.rs`, which define `N` and the modulus: `P`, `P_POS` and `NINV`.
+// Included by the modules of `fma.rs`, which define `N` and the modulus: `P` and `Q_SHIFT` (`-1/p = 3 * 2^Q_SHIFT - 1 mod 2^51`).
 use core::arch::wasm32::*;
 
 const B: u32 = 51;
@@ -47,10 +47,12 @@ const START: [i64; 2 * N] = { let mut s = [0; 2 * N]; let mut k = 0; while k < 2
 #[inline(always)]
 fn reduce_step(t: &mut [v128; 2 * N + 1], i: usize) {
     // The constants still in column i are multiples of 2^51, so its low bits are already exact.
-    // q = t * NINV mod 2^51, centred.
-    let m = f64x2_sub(v128_or(v128_and(t[i], i64x2_splat(MASK)), i64x2_splat(E52B)), sp(E52));
-    let h = f64x2_relaxed_madd(m, sp(NINV), sp(C1));
-    let q = f64x2_sub(f64x2_relaxed_madd(m, sp(NINV), f64x2_sub(sp(C1 + C2), h)), sp(C2));
+    // NINV = 3 * 2^Q_SHIFT - 1 mod 2^51.
+    let ti = t[i];
+    let t3 = i64x2_add(ti, i64x2_shl(ti, 1));
+    let qu = i64x2_sub(i64x2_shl(t3, Q_SHIFT), ti);
+    let qb = v128_and(i64x2_add(qu, i64x2_splat(HALF)), i64x2_splat(MASK));
+    let q = f64x2_sub(v128_or(qb, i64x2_splat(E52B)), sp(E52 + HALF as f64));
     let mut j = 0;
     while j < N { mac(t, i + j, q, sp(P[j])); j += 1; }
     t[i + 1] = i64x2_add(t[i + 1], u64x2_shr(t[i], B));
@@ -130,7 +132,7 @@ pub fn norm(a: &Fe) -> Fe {
     let mut c = sp(0.0);
     let mut i = 0;
     while i < N {
-        let v = f64x2_sub(a.0[i], f64x2_mul(q, sp(P[i])));
+        let v = f64x2_relaxed_nmadd(q, sp(P[i]), a.0[i]);
         if i < N - 1 {
             let h = f64x2_sub(f64x2_add(v, m), m);
             r.0[i] = f64x2_add(f64x2_sub(v, h), c);
