@@ -52,6 +52,9 @@ interface SetupFile {
 const SETUP_CACHE = "aleo-setup-v1";
 /** Setup files fetched at a time. Each is held in memory until its turn. */
 const DOWNLOADS = 3;
+const THREADS_MS = 30_000;
+/** Compiling the shader can take a while, but a GPU that takes longer is not worth waiting for. */
+const GPU_MS = 30_000;
 /** The most memory to reserve, in pages. Phones refuse large shared reservations, so smaller ones follow. */
 const MAXIMUM_PAGES = [65536, 49152, 32768, 24576];
 
@@ -93,6 +96,15 @@ async function openCache(): Promise<Cache | undefined> {
   }
 }
 
+/** Browsers do not say so when they refuse a thread, for example over its page's headers. */
+function within<T>(ms: number, promise: Promise<T>, otherwise: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(otherwise)), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
 async function start(options: ProverStart, report: (progress: AleoProverProgress) => void): Promise<AleoProverSetup> {
   const manifestResponse = await fetch(`${options.assetsUrl}/manifest.json`);
   if (!manifestResponse.ok) throw new Error(`The prover's files are missing (HTTP ${manifestResponse.status})`);
@@ -103,12 +115,12 @@ async function start(options: ProverStart, report: (progress: AleoProverProgress
   const wasm = (await import(/* @vite-ignore */ /* webpackIgnore: true */ `${directory}/aleo_prover.js`)) as WasmModule;
   const memory = single ? undefined : reserveMemory(manifest.initialPages[build]);
   await wasm.default({ module_or_path: `${directory}/aleo_prover_bg.wasm`, memory });
-  if (!single) await wasm.initThreadPool!(options.threads);
+  if (!single) await within(THREADS_MS, wasm.initThreadPool!(options.threads), "The prover's threads did not start");
   wasm.calibrate();
   const gpu = memory && options.gpu !== "off" ? startGpu({ memory, control: wasm.gpuControl!() }) : false;
   const created = new wasm.AleoProver();
   await addSetup(created, options.setupUrl, report);
-  const useGpu = (await gpu) && created.tryGpu!(options.gpu === "always");
+  const useGpu = (gpu && (await within(GPU_MS, gpu, "").catch(() => false))) && created.tryGpu!(options.gpu === "always");
   prover = created;
   return { threads: options.threads, gpu: useGpu };
 }
