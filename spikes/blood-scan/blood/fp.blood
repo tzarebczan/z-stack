@@ -68,8 +68,8 @@ fn fp_canonical(a: u64, b: u64, c: u64, d: u64) -> Fp {
     let (rb, k) = std.u64.sub_borrow(b, P1, k)
     let (rc, k) = std.u64.sub_borrow(c, 0, k)
     let (rd, k) = std.u64.sub_borrow(d, P3, k)
-    let keep = 0 - k
-    Fp { a: ra ^ (keep & (ra ^ a)), b: rb ^ (keep & (rb ^ b)), c: rc ^ (keep & (rc ^ c)), d: rd ^ (keep & (rd ^ d)) }
+    let under = k == 1
+    Fp { a: if under { a } else { ra }, b: if under { b } else { rb }, c: if under { c } else { rc }, d: if under { d } else { rd } }
 }
 
 @inline(always)
@@ -108,18 +108,30 @@ fn Fp.neg(x: Fp) -> Fp {
 /// `x` squared `n` times.
 fn Fp.square_n(x: Fp, n: u64) -> Fp {
     let r = x
-    for _ in 0..n { r = r.square() }
+    for _ in 0..n { r = r.hot_square() }
     r
 }
 
 /// The product. `y` must be reduced; `x` may be any 256-bit value.
 @inline(always)
 fn Fp.mul(x: Fp, y: Fp) -> Fp {
-    if std.os.target() is .Wasm { fp_mul29(x, y) } else { fp_mul64(x, y) }
+    if std.os.target() is .Wasm { fp_mul29_call(x, y) } else { fp_mul64(x, y) }
 }
 
 @inline(always)
 fn Fp.square(x: Fp) -> Fp {
+    if std.os.target() is .Wasm { fp_square29_call(x) } else { fp_square64(x) }
+}
+
+/// `mul` for the few functions that WebAssembly spends most of its time in. There, `mul` is a call.
+@inline(always)
+fn Fp.hot_mul(x: Fp, y: Fp) -> Fp {
+    if std.os.target() is .Wasm { fp_mul29(x, y) } else { fp_mul64(x, y) }
+}
+
+/// `square`, likewise.
+@inline(always)
+fn Fp.hot_square(x: Fp) -> Fp {
     if std.os.target() is .Wasm { fp_square29(x) } else { fp_square64(x) }
 }
 

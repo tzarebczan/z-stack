@@ -11,6 +11,11 @@ ISO_B = 1265
 Z = -13 % P
 
 
+# As in scalar.blood and fp.blood.
+ORBITS = [(1, 0), (1, -1), (2, -1), (1, -2), (3, 0), (3, -1), (1, -3), (2, -3)]
+ZETA = 0x12CCCA834ACDBA712CAAD5DC57AAB1B01D1F8BD237AD31491DAD5EBDFDFE4AB9
+
+
 def sqrt(n):
     """Tonelli-Shanks; None for a non-residue."""
     if pow(n, (P - 1) // 2, P) != 1:
@@ -93,21 +98,46 @@ def group_hash(domain, message):
 
 
 def blood(point):
-    def element(x):
-        x = x * 2**256 % P
-        return "Fp { " + ", ".join(f"{n}: {x >> 64 * i & 2**64 - 1:#x}" for i, n in enumerate("abcd")) + " }"
-
     return f"Affine {{ x: {element(point[0])}, y: {element(point[1])} }}"
 
 
+def element(x):
+    x = x * 2**256 % P
+    return "Fp { " + ", ".join(f"{n}: {x >> 64 * i & 2**64 - 1:#x}" for i, n in enumerate("abcd")) + " }"
+
+
+def times(k, p):
+    """k * p for a small integer k."""
+    p, r = (p[0], p[1] if k > 0 else -p[1] % P), None
+    for _ in range(abs(k)):
+        r = add(r, p, 0)
+    return r
+
+
+def endo(p):
+    return ZETA * p[0] % P, p[1]
+
+
 NOTE_COMMIT = b"z.cash:Orchard-NoteCommit"
+R = group_hash(NOTE_COMMIT + b"-r", b"")
+MULTIPLES = [add(times(a, R), times(b, endo(R)), 0) for a, b in ORBITS]
 
 print("/// Written by constants.py. A test derives every value again in Blood.")
 print("namespace zscan\n")
 print("/// Where the hash of a note commitment starts.")
 print(f"const NOTE_COMMIT_Q: Affine = {blood(group_hash(b'z.cash:SinsemillaQ', NOTE_COMMIT + b'-M'))}")
 print("/// The base for the randomness of a note commitment.")
-print(f"const NOTE_COMMIT_R: Affine = {blood(group_hash(NOTE_COMMIT + b'-r', b''))}")
+print(f"const NOTE_COMMIT_R: Affine = {blood(R)}")
+print("/// The columns of Windows for that base.")
+print("const NOTE_COMMIT_R_XS: [Fp; 24] = [")
+for e in range(3):
+    for x, _ in MULTIPLES:
+        print(f"    {element(pow(ZETA, e, P) * x % P)},")
+print("]")
+print("const NOTE_COMMIT_R_YS: [Fp; 8] = [")
+for _, y in MULTIPLES:
+    print(f"    {element(y)},")
+print("]")
 print("/// The Sinsemilla generator for each ten-bit word.")
 print("const SINSEMILLA_S: [Affine; 1024] = [")
 for j in range(1024):
