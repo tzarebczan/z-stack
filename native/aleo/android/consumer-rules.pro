@@ -1,0 +1,1 @@
+-keep class org.zstack.aleo.AleoProverLibrary { native <methods>; }

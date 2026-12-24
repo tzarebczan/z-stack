@@ -87,8 +87,17 @@ opt-level = 3
 [profile.release.package.blake2s_simd]
 opt-level = 3
 
+# For apps. Nothing is downloaded, so all of it is optimized for speed, and a panic must not take the app with it.
+[profile.native]
+lto = "thin"
+inherits = "release"
+panic = "unwind"
+strip = "debuginfo"
+[profile.native.package."*"]
+opt-level = 3
+
 [workspace]
-members = ["accel", "accel/check", "fee-signer"]
+members = ["accel", "accel/check", "fee-signer", "native"]
 
 [patch.crates-io]
 snarkvm-algorithms = { path = "../../vendor/snarkvm/snarkvm-algorithms" }

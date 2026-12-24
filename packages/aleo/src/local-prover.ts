@@ -60,7 +60,7 @@ export interface AleoLocalProverOptions {
   gpu?: AleoGpuUse;
   /** How long to keep the prover's memory after its last call, in milliseconds. Defaults to 30 seconds. */
   idleMs?: number;
-  /** Replaces the worker in tests. */
+  /** Replaces the worker, in tests and for provers outside the browser. */
   createWorker?: () => Worker;
 }
 

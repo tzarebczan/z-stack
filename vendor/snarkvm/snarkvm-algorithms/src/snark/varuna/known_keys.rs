@@ -33,7 +33,7 @@ pub fn insert<E: PairingEngine>(key: &CircuitVerifyingKey<E>) -> Result<()> {
 }
 
 /// Whether [`get`] has a key for the circuit `id`.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
 pub(super) fn contains(id: &CircuitId) -> bool {
     KEYS.read().unwrap().contains_key(&id.0)
 }

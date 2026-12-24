@@ -8,6 +8,7 @@ Turns a signed USDCx call into a proven Aleo transaction inside a browser tab. `
 | `aleo-prover` | Loads the universal setup and programs, quotes fees, proves and verifies. It never sees a private key. |
 | `accel` | Vectorized BLS12-377 field arithmetic, multi-scalar multiplication and number-theoretic transforms for WebAssembly. |
 | `accel/check` | Compares `accel` with snarkVM in Node, for both of its kernels. |
+| `native` | The prover for Android and iOS apps, with C and JNI functions. [`native/aleo`](../../native/aleo/README.md) has their Kotlin and Swift sides. |
 | `fee-signer` | For a server: checks which USDCx call a fee is for, and signs a `credits.aleo/fee_public` call that pays it. |
 
 This is a workspace of its own, so its dependencies stay out of the wallet engine's. It uses two patched snarkVM crates

@@ -1,14 +1,14 @@
 //! [z-stack] Jobs that each hold much memory and are parallel within.
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "low-memory")))]
 pub(crate) use snarkvm_utilities::ExecutionPool as LargeJobs;
 
-/// Runs its jobs one after the other. In a browser, where memory is short, that is worth more than the little time it
+/// Runs its jobs one after the other. In a browser or on a phone, where memory is short, that is worth more than the little time it
 /// takes, and all threads work on each job anyway.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
 pub(crate) struct LargeJobs<'a, T>(Vec<Box<dyn FnOnce() -> T + Send + 'a>>);
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
 impl<'a, T> LargeJobs<'a, T> {
     pub(crate) fn new() -> Self {
         Self(Vec::new())
