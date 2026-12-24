@@ -308,8 +308,8 @@ async function executeDelegatedProgram(options: ProgramCall): Promise<string> {
   const fetchFn: ProverTransport =
     options.fetch ?? ((input, init) => globalThis.fetch(input, init));
   let halted = false;
-  /** Once stopped, it stays stopped. */
-  const stopped = () => (halted ||= signal?.aborted === true || options.maySubmit?.() === false);
+  /** Once stopped, it stays stopped. `maySubmit` is asked first, since it may abort `signal`. */
+  const stopped = () => (halted ||= options.maySubmit?.() === false || signal?.aborted === true);
   const ledger = createProverLedger(
     fetchFn,
     {

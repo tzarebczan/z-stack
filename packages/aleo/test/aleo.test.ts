@@ -899,6 +899,22 @@ describe("@z-stack/aleo RPC, records & transfers", () => {
     const once = { maySubmit: () => ++asked !== 1 };
     assert.equal(await run(scripted(unsent, okKey).fn, once), "cancelled");
     assert.equal(unsent.length, 1);
+    // Asking may abort the signal, which counts at once.
+    const late = new AbortController();
+    const aborting = {
+      signal: late.signal,
+      maySubmit: () => {
+        late.abort();
+        return true;
+      },
+    };
+    let fetched = 0;
+    const seenKey = () => {
+      fetched += 1;
+      return okKey();
+    };
+    assert.equal(await run(scripted(unsent, seenKey).fn, aborting), "cancelled");
+    assert.deepEqual([fetched, unsent.length], [0, 1]);
     // It locks before a retry: not even a key is fetched any more, but the first attempt may have been broadcast.
     locked = false;
     let keys = 0;
