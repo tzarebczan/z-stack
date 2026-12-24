@@ -255,6 +255,9 @@ impl AleoProver {
             }
             Ok(self.0.prove(authorization, fee, &ledger, &mut rand::rng())?.to_string())
         };
-        run().map_err(js)
+        let transaction = run();
+        // Tens of megabytes that only help within a proof.
+        aleo_accel::msm::forget_bases();
+        transaction.map_err(js)
     }
 }
