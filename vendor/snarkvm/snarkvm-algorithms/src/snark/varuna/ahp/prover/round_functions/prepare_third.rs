@@ -70,6 +70,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
             .zip_eq(first_round_batch_combiners.values())
             .zip_eq(matrices.values())
         {
+            crate::interrupt::check(); // Nothing else in this round does.
             let lagrange_time = timing_span!("Lagrange coefficients at alpha").entered();
             let l_at_alpha = circuit_specific_state.constraint_domain.evaluate_all_lagrange_coefficients(*alpha);
             drop(lagrange_time);
