@@ -2926,6 +2926,78 @@ index a0523be..54ef464 100644
 +        Ok((f_at_zero, lhs, g, a_poly_opt, b_poly_opt))
      }
  }
+diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/mod.rs b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/mod.rs
+index 6e1cfc2..ec15dd4 100644
+--- a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/mod.rs
++++ b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/mod.rs
+@@ -130,37 +130,8 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+ 
+                         Self::formatted_public_input_is_admissible(&padded_public_variables)?;
+ 
+-                        let eval_z_a_time = timing_span!("Evaluating z_A", circuit = %circuit.id, index = i).entered();
+-                        let z_a = circuit
+-                            .a
+-                            .iter()
+-                            .map(|row| {
+-                                inner_product(&padded_public_variables, &private_variables, row, num_public_variables)
+-                            })
+-                            .collect();
+-                        drop(eval_z_a_time);
+-
+-                        let eval_z_b_time = timing_span!("Evaluating z_B", circuit = %circuit.id, index = i).entered();
+-                        let z_b = circuit
+-                            .b
+-                            .iter()
+-                            .map(|row| {
+-                                inner_product(&padded_public_variables, &private_variables, row, num_public_variables)
+-                            })
+-                            .collect();
+-                        drop(eval_z_b_time);
+-
+-                        let eval_z_c_time = timing_span!("Evaluating z_C", circuit = %circuit.id, index = i).entered();
+-                        let z_c = circuit
+-                            .c
+-                            .iter()
+-                            .map(|row| {
+-                                inner_product(&padded_public_variables, &private_variables, row, num_public_variables)
+-                            })
+-                            .collect();
+-                        drop(eval_z_c_time);
+-
+-                        Ok(prover::Assignments::<F>(padded_public_variables, private_variables, z_a, z_b, z_c))
++                        // [z-stack] Defer z_a, z_b, z_c evaluation to SecondRound (computed on demand from z_evals).
++                        Ok(prover::Assignments::<F>(padded_public_variables, private_variables))
+                     })
+                     .collect::<Result<Vec<prover::Assignments<F>>, AHPError>>()?;
+                 Ok((*circuit, assignments))
+@@ -173,27 +144,6 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+     }
+ }
+ 
+-fn inner_product<F: PrimeField>(
+-    public_variables: &[F],
+-    private_variables: &[F],
+-    row: &[(F, usize)],
+-    num_public_variables: usize,
+-) -> F {
+-    let mut result = F::zero();
+-
+-    for &(ref coefficient, i) in row {
+-        // Fetch the variable.
+-        let variable = match i < num_public_variables {
+-            true => public_variables[i],
+-            false => private_variables[i - num_public_variables],
+-        };
+-
+-        result += if coefficient.is_one() { variable } else { variable * coefficient };
+-    }
+-
+-    result
+-}
+-
+ #[test]
+ fn check_division_by_vanishing_poly_preserve_sparseness() {
+     use crate::fft::{EvaluationDomain, Evaluations as EvaluationsOnDomain};
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/prepare_third.rs b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/prepare_third.rs
 index bd42474..6ba528f 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/prepare_third.rs
@@ -3176,7 +3248,7 @@ index bd42474..6ba528f 100644
              // Sanity check that we're collecting data from the same circuits.
              assert_eq!(circuit_a, circuit_b);
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/second.rs b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/second.rs
-index 4169c2a..2d18fc7 100644
+index 4169c2a..c150ff7 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/second.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/second.rs
 @@ -30,7 +30,7 @@ use crate::{
@@ -3188,15 +3260,182 @@ index 4169c2a..2d18fc7 100644
  
  use rayon::prelude::*;
  
-@@ -73,7 +73,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+@@ -73,49 +73,116 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
          state: &mut prover::State<F, SM>,
          batch_combiners: &BTreeMap<CircuitId, verifier::BatchCombiners<F>>,
      ) -> Result<DensePolynomial<F>> {
 -        let mut job_pool = ExecutionPool::with_capacity(state.circuit_specific_states.len());
-+        let mut job_pool = crate::LargeJobs::with_capacity(state.circuit_specific_states.len()); // [z-stack]
          let max_constraint_domain = state.max_constraint_domain;
  
-         for (circuit, circuit_specific_state) in state.circuit_specific_states.iter_mut() {
+-        for (circuit, circuit_specific_state) in state.circuit_specific_states.iter_mut() {
+-            let z_a = circuit_specific_state.z_a.take().unwrap();
+-            let z_b = circuit_specific_state.z_b.take().unwrap();
+-            let z_c = circuit_specific_state.z_c.take().unwrap();
++        // [z-stack] Evaluate (z_a, z_b, z_c) on demand from `z_evals` inside each rowcheck job.
++        // In low-memory mode, stream each instance directly into `h_sum` and drop it immediately
++        // instead of holding all N quotient polynomials (16-32 MiB each) simultaneously.
++        let compute_instance = |circuit: &Circuit<F, SM>,
++                                constraint_domain: EvaluationDomain<F>,
++                                num_public_variables: usize,
++                                ratio: usize,
++                                j: usize,
++                                instance_combiner: F,
++                                circuit_combiner: F,
++                                z_evals: &[F]|
++         -> Result<DensePolynomial<F>> {
++            let num_private = circuit.index_info.num_public_and_private_variables - num_public_variables;
++            let mut public_vars = Vec::with_capacity(num_public_variables);
++            let mut private_vars = Vec::with_capacity(num_private);
++            let ratio_mask = ratio - 1;
++            debug_assert!(ratio.is_power_of_two());
++            for (k, &v) in z_evals.iter().enumerate() {
++                if (k & ratio_mask) == 0 {
++                    public_vars.push(v);
++                } else if private_vars.len() < num_private {
++                    private_vars.push(v);
++                }
++            }
++            let eval_matrix = |matrix: &[Vec<(F, usize)>]| -> Vec<F> {
++                cfg_iter!(matrix)
++                    .map(|row| inner_product(&public_vars, &private_vars, row, num_public_variables))
++                    .collect()
++            };
++            let z_a = eval_matrix(&circuit.a);
++            let z_b = eval_matrix(&circuit.b);
++            let z_c = eval_matrix(&circuit.c);
++            drop(public_vars);
++            drop(private_vars);
+ 
++            // The quotient below assumes that the assignment satisfies every row.
++            let satisfied = cfg_iter!(z_a).zip_eq(&z_b).zip_eq(&z_c).all(|((a, b), c)| *a * b == *c);
++            ensure!(satisfied, "The assignment does not satisfy the circuit's constraints");
++
++            let za_label = witness_label(circuit.id, "z_a", j);
++            let zb_label = witness_label(circuit.id, "z_b", j);
++            let zc_label = witness_label(circuit.id, "z_c", j);
++            let z_a = Self::calculate_z_m(za_label, z_a, constraint_domain, circuit);
++            let z_b = Self::calculate_z_m(zb_label, z_b, constraint_domain, circuit);
++            let z_c = Self::calculate_z_m(zc_label, z_c, constraint_domain, circuit);
++            // Dividing `(v_H / v_H_i) * (H_i.size() / H.size())` by `v_H` leaves
++            // `H_i.size() / H.size()` on the quotient over `v_H_i`.
++            let scale = instance_combiner
++                * circuit_combiner
++                * constraint_domain.size_as_field_element
++                * max_constraint_domain.size_inv;
++            constraint_domain.divide_product_by_vanishing_poly(
++                Cow::Owned(z_a),
++                Cow::Owned(z_b),
++                &z_c,
++                scale,
++                &circuit.fft_precomputation,
++                &circuit.ifft_precomputation,
++            )
++        };
++
++        if crate::is_low_memory() {
++            let mut h_sum = DensePolynomial::zero();
++            for (circuit, circuit_specific_state) in state.circuit_specific_states.iter() {
++                let z_evals_list = circuit_specific_state.z_evals.as_ref().unwrap();
++                let circuit_combiner = batch_combiners[&circuit.id].circuit_combiner;
++                let instance_combiners = &batch_combiners[&circuit.id].instance_combiners;
++                let constraint_domain = circuit_specific_state.constraint_domain;
++                let num_public_variables = circuit_specific_state.input_domain.size();
++                let ratio = circuit_specific_state.variable_domain.size() / num_public_variables;
++
++                for (j, (&instance_combiner, z_evals)) in itertools::zip_eq(instance_combiners, z_evals_list).enumerate() {
++                    let poly = compute_instance(
++                        circuit,
++                        constraint_domain,
++                        num_public_variables,
++                        ratio,
++                        j,
++                        instance_combiner,
++                        circuit_combiner,
++                        z_evals,
++                    )?;
++                    h_sum += &poly;
++                }
++            }
++            return Ok(h_sum);
++        }
++
++        let mut job_pool = crate::LargeJobs::with_capacity(state.total_instances); // [z-stack]
++        for (circuit, circuit_specific_state) in state.circuit_specific_states.iter() {
++            let z_evals_list = circuit_specific_state.z_evals.as_ref().unwrap();
+             let circuit_combiner = batch_combiners[&circuit.id].circuit_combiner;
+-            let instance_combiners = batch_combiners[&circuit.id].instance_combiners.clone();
++            let instance_combiners = &batch_combiners[&circuit.id].instance_combiners;
+             let constraint_domain = circuit_specific_state.constraint_domain;
+-            let fft_precomputation = &circuit.fft_precomputation;
+-            let ifft_precomputation = &circuit.ifft_precomputation;
++            let num_public_variables = circuit_specific_state.input_domain.size();
++            let ratio = circuit_specific_state.variable_domain.size() / num_public_variables;
+ 
+-            let _circuit_id = &circuit.id; // seems like a compiler bug marks this as unused
+-
+-            for (j, (instance_combiner, z_a, z_b, z_c)) in
+-                itertools::izip!(instance_combiners, z_a, z_b, z_c).enumerate()
+-            {
++            for (j, (&instance_combiner, z_evals)) in itertools::zip_eq(instance_combiners, z_evals_list).enumerate() {
+                 job_pool.add_job(move || {
+-                    // The quotient below assumes that the assignment satisfies every row.
+-                    let satisfied = cfg_iter!(z_a).zip_eq(&z_b).zip_eq(&z_c).all(|((a, b), c)| *a * b == *c);
+-                    ensure!(satisfied, "The assignment does not satisfy the circuit's constraints");
+-
+-                    let za_label = witness_label(circuit.id, "z_a", j);
+-                    let zb_label = witness_label(circuit.id, "z_b", j);
+-                    let zc_label = witness_label(circuit.id, "z_c", j);
+-                    let z_a = Self::calculate_z_m(za_label, z_a, constraint_domain, circuit);
+-                    let z_b = Self::calculate_z_m(zb_label, z_b, constraint_domain, circuit);
+-                    let z_c = Self::calculate_z_m(zc_label, z_c, constraint_domain, circuit);
+-                    // Dividing `(v_H / v_H_i) * (H_i.size() / H.size())` by `v_H` leaves
+-                    // `H_i.size() / H.size()` on the quotient over `v_H_i`.
+-                    let scale = instance_combiner
+-                        * circuit_combiner
+-                        * constraint_domain.size_as_field_element
+-                        * max_constraint_domain.size_inv;
+-                    constraint_domain.divide_product_by_vanishing_poly(
+-                        Cow::Owned(z_a),
+-                        Cow::Owned(z_b),
+-                        &z_c,
+-                        scale,
+-                        fft_precomputation,
+-                        ifft_precomputation,
++                    compute_instance(
++                        circuit,
++                        constraint_domain,
++                        num_public_variables,
++                        ratio,
++                        j,
++                        instance_combiner,
++                        circuit_combiner,
++                        z_evals,
+                     )
+                 });
+             }
+@@ -162,3 +229,22 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+         poly
+     }
+ }
++
++/// [z-stack] Sparse matrix row inner product against public & private variables.
++#[inline]
++fn inner_product<F: PrimeField>(
++    public_variables: &[F],
++    private_variables: &[F],
++    row: &[(F, usize)],
++    num_public_variables: usize,
++) -> F {
++    let mut result = F::zero();
++    for &(ref coefficient, i) in row {
++        let variable = match i < num_public_variables {
++            true => public_variables[i],
++            false => private_variables[i - num_public_variables],
++        };
++        result += if coefficient.is_one() { variable } else { variable * coefficient };
++    }
++    result
++}
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/third.rs b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/third.rs
 index d62364e..21d2dfc 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/third.rs
@@ -3712,10 +3951,27 @@ index d62364e..21d2dfc 100644
  
      fn calculate_lineval_sumcheck_instance_witness_polys(
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/prover/state.rs b/snarkvm-algorithms/src/snark/varuna/ahp/prover/state.rs
-index 4f36848..0581af6 100644
+index 4f36848..3a4cfc4 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/prover/state.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/ahp/prover/state.rs
-@@ -63,9 +63,21 @@ pub struct CircuitSpecificState<F: PrimeField> {
+@@ -46,26 +46,26 @@ pub struct CircuitSpecificState<F: PrimeField> {
+     /// to the batch size.
+     pub(super) private_variables: Vec<Vec<F>>,
+ 
+-    /// The list of `A_i * z_i_j` vectors for each instance `j` in the batch.
+-    /// The length of this list must be equal to the batch size.
+-    pub(super) z_a: Option<Vec<Vec<F>>>,
+-
+-    /// The list of `B_i * z_i_j` vectors for each instance `j` in the batch.
+-    /// The length of this list must be equal to the batch size.
+-    pub(super) z_b: Option<Vec<Vec<F>>>,
+-
+-    /// The list of `C_i * z_i_j` vectors for each instance `j` in the batch.
+-    /// The length of this list must be equal to the batch size.
+-    pub(super) z_c: Option<Vec<Vec<F>>>,
+-
+     /// A list of polynomials (`\tilde{x}_{i, j}(X)` in the Varuna spec)
+     /// corresponding to the interpolation of the public input `x_{i, j}`. The
      /// length of this list must be equal to the batch size.
      pub(super) x_polys: Vec<DensePolynomial<F>>,
  
@@ -3737,10 +3993,57 @@ index 4f36848..0581af6 100644
      /// Intermediary polynomials of the matrix sumcheck.
      pub(in crate::snark) a_polys: Option<[LabeledPolynomial<F>; 3]>,
  
-@@ -175,7 +187,10 @@ impl<'a, F: PrimeField, SM: SNARKMode> State<'a, F, SM> {
-                     z_a: Some(z_as),
-                     z_b: Some(z_bs),
-                     z_c: Some(z_cs),
+@@ -97,21 +97,11 @@ pub struct State<'a, F: PrimeField, SM: SNARKMode> {
+ type PaddedPubInputs<F> = Vec<F>;
+ /// The private inputs for a single instance.
+ type PrivateInputs<F> = Vec<F>;
+-/// The vector `z_i_j * A_i` for a single instance.
+-type Za<F> = Vec<F>;
+-/// The vector `z_i_j * B_i` for a single instance.
+-type Zb<F> = Vec<F>;
+-/// The vector `z_i_j * C_i` for a single instance.
+-type Zc<F> = Vec<F>;
+ 
+ /// Assignments for a single instance.
+-pub(super) struct Assignments<F>(
+-    pub(super) PaddedPubInputs<F>,
+-    pub(super) PrivateInputs<F>,
+-    pub(super) Za<F>,
+-    pub(super) Zb<F>,
+-    pub(super) Zc<F>,
+-);
++/// [z-stack] `z_a`, `z_b`, `z_c` are computed on demand in `SecondRound` from `z_evals`
++/// so multi-instance batches do not keep 3 × N constraint-domain vectors alive across Round 1 + KZG.
++pub(super) struct Assignments<F>(pub(super) PaddedPubInputs<F>, pub(super) PrivateInputs<F>);
+ 
+ impl<'a, F: PrimeField, SM: SNARKMode> State<'a, F, SM> {
+     pub(super) fn initialize(
+@@ -143,17 +133,11 @@ impl<'a, F: PrimeField, SM: SNARKMode> State<'a, F, SM> {
+                 let batch_size = variable_assignments.len();
+                 total_instances =
+                     total_instances.checked_add(batch_size).ok_or_else(|| anyhow!("Batch size too large"))?;
+-                let mut z_as = Vec::with_capacity(batch_size);
+-                let mut z_bs = Vec::with_capacity(batch_size);
+-                let mut z_cs = Vec::with_capacity(batch_size);
+                 let mut x_polys = Vec::with_capacity(batch_size);
+                 let mut padded_public_variables = Vec::with_capacity(batch_size);
+                 let mut private_variables = Vec::with_capacity(batch_size);
+ 
+-                for Assignments(padded_public_input, private_input, z_a, z_b, z_c) in variable_assignments {
+-                    z_as.push(z_a);
+-                    z_bs.push(z_b);
+-                    z_cs.push(z_c);
++                for Assignments(padded_public_input, private_input) in variable_assignments {
+                     let x_poly = EvaluationsOnDomain::from_vec_and_domain(padded_public_input.clone(), input_domain)
+                         .interpolate();
+                     x_polys.push(x_poly);
+@@ -172,10 +156,10 @@ impl<'a, F: PrimeField, SM: SNARKMode> State<'a, F, SM> {
+                     padded_public_variables,
+                     x_polys,
+                     private_variables,
+-                    z_a: Some(z_as),
+-                    z_b: Some(z_bs),
+-                    z_c: Some(z_cs),
 +                    z_evals: None,
                      z_m_at_alpha_polys: None,
 +                    m_at_alpha_evals: None,
@@ -3814,7 +4117,7 @@ index 4a7cd08..e00a1ac 100644
  pub use data_structures::*;
  
 diff --git a/snarkvm-algorithms/src/snark/varuna/varuna.rs b/snarkvm-algorithms/src/snark/varuna/varuna.rs
-index 62a293f..15c2ae8 100644
+index 62a293f..99d31a1 100644
 --- a/snarkvm-algorithms/src/snark/varuna/varuna.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/varuna.rs
 @@ -86,7 +86,9 @@ impl<E: PairingEngine, FS: AlgebraicSponge<E::Fq, 2>, SM: SNARKMode> VarunaSNARK
@@ -3857,19 +4160,20 @@ index 62a293f..15c2ae8 100644
          if state.index_info != verifying_key.circuit_info {
              bail!("Circuit info mismatch, expected {:?}, got {:?}", verifying_key.circuit_info, state.index_info);
          }
-@@ -416,7 +431,11 @@ where
+@@ -444,8 +459,12 @@ where
          // --------------------------------------------------------------------
-         // First round
+         // Second round
  
--        let prover_state = AHPForR1CS::<_, SM>::prover_first_round(prover_state, zk_rng)?;
-+        let mut prover_state = AHPForR1CS::<_, SM>::prover_first_round(prover_state, zk_rng)?;
-+        // [z-stack] Only the third round of later versions takes these.
+-        let (second_oracles, prover_state) =
++        let (second_oracles, mut prover_state) =
+             AHPForR1CS::<_, SM>::prover_second_round(&verifier_first_message, prover_state, zk_rng)?;
++        // [z-stack] SecondRound reads `z_evals` to evaluate z_a/z_b/z_c; V1 does not need them after that.
 +        if varuna_version == VarunaVersion::V1 {
 +            prover_state.circuit_specific_states.values_mut().for_each(|state| state.z_evals = None);
 +        }
  
-         let (first_commitments, first_commitment_randomnesses) = {
-             let _first_round_comm_time = timing_span!("Committing to first round polys").entered();
+         let (second_commitments, second_commitment_randomnesses) = {
+             let _second_round_comm_time = timing_span!("Committing to second round polys").entered();
 @@ -470,12 +489,13 @@ where
              match varuna_version {
                  VarunaVersion::V1 => (None, prover_state, None, verifier_state),

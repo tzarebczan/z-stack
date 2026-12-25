@@ -1,14 +1,19 @@
 use anyhow::{Context, Result, ensure};
 use rand::CryptoRng;
+use rayon::prelude::*;
 use serde::Serialize;
-use snarkvm_algorithms::snark::varuna::{CircuitVerifyingKey, VarunaHidingMode, known_keys};
+use snarkvm_algorithms::{
+    r1cs::{ConstraintSynthesizer, ConstraintSystem, SynthesisError},
+    snark::varuna::{CircuitVerifyingKey, VarunaHidingMode, VarunaSNARK, known_keys},
+    traits::SNARK,
+};
 use snarkvm_circuit::{AleoV0, Assignment};
 use snarkvm_console::{
     account::PrivateKey,
-    network::{ConsensusVersion, MainnetV0, Network, prelude::*, varuna_version_from_consensus},
+    network::{ConsensusVersion, FiatShamir, MainnetV0, Network, prelude::*, varuna_version_from_consensus},
     program::{
         Identifier, InputID, Locator, Plaintext, ProgramID, Record, StatePath, TRANSACTION_DEPTH, TRANSITION_DEPTH,
-        TransactionLeaf, TransitionLeaf,
+        TransactionLeaf, TransitionLeaf, TransitionPath,
     },
     types::{Field, Group},
 };
@@ -16,16 +21,82 @@ use snarkvm_curves::bls12_377::G1Affine;
 use snarkvm_ledger_block::{Execution, Fee, Transaction, Transition};
 use snarkvm_parameters::mainnet::PowersFile;
 use snarkvm_synthesizer_process::{
-    Authorization, InclusionAssignment, InclusionVersion, Process, Trace, execution_cost_for_authorization,
+    Authorization, InclusionAssignment, InclusionVersion, Process, execution_cost_for_authorization,
 };
 use snarkvm_synthesizer_program::{Program, StackTrait as _};
 use snarkvm_synthesizer_snark::{Proof, ProvingKey, UniversalSRS, VerifyingKey};
-use std::{collections::HashMap, str::FromStr};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    ops::Deref,
+    str::FromStr,
+};
 
 /// The network this build proves for.
 pub type N = MainnetV0;
 type A = AleoV0;
 type StateRoot = <N as Network>::StateRoot;
+type Fr = <N as Environment>::Field;
+type Varuna = VarunaSNARK<<N as Environment>::PairingCurve, FiatShamir<N>, VarunaHidingMode>;
+
+/// Compact prover-only witness extracted from an [`Assignment`].
+///
+/// Varuna's prover constraint system (`prover::ConstraintSystem`) only records public/private variable
+/// assignments and the constraint count — it never reads the R1CS constraint trees stored in
+/// `Assignment::constraints`, which dominate memory (~150-200 MiB per inclusion instance). Extracting
+/// only the witness values lets us drop each full `Assignment` immediately before `prove_batch`.
+struct WitnessOnly {
+    public: Vec<Fr>,
+    private: Vec<Fr>,
+    num_constraints: usize,
+}
+
+impl WitnessOnly {
+    fn from_assignment(assignment: &Assignment<Fr>) -> Self {
+        let public = assignment
+            .public_inputs()
+            .iter()
+            .skip(1)
+            .enumerate()
+            .map(|(i, variable)| {
+                let (index, value) = variable.index_value();
+                assert_eq!((i + 1) as u64, index, "Public vars must be in lexicographic order");
+                value
+            })
+            .collect();
+        let private = assignment
+            .private_inputs()
+            .iter()
+            .enumerate()
+            .map(|(i, variable)| {
+                let (index, value) = variable.index_value();
+                assert_eq!(i as u64, index, "Private vars must be in lexicographic order");
+                value
+            })
+            .collect();
+        Self { public, private, num_constraints: assignment.num_constraints() as usize }
+    }
+}
+
+impl ConstraintSynthesizer<Fr> for WitnessOnly {
+    fn generate_constraints<CS: ConstraintSystem<Fr>>(
+        &self,
+        cs: &mut CS,
+    ) -> std::result::Result<(), SynthesisError> {
+        assert_eq!(1, cs.num_public_variables());
+        assert_eq!(0, cs.num_private_variables());
+        assert_eq!(0, cs.num_constraints());
+        for &value in &self.public {
+            cs.alloc_input(|| "", || Ok(value))?;
+        }
+        for &value in &self.private {
+            cs.alloc(|| "", || Ok(value))?;
+        }
+        for _ in 0..self.num_constraints {
+            cs.enforce(|| "", |lc| lc, |lc| lc, |lc| lc);
+        }
+        Ok(())
+    }
+}
 
 /// The largest circuit that this proves, by [`Prover::setup_exponent`].
 pub const MAX_EXPONENT: u32 = 19;
@@ -47,14 +118,15 @@ pub struct Quote {
     pub execution_id: String,
     /// The least the network accepts as a fee.
     pub microcredits: u64,
-    /// The commitments of the spent records, which need state paths.
+    /// The commitments of the global spent records, which need ledger state paths (excluding intermediate records
+    /// created by earlier transitions in the same transaction).
     pub commitments: Vec<String>,
 }
 
 /// What a proof needs from the ledger.
 pub struct Ledger {
     pub height: u32,
-    /// Used when no input is a record; otherwise the paths name the root.
+    /// Used when no input is a global record; otherwise the paths name the root.
     pub state_root: Option<StateRoot>,
     /// Paths for the commitments of the spent records.
     pub paths: Vec<StatePath<N>>,
@@ -185,7 +257,22 @@ impl Prover {
     pub fn quote(&self, authorization: &Authorization<N>, height: u32) -> Result<Quote> {
         let consensus = N::CONSENSUS_VERSION(height)?;
         let (microcredits, _) = execution_cost_for_authorization(&self.process, authorization, consensus)?;
-        let commitments = spends(authorization).into_values().map(|(commitment, _)| commitment.to_string()).collect();
+        let spends = spends(authorization);
+        let mut local_outputs = HashSet::new();
+        let mut commitments = Vec::new();
+        for transition in authorization.transitions().values() {
+            for serial_number in transition.serial_numbers() {
+                let &(commitment, _) = spends.get(serial_number).context("A spent record was not requested")?;
+                if !local_outputs.contains(&commitment) {
+                    commitments.push(commitment.to_string());
+                }
+            }
+            for output in transition.outputs() {
+                if let Some(commitment) = output.commitment() {
+                    local_outputs.insert(*commitment);
+                }
+            }
+        }
         Ok(Quote { execution_id: authorization.to_execution_id()?.to_string(), microcredits, commitments })
     }
 
@@ -265,14 +352,69 @@ impl Prover {
         let transitions = trace.transitions().to_vec();
         let (inclusions, root) = inclusions(&transitions, &spends, ledger)?;
 
-        let mut tasks: Vec<_> = trace.transition_tasks().values().cloned().collect();
+        let mut tasks: Vec<(ProvingKey<N>, Vec<WitnessOnly>)> = trace
+            .transition_tasks()
+            .values()
+            .map(|(key, assignments)| {
+                let witnesses = assignments.iter().map(WitnessOnly::from_assignment).collect();
+                (key.clone(), witnesses)
+            })
+            .collect();
         drop(trace);
         if !inclusions.is_empty() {
-            let assignments = inclusions.iter().map(|i| i.to_circuit_assignment::<A>()).collect::<Result<Vec<_>>>()?;
-            tasks.push((self.inclusion_key(&assignments[0])?, assignments));
+            let mut witness_inclusions = Vec::with_capacity(inclusions.len());
+            let mut rest = inclusions.as_slice();
+            if self.inclusion.is_none() {
+                let first = inclusions[0].to_circuit_assignment::<A>()?;
+                self.inclusion_key(&first)?;
+                witness_inclusions.push(WitnessOnly::from_assignment(&first));
+                drop(first);
+                rest = &inclusions[1..];
+            }
+            let key = self.inclusion.clone().expect("inclusion key initialized above");
+            if rest.len() <= 1 {
+                for inclusion in rest {
+                    let assignment = inclusion.to_circuit_assignment::<A>()?;
+                    witness_inclusions.push(WitnessOnly::from_assignment(&assignment));
+                }
+            } else {
+                // Bounded parallelism: each worker holds one temporary Assignment (~160 MiB)
+                // and drops it immediately after extracting the ~6 MiB WitnessOnly.
+                // During inclusion synthesis Varuna hasn't started yet, so 2 workers in lowMem
+                // (~320 MiB transient) stays well below the later Varuna peak while halving synthesis time.
+                let chunk_size = if snarkvm_algorithms::is_low_memory() { 2 } else { 4 };
+                for chunk in rest.chunks(chunk_size) {
+                    let built = chunk
+                        .par_iter()
+                        .map(|inclusion| {
+                            let assignment = inclusion.to_circuit_assignment::<A>()?;
+                            Ok(WitnessOnly::from_assignment(&assignment))
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    witness_inclusions.extend(built);
+                }
+            }
+            tasks.push((key, witness_inclusions));
         }
+
+        let num_instances: usize = tasks.iter().map(|(_, witnesses)| witnesses.len()).sum();
+        ensure!(
+            num_instances <= N::MAX_BATCH_PROOF_INSTANCES,
+            "Total proof instances ({num_instances}) exceed the maximum allowed ({})",
+            N::MAX_BATCH_PROOF_INSTANCES
+        );
+        let instances: BTreeMap<_, _> = tasks.iter().map(|(key, witnesses)| (key.deref(), witnesses.as_slice())).collect();
+        ensure!(instances.len() == tasks.len(), "Incorrect number of proving keys for batch proof");
+
         let version = varuna_version_from_consensus(consensus);
-        let (root, proof) = Trace::prove_batch::<A, _>(&locator, version, tasks, &[], &[], root, rng)?;
+        let _ = locator;
+        let proof = Proof::new(Varuna::prove_batch(
+            N::varuna_universal_prover(),
+            N::varuna_fs_parameters(),
+            version,
+            &instances,
+            rng,
+        )?);
         Ok((transitions, proof, root))
     }
 
@@ -330,38 +472,81 @@ fn inclusions(
     spends: &HashMap<Field<N>, (Field<N>, Group<N>)>,
     ledger: &Ledger,
 ) -> Result<(Vec<InclusionAssignment<N>>, StateRoot)> {
+    Transaction::<N>::check_execution_size(transitions.len())?;
     let root = match ledger.paths.first() {
         Some(path) => path.global_state_root(),
         None => ledger.state_root.context("The transaction needs a state root")?,
     };
+    ensure!(*root != Field::zero(), "The global state root must not be zero");
     ensure!(ledger.paths.iter().all(|path| path.global_state_root() == root), "The state paths have different roots");
     let mut paths: HashMap<_, _> = ledger.paths.iter().map(|path| (path.transition_leaf().id(), path)).collect();
+    let mut output_commitments: HashMap<
+        Field<N>,
+        (TransactionLeaf<N>, Field<N>, Field<N>, TransitionPath<N>, TransitionLeaf<N>),
+    > = HashMap::new();
 
     let mut assignments = vec![];
     let mut tree = N::merkle_tree_bhp::<TRANSACTION_DEPTH>(&[])?;
     for (index, transition) in transitions.iter().enumerate() {
         for serial_number in transition.serial_numbers() {
             let &(commitment, gamma) = spends.get(serial_number).context("A spent record was not requested")?;
-            let path = paths.remove(&commitment).with_context(|| format!("Missing the state path of {commitment}"))?;
+            let local_root: <N as Network>::TransactionID = (*tree.root()).into();
+            let (path, is_global) = match output_commitments.get(&commitment) {
+                Some((transaction_leaf, transition_root, tcm, transition_path, transition_leaf)) => {
+                    let transaction_path =
+                        tree.prove(transaction_leaf.index() as usize, &transaction_leaf.to_bits_le())?;
+                    let local_path = StatePath::new_local(
+                        root,
+                        local_root,
+                        transaction_path,
+                        *transaction_leaf,
+                        *transition_root,
+                        *tcm,
+                        transition_path.clone(),
+                        *transition_leaf,
+                    )?;
+                    (local_path, false)
+                }
+                None => {
+                    let global_path = paths
+                        .remove(&commitment)
+                        .with_context(|| format!("Missing the state path of {commitment}"))?;
+                    (global_path.clone(), true)
+                }
+            };
             // Null for programs other than `credits.aleo`, whose records had to be upgraded.
             let (reached, height) = match transition.is_credits() {
                 true => (!transition.is_upgrade(), N::INCLUSION_UPGRADE_HEIGHT()?.saturating_add(1)),
                 false => (true, 0),
             };
-            let local_root = (*tree.root()).into();
             assignments.push(InclusionAssignment::new(
-                path.clone(),
+                path,
                 commitment,
                 gamma,
                 *serial_number,
                 reached,
                 height,
                 local_root,
-                true,
+                is_global,
             ));
         }
-        let leaf = TransactionLeaf::<N>::new_execution(u16::try_from(index)?, **transition.id());
-        tree.append(&[leaf.to_bits_le()])?;
+        let transaction_leaf = TransactionLeaf::<N>::new_execution(u16::try_from(index)?, **transition.id());
+        if !transition.outputs().is_empty() {
+            let transition_root = transition.to_root()?;
+            let tcm = *transition.tcm();
+            for (output_offset, output) in transition.outputs().iter().enumerate() {
+                if let Some(commitment) = output.commitment() {
+                    let output_index = u8::try_from(transition.inputs().len().saturating_add(output_offset))?;
+                    let transition_leaf = output.to_transition_leaf(output_index);
+                    let transition_path = transition.to_path(&transition_leaf)?;
+                    output_commitments.insert(
+                        *commitment,
+                        (transaction_leaf, transition_root, tcm, transition_path, transition_leaf),
+                    );
+                }
+            }
+        }
+        tree.append(&[transaction_leaf.to_bits_le()])?;
     }
     Ok((assignments, root))
 }

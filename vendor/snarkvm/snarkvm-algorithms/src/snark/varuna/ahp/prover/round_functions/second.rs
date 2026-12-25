@@ -73,49 +73,116 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         state: &mut prover::State<F, SM>,
         batch_combiners: &BTreeMap<CircuitId, verifier::BatchCombiners<F>>,
     ) -> Result<DensePolynomial<F>> {
-        let mut job_pool = crate::LargeJobs::with_capacity(state.circuit_specific_states.len()); // [z-stack]
         let max_constraint_domain = state.max_constraint_domain;
 
-        for (circuit, circuit_specific_state) in state.circuit_specific_states.iter_mut() {
-            let z_a = circuit_specific_state.z_a.take().unwrap();
-            let z_b = circuit_specific_state.z_b.take().unwrap();
-            let z_c = circuit_specific_state.z_c.take().unwrap();
+        // [z-stack] Evaluate (z_a, z_b, z_c) on demand from `z_evals` inside each rowcheck job.
+        // In low-memory mode, stream each instance directly into `h_sum` and drop it immediately
+        // instead of holding all N quotient polynomials (16-32 MiB each) simultaneously.
+        let compute_instance = |circuit: &Circuit<F, SM>,
+                                constraint_domain: EvaluationDomain<F>,
+                                num_public_variables: usize,
+                                ratio: usize,
+                                j: usize,
+                                instance_combiner: F,
+                                circuit_combiner: F,
+                                z_evals: &[F]|
+         -> Result<DensePolynomial<F>> {
+            let num_private = circuit.index_info.num_public_and_private_variables - num_public_variables;
+            let mut public_vars = Vec::with_capacity(num_public_variables);
+            let mut private_vars = Vec::with_capacity(num_private);
+            let ratio_mask = ratio - 1;
+            debug_assert!(ratio.is_power_of_two());
+            for (k, &v) in z_evals.iter().enumerate() {
+                if (k & ratio_mask) == 0 {
+                    public_vars.push(v);
+                } else if private_vars.len() < num_private {
+                    private_vars.push(v);
+                }
+            }
+            let eval_matrix = |matrix: &[Vec<(F, usize)>]| -> Vec<F> {
+                cfg_iter!(matrix)
+                    .map(|row| inner_product(&public_vars, &private_vars, row, num_public_variables))
+                    .collect()
+            };
+            let z_a = eval_matrix(&circuit.a);
+            let z_b = eval_matrix(&circuit.b);
+            let z_c = eval_matrix(&circuit.c);
+            drop(public_vars);
+            drop(private_vars);
 
+            // The quotient below assumes that the assignment satisfies every row.
+            let satisfied = cfg_iter!(z_a).zip_eq(&z_b).zip_eq(&z_c).all(|((a, b), c)| *a * b == *c);
+            ensure!(satisfied, "The assignment does not satisfy the circuit's constraints");
+
+            let za_label = witness_label(circuit.id, "z_a", j);
+            let zb_label = witness_label(circuit.id, "z_b", j);
+            let zc_label = witness_label(circuit.id, "z_c", j);
+            let z_a = Self::calculate_z_m(za_label, z_a, constraint_domain, circuit);
+            let z_b = Self::calculate_z_m(zb_label, z_b, constraint_domain, circuit);
+            let z_c = Self::calculate_z_m(zc_label, z_c, constraint_domain, circuit);
+            // Dividing `(v_H / v_H_i) * (H_i.size() / H.size())` by `v_H` leaves
+            // `H_i.size() / H.size()` on the quotient over `v_H_i`.
+            let scale = instance_combiner
+                * circuit_combiner
+                * constraint_domain.size_as_field_element
+                * max_constraint_domain.size_inv;
+            constraint_domain.divide_product_by_vanishing_poly(
+                Cow::Owned(z_a),
+                Cow::Owned(z_b),
+                &z_c,
+                scale,
+                &circuit.fft_precomputation,
+                &circuit.ifft_precomputation,
+            )
+        };
+
+        if crate::is_low_memory() {
+            let mut h_sum = DensePolynomial::zero();
+            for (circuit, circuit_specific_state) in state.circuit_specific_states.iter() {
+                let z_evals_list = circuit_specific_state.z_evals.as_ref().unwrap();
+                let circuit_combiner = batch_combiners[&circuit.id].circuit_combiner;
+                let instance_combiners = &batch_combiners[&circuit.id].instance_combiners;
+                let constraint_domain = circuit_specific_state.constraint_domain;
+                let num_public_variables = circuit_specific_state.input_domain.size();
+                let ratio = circuit_specific_state.variable_domain.size() / num_public_variables;
+
+                for (j, (&instance_combiner, z_evals)) in itertools::zip_eq(instance_combiners, z_evals_list).enumerate() {
+                    let poly = compute_instance(
+                        circuit,
+                        constraint_domain,
+                        num_public_variables,
+                        ratio,
+                        j,
+                        instance_combiner,
+                        circuit_combiner,
+                        z_evals,
+                    )?;
+                    h_sum += &poly;
+                }
+            }
+            return Ok(h_sum);
+        }
+
+        let mut job_pool = crate::LargeJobs::with_capacity(state.total_instances); // [z-stack]
+        for (circuit, circuit_specific_state) in state.circuit_specific_states.iter() {
+            let z_evals_list = circuit_specific_state.z_evals.as_ref().unwrap();
             let circuit_combiner = batch_combiners[&circuit.id].circuit_combiner;
-            let instance_combiners = batch_combiners[&circuit.id].instance_combiners.clone();
+            let instance_combiners = &batch_combiners[&circuit.id].instance_combiners;
             let constraint_domain = circuit_specific_state.constraint_domain;
-            let fft_precomputation = &circuit.fft_precomputation;
-            let ifft_precomputation = &circuit.ifft_precomputation;
+            let num_public_variables = circuit_specific_state.input_domain.size();
+            let ratio = circuit_specific_state.variable_domain.size() / num_public_variables;
 
-            let _circuit_id = &circuit.id; // seems like a compiler bug marks this as unused
-
-            for (j, (instance_combiner, z_a, z_b, z_c)) in
-                itertools::izip!(instance_combiners, z_a, z_b, z_c).enumerate()
-            {
+            for (j, (&instance_combiner, z_evals)) in itertools::zip_eq(instance_combiners, z_evals_list).enumerate() {
                 job_pool.add_job(move || {
-                    // The quotient below assumes that the assignment satisfies every row.
-                    let satisfied = cfg_iter!(z_a).zip_eq(&z_b).zip_eq(&z_c).all(|((a, b), c)| *a * b == *c);
-                    ensure!(satisfied, "The assignment does not satisfy the circuit's constraints");
-
-                    let za_label = witness_label(circuit.id, "z_a", j);
-                    let zb_label = witness_label(circuit.id, "z_b", j);
-                    let zc_label = witness_label(circuit.id, "z_c", j);
-                    let z_a = Self::calculate_z_m(za_label, z_a, constraint_domain, circuit);
-                    let z_b = Self::calculate_z_m(zb_label, z_b, constraint_domain, circuit);
-                    let z_c = Self::calculate_z_m(zc_label, z_c, constraint_domain, circuit);
-                    // Dividing `(v_H / v_H_i) * (H_i.size() / H.size())` by `v_H` leaves
-                    // `H_i.size() / H.size()` on the quotient over `v_H_i`.
-                    let scale = instance_combiner
-                        * circuit_combiner
-                        * constraint_domain.size_as_field_element
-                        * max_constraint_domain.size_inv;
-                    constraint_domain.divide_product_by_vanishing_poly(
-                        Cow::Owned(z_a),
-                        Cow::Owned(z_b),
-                        &z_c,
-                        scale,
-                        fft_precomputation,
-                        ifft_precomputation,
+                    compute_instance(
+                        circuit,
+                        constraint_domain,
+                        num_public_variables,
+                        ratio,
+                        j,
+                        instance_combiner,
+                        circuit_combiner,
+                        z_evals,
                     )
                 });
             }
@@ -161,4 +228,23 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
 
         poly
     }
+}
+
+/// [z-stack] Sparse matrix row inner product against public & private variables.
+#[inline]
+fn inner_product<F: PrimeField>(
+    public_variables: &[F],
+    private_variables: &[F],
+    row: &[(F, usize)],
+    num_public_variables: usize,
+) -> F {
+    let mut result = F::zero();
+    for &(ref coefficient, i) in row {
+        let variable = match i < num_public_variables {
+            true => public_variables[i],
+            false => private_variables[i - num_public_variables],
+        };
+        result += if coefficient.is_one() { variable } else { variable * coefficient };
+    }
+    result
 }
