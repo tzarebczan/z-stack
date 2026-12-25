@@ -1,11 +1,11 @@
 import { assertValidAleoAddress, type AleoDerivedAccount } from "./account";
 import {
   buildJoinSchedule,
+  dedupeUsdcxRecords,
   DEFAULT_MAX_JOIN_RECORDS,
-  DELEGATED_MAX_JOIN_BATCH,
   estimatedSelfConsolidationFee,
-  LOCAL_MAX_JOIN_BATCH,
   planUsdcxTransfer,
+  resolveJoinMaxBatchSize,
   waitForUsdcxJoinOutput,
   type ConsolidateUsdcxResult,
   type UsdcxJoinStepHooks,
@@ -279,9 +279,12 @@ async function executeDelegatedProgram(options: ProgramCall): Promise<string> {
   const bareRpcUrl = network.rpcUrl.replace(/\/+$/, "").replace(/\/(mainnet|testnet)$/, "");
   const proverUrl = networkEndpoint(network.proverUrl, network.name);
 
-  if (signal?.aborted) {
-    throw new AleoError("cancelled");
-  }
+  const checkCancelled = () => {
+    if (signal?.aborted || options.maySubmit?.() === false) {
+      throw new AleoError("cancelled");
+    }
+  };
+  checkCancelled();
 
   const keyProvider = sdk.AleoKeyProvider ? new sdk.AleoKeyProvider() : undefined;
   keyProvider?.useCache(true);
@@ -315,13 +318,9 @@ async function executeDelegatedProgram(options: ProgramCall): Promise<string> {
     sdkAccount.free?.();
   }
 
-  if (signal?.aborted) {
-    throw new AleoError("cancelled");
-  }
+  checkCancelled();
   await beforeSubmit?.({});
-  if (signal?.aborted) {
-    throw new AleoError("cancelled");
-  }
+  checkCancelled();
 
   onProgress?.({ stage: "broadcasting" });
   const fetchFn: ProverTransport =
@@ -491,6 +490,15 @@ async function runConsolidationChain(options: {
   const checkCancelled = () => {
     if (signal?.aborted || maySubmit?.() === false) throw new AleoError("cancelled");
   };
+  const emitProgress = onProgress
+    ? (progress: UsdcxTransferProgress) => {
+        try {
+          onProgress(progress);
+        } catch {
+          // Never let a UI progress callback failure mask an already-broadcast join.
+        }
+      }
+    : undefined;
 
   let pool: AleoUsdcxTokenRecord[] = [...options.records];
   const transactionIds: string[] = [];
@@ -552,7 +560,7 @@ async function runConsolidationChain(options: {
           : undefined,
         maySubmit,
         fetch: proverFetch,
-        onProgress: onProgress ? (p) => onProgress({ ...p, step }) : undefined,
+        onProgress: emitProgress ? (p) => emitProgress({ ...p, step }) : undefined,
       });
 
       transactionIds.push(txId);
@@ -565,7 +573,7 @@ async function runConsolidationChain(options: {
       });
 
       checkCancelled();
-      onProgress?.({ stage: "confirming", transactionId: txId, step });
+      emitProgress?.({ stage: "confirming", transactionId: txId, step });
       const outputRecord = await waitForUsdcxJoinOutput({
         sdk,
         rpc,
@@ -600,8 +608,10 @@ async function runConsolidationChain(options: {
 /**
  * Executes an ARC-22 USDCx transfer, proven by Provable (+ FeeMaster by default) or, with `local`, on this device.
  *
- * When `mode` is `"private"` or `"unshield"` and no single record covers `amount`, automatically
- * consolidates the minimal subset of records first unless `autoConsolidate` is `false`.
+ * When `mode` is `"private"` or `"unshield"` and no single record covers `amount`, pass
+ * `autoConsolidate: true` (ideally with `onJoinStep` for durable journaling) to automatically
+ * consolidate the minimal subset of records first; by default (`false`) this throws
+ * `AleoError("record_fragmented")`.
  *
  * Supported modes:
  * - `"private"`: `transfer_private(recipient, amount, tokenRecord, complianceProof)`
@@ -620,7 +630,7 @@ export async function executeUsdcxTransfer(options: {
   useFeeMaster?: boolean;
   /** Proves on this device instead, and says who pays the fee. */
   local?: AleoLocalProving;
-  /** Automatically consolidate multiple private records when no single record covers `amount` (default `true`). */
+  /** Opt-in: automatically consolidate multiple private records when no single record covers `amount` (default `false`). */
   autoConsolidate?: boolean;
   /** Maximum records combined automatically for one transfer (default `16`). */
   maxJoinRecords?: number;
@@ -709,19 +719,20 @@ export async function executeUsdcxTransfer(options: {
     }
 
     let chosen: AleoUsdcxTokenRecord;
-    if (options.autoConsolidate === false) {
+    if (options.autoConsolidate !== true) {
+      const uniqueRecords = dedupeUsdcxRecords(records);
       const excluded = new Set(options.excludeRecordKeys ?? []);
       const usable = excluded.size
-        ? records.filter((record) => !excluded.has(usdcxRecordKey(record)))
-        : records;
+        ? uniqueRecords.filter((record) => !excluded.has(usdcxRecordKey(record)))
+        : uniqueRecords;
       try {
         chosen = selectUsdcxRecord(usable, amount);
       } catch (error) {
         // Distinguish "you cannot afford this" from "the record that would cover it is
         // still in flight", so the UI can ask the user to wait instead of to consolidate.
-        if (usable.length !== records.length) {
+        if (usable.length !== uniqueRecords.length) {
           try {
-            selectUsdcxRecord(records, amount);
+            selectUsdcxRecord(uniqueRecords, amount);
           } catch {
             throw error;
           }
@@ -733,6 +744,7 @@ export async function executeUsdcxTransfer(options: {
       const plan = planUsdcxTransfer(records, amount, {
         local: Boolean(options.local),
         maxBatchSize: options.maxBatchSize,
+        localPrograms: options.local?.programs,
         maxJoinRecords: options.maxJoinRecords,
         excludeRecordKeys: options.excludeRecordKeys,
         usdcxProgram: network.usdcxProgram,
@@ -742,10 +754,13 @@ export async function executeUsdcxTransfer(options: {
         chosen = plan.records[0]!;
       } else {
         // Check total self-paid ALEO balance up front before burning any fee on joins.
-        if (options.local?.feePayer.kind === "self") {
+        const selfPaid = options.local
+          ? options.local.feePayer.kind === "self"
+          : options.useFeeMaster === false;
+        if (selfPaid) {
           const publicCredits = await rpc.getPublicCreditsBalance(account.address, signal);
           checkCancelled();
-          if (publicCredits < estimatedSelfConsolidationFee(plan.joinCount, mode)) {
+          if (publicCredits < estimatedSelfConsolidationFee(plan.steps, mode)) {
             throw new AleoError("insufficient_fee_balance");
           }
         }
@@ -861,19 +876,12 @@ export async function consolidateUsdcxRecords(options: {
   if (!Number.isInteger(maxRecords) || maxRecords < 2) {
     throw new AleoError("invalid_configuration", undefined, "maxRecords must be an integer >= 2");
   }
-  const maxBatchSize =
-    options.maxBatchSize ?? (options.local ? LOCAL_MAX_JOIN_BATCH : DELEGATED_MAX_JOIN_BATCH);
-  if (
-    !Number.isInteger(maxBatchSize) ||
-    maxBatchSize < LOCAL_MAX_JOIN_BATCH ||
-    maxBatchSize > DELEGATED_MAX_JOIN_BATCH
-  ) {
-    throw new AleoError(
-      "invalid_configuration",
-      undefined,
-      `maxBatchSize must be an integer between ${LOCAL_MAX_JOIN_BATCH} and ${DELEGATED_MAX_JOIN_BATCH}`,
-    );
-  }
+  const maxBatchSize = resolveJoinMaxBatchSize({
+    local: Boolean(options.local),
+    maxBatchSize: options.maxBatchSize,
+    autojoinProgram: network.usdcxAutojoinProgram,
+    localPrograms: options.local?.programs,
+  });
 
   let records = options.records;
   if (!records) {
@@ -893,7 +901,7 @@ export async function consolidateUsdcxRecords(options: {
   }
   checkCancelled();
 
-  const positive = records.filter((rec) => rec.amount > 0n);
+  const positive = dedupeUsdcxRecords(records).filter((rec) => rec.amount > 0n);
   const excluded = new Set(options.excludeRecordKeys ?? []);
   const usable = positive
     .filter((rec) => !excluded.has(usdcxRecordKey(rec)))
@@ -916,12 +924,16 @@ export async function consolidateUsdcxRecords(options: {
     maxBatchSize,
     usdcxProgram: network.usdcxProgram,
     autojoinProgram: network.usdcxAutojoinProgram,
+    localPrograms: options.local?.programs,
   });
 
-  if (options.local?.feePayer.kind === "self") {
+  const selfPaid = options.local
+    ? options.local.feePayer.kind === "self"
+    : options.useFeeMaster === false;
+  if (selfPaid) {
     const publicCredits = await rpc.getPublicCreditsBalance(account.address, signal);
     checkCancelled();
-    if (publicCredits < estimatedSelfConsolidationFee(schedule.joinCount)) {
+    if (publicCredits < estimatedSelfConsolidationFee(schedule.steps)) {
       throw new AleoError("insufficient_fee_balance");
     }
   }

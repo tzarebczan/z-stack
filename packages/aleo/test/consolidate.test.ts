@@ -8,6 +8,8 @@ import {
   consolidateUsdcxRecords,
   createAleoWallet,
   decryptJoinedUsdcxRecord,
+  estimatedJoinStepFee,
+  estimatedSelfConsolidationFee,
   executeUsdcxTransfer,
   planUsdcxTransfer,
   usdcxRecordKey,
@@ -443,14 +445,70 @@ describe("planUsdcxTransfer", () => {
       ],
     );
 
-    // Explicit maxBatchSize override (e.g. desktop/Android local join_5 once prover.rs supports local records)
+    // Explicit maxBatchSize > 2 with local: true is rejected unless autojoin program is pinned (even for 0-join plans)
     const recs5 = Array.from({ length: 5 }, (_, i) => makeRecord(i, 10n));
-    const override5 = planUsdcxTransfer(recs5, 45n, { local: true, maxBatchSize: 5 });
+    assert.throws(
+      () => planUsdcxTransfer(recs5, 45n, { local: true, maxBatchSize: 5 }),
+      (err: unknown) => err instanceof AleoError && err.code === "invalid_configuration",
+    );
+    assert.throws(
+      () => planUsdcxTransfer([makeRecord(0, 100n)], 50n, { local: true, maxBatchSize: 5 }),
+      (err: unknown) => err instanceof AleoError && err.code === "invalid_configuration",
+    );
+
+    // When aj_usdcx_stablecoin_2_10.aleo is explicitly pinned in localPrograms, local maxBatchSize > 2 works
+    const pinnedAutojoin5: Record<string, AleoProgramPin> = {
+      "aj_usdcx_stablecoin_2_10.aleo": {
+        edition: 0,
+        sha256: "0".repeat(64),
+        functions: {
+          join_5: { verifyingKey: "vk_join_5", setupExponent: 18 },
+        },
+      },
+    };
+    const override5 = planUsdcxTransfer(recs5, 45n, {
+      local: true,
+      maxBatchSize: 5,
+      localPrograms: pinnedAutojoin5,
+    });
     assert.equal(override5.maxBatchSize, 5);
     assert.equal(override5.joinCount, 1);
     assert.equal(override5.rounds, 1);
     assert.equal(override5.steps[0]?.programName, "aj_usdcx_stablecoin_2_10.aleo");
     assert.equal(override5.steps[0]?.functionName, "join_5");
+
+    // Scheduled function (join_4) missing from localPrograms pins -> rejected
+    assert.throws(
+      () =>
+        planUsdcxTransfer(recs4, 110n, {
+          local: true,
+          maxBatchSize: 5,
+          localPrograms: pinnedAutojoin5,
+        }),
+      (err: unknown) => err instanceof AleoError && err.code === "invalid_configuration",
+    );
+
+    // Deduplicates duplicate records by usdcxRecordKey (never double-counts or self-joins)
+    const dup = makeRecord(0, 50n);
+    assert.throws(
+      () => planUsdcxTransfer([dup, { ...dup }], 80n),
+      (err: unknown) => err instanceof AleoError && err.code === "insufficient_funds",
+    );
+    const dedupedPlan = planUsdcxTransfer([dup, { ...dup }, makeRecord(1, 40n)], 80n);
+    assert.equal(dedupedPlan.records.length, 2);
+    assert.equal(dedupedPlan.joinCount, 1);
+
+    // estimatedSelfConsolidationFee scales by step recordCount (join_10 > join_4 > bare join)
+    assert.ok(estimatedJoinStepFee(10) > estimatedJoinStepFee(4));
+    assert.ok(estimatedJoinStepFee(4) > estimatedJoinStepFee(2));
+    assert.equal(
+      estimatedSelfConsolidationFee(remotePlan.steps, "private"),
+      estimatedJoinStepFee(4) + 5_000n,
+    );
+    assert.equal(
+      estimatedSelfConsolidationFee(remote12.steps, "unshield"),
+      estimatedJoinStepFee(10) + 2n * estimatedJoinStepFee(2) + 6_000n,
+    );
 
     for (const bad of [1, 11, 2.5, NaN]) {
       assert.throws(
@@ -538,6 +596,45 @@ describe("confirmed-tx record decryption & waitForUsdcxJoinOutput", () => {
           amount: 60n,
         }),
       (err: unknown) => err instanceof AleoError && err.code === "invalid_response",
+    );
+
+    // ViewKey.from_string throwing an error that quotes viewKey must NEVER leak viewKey in message/detail/cause
+    const leakyViewKeySdk: ProvableSdkModule = {
+      ...sdk,
+      ViewKey: {
+        from_string: (vk: string) => {
+          throw new Error(`Invalid view key string: ${vk}`);
+        },
+      },
+    };
+    assert.throws(
+      () => decryptJoinedUsdcxRecord(leakyViewKeySdk, confirmed, VIEW_KEY, { owner: ADDR, amount: 60n }),
+      (err: unknown) => {
+        if (!(err instanceof AleoError) || err.code !== "invalid_response") return false;
+        const leaked = [err.message, err.detail, err.cause, err.cause instanceof Error ? err.cause.message : ""];
+        return leaked.every((v) => !String(v ?? "").includes(VIEW_KEY));
+      },
+    );
+
+    // RecordCiphertext.decrypt throwing an error quoting viewKey must NEVER leak viewKey in message/detail/cause
+    const leakyDecryptSdk: ProvableSdkModule = {
+      ...sdk,
+      RecordCiphertext: {
+        fromString: () => ({
+          isOwner: () => true,
+          decrypt: () => {
+            throw new Error(`decrypt failed for ${VIEW_KEY}`);
+          },
+        }),
+      },
+    };
+    assert.throws(
+      () => decryptJoinedUsdcxRecord(leakyDecryptSdk, confirmed, VIEW_KEY, { owner: ADDR, amount: 60n }),
+      (err: unknown) => {
+        if (!(err instanceof AleoError) || err.code !== "invalid_response") return false;
+        const leaked = [err.message, err.detail, err.cause, err.cause instanceof Error ? err.cause.message : ""];
+        return leaked.every((v) => !String(v ?? "").includes(VIEW_KEY));
+      },
     );
   });
 
@@ -697,12 +794,19 @@ describe("executeUsdcxTransfer & consolidateUsdcxRecords", () => {
       mode: "private",
       recipient: RECIPIENT,
       amount: 100n,
+      autoConsolidate: true,
       records,
       local: { prover: fx.prover, feePayer: fx.sponsorFeePayer, programs: fx.pins },
       confirmPollIntervalMs: 5,
       statePathBackoffMs: 5,
       beforeSubmit: (s) => void finalSubmissions.push(s),
-      onProgress: (p) => progress.push(p),
+      onProgress: (p) => {
+        progress.push(p);
+        if (p.stage === "confirming") {
+          // A UI progress callback throwing after broadcast must never fail an already-sent join.
+          throw new Error("UI progress listener crashed");
+        }
+      },
       onJoinStep: {
         beforeSubmit: (info) => {
           assert.ok(info.transactionId);
@@ -781,6 +885,7 @@ describe("executeUsdcxTransfer & consolidateUsdcxRecords", () => {
         mode: "private",
         recipient: RECIPIENT,
         amount: 110n,
+        autoConsolidate: true,
         records,
         confirmPollIntervalMs: 5,
       });
@@ -830,6 +935,7 @@ describe("executeUsdcxTransfer & consolidateUsdcxRecords", () => {
         mode: "unshield",
         recipient: RECIPIENT,
         amount: 115n,
+        autoConsolidate: true,
         records,
         confirmPollIntervalMs: 5,
       });
@@ -847,10 +953,27 @@ describe("executeUsdcxTransfer & consolidateUsdcxRecords", () => {
     }
   });
 
-  it("preserves legacy record_fragmented error when autoConsolidate is false", async () => {
+  it("preserves legacy record_fragmented error by default (autoConsolidate opt-in) and when autoConsolidate is false", async () => {
     const sdk = makeMockSdk();
     const fx = makeLocalFixture();
     const records = [makeRecord(0, 40n), makeRecord(1, 40n)];
+    // Default (autoConsolidate omitted) must throw record_fragmented and broadcast nothing!
+    await assert.rejects(
+      executeUsdcxTransfer({
+        sdk,
+        rpc: fx.rpc,
+        account: TEST_ACCOUNT,
+        mode: "private",
+        recipient: RECIPIENT,
+        amount: 70n,
+        records,
+        local: { prover: fx.prover, feePayer: fx.sponsorFeePayer, programs: fx.pins },
+      }),
+      (err: unknown) => err instanceof AleoError && err.code === "record_fragmented",
+    );
+    assert.equal(fx.broadcasted.length, 0);
+
+    // Explicit autoConsolidate: false also throws record_fragmented
     await assert.rejects(
       executeUsdcxTransfer({
         sdk,
@@ -866,11 +989,30 @@ describe("executeUsdcxTransfer & consolidateUsdcxRecords", () => {
       (err: unknown) => err instanceof AleoError && err.code === "record_fragmented",
     );
     assert.equal(fx.broadcasted.length, 0);
+
+    // Wallet wrapper defaults to autoConsolidate: false as well
+    const wallet = createAleoWallet({
+      network: ALEO_MAINNET,
+      fetch: fx.rpc.fetchFn,
+      loadSdk: async () => sdk,
+      getMnemonic: async () => "abandon ".repeat(11) + "about",
+    });
+    await assert.rejects(
+      wallet.transferUsdcx({
+        mode: "private",
+        recipient: RECIPIENT,
+        amount: 70n,
+        records,
+        local: { prover: fx.prover, feePayer: fx.sponsorFeePayer, programs: fx.pins },
+      }),
+      (err: unknown) => err instanceof AleoError && err.code === "record_fragmented",
+    );
+    assert.equal(fx.broadcasted.length, 0);
   });
 
-  it("checks total self-paid ALEO fee up front before broadcasting any join", async () => {
+  it("checks total self-paid ALEO fee up front before broadcasting any join (local self-paid and delegated without FeeMaster)", async () => {
     const sdk = makeMockSdk();
-    // 2 joins (~5_000) + 1 transfer_private (~5_000) = ~10_000 needed; only 4_000 available!
+    // Local self-paid: 2 joins (~5_000) + 1 transfer_private (~5_000) = ~10_000 needed; only 4_000 available!
     const fx = makeLocalFixture({ publicCredits: 4_000n });
     const records = [makeRecord(0, 40n), makeRecord(1, 35n), makeRecord(2, 30n)];
     await assert.rejects(
@@ -881,6 +1023,7 @@ describe("executeUsdcxTransfer & consolidateUsdcxRecords", () => {
         mode: "private",
         recipient: RECIPIENT,
         amount: 100n,
+        autoConsolidate: true,
         records,
         local: { prover: fx.prover, feePayer: { kind: "self" }, programs: fx.pins },
         confirmPollIntervalMs: 5,
@@ -889,9 +1032,32 @@ describe("executeUsdcxTransfer & consolidateUsdcxRecords", () => {
     );
     assert.equal(fx.broadcasted.length, 0);
     assert.equal(fx.authorizedCalls.length, 0);
+
+    // Delegated without FeeMaster: 10 records -> join_10 (25_000) + transfer_private (5_000) = 30_000 needed; 10_000 fails up front!
+    const calls: Array<{ programName: string; functionName: string; inputs: string[] }> = [];
+    const sdkDelegated = makeMockSdk({ onProvingRequest: (r) => calls.push(r) });
+    const fxDelegatedPoor = makeLocalFixture({ publicCredits: 10_000n });
+    const recs10 = Array.from({ length: 10 }, (_, i) => makeRecord(i, 10n));
+    await assert.rejects(
+      executeUsdcxTransfer({
+        sdk: sdkDelegated,
+        rpc: fxDelegatedPoor.rpc,
+        account: TEST_ACCOUNT,
+        mode: "private",
+        recipient: RECIPIENT,
+        amount: 95n,
+        autoConsolidate: true,
+        useFeeMaster: false,
+        records: recs10,
+        confirmPollIntervalMs: 5,
+        confirmTimeoutMs: 25,
+      }),
+      (err: unknown) => err instanceof AleoError && err.code === "insufficient_fee_balance",
+    );
+    assert.equal(calls.length, 0);
   });
 
-  it("stops cleanly before the final recipient transfer if locked/cancelled after a join", async () => {
+  it("stops cleanly before beforeSubmit / final recipient transfer when maySubmit becomes false (local and delegated)", async () => {
     const sdk = makeMockSdk();
     const fx = makeLocalFixture();
     const records = [makeRecord(0, 50n), makeRecord(1, 50n)];
@@ -908,6 +1074,7 @@ describe("executeUsdcxTransfer & consolidateUsdcxRecords", () => {
         mode: "private",
         recipient: RECIPIENT,
         amount: 90n,
+        autoConsolidate: true,
         records,
         local: { prover: fx.prover, feePayer: fx.sponsorFeePayer, programs: fx.pins },
         maySubmit: () => allowed,
@@ -941,6 +1108,45 @@ describe("executeUsdcxTransfer & consolidateUsdcxRecords", () => {
       fx.authorizedCalls.map((c) => c.function),
       ["join"],
     );
+
+    // Delegated proving: if wallet locks DURING provingRequest, beforeSubmit MUST NOT fire (no phantom journal entry)
+    let delegatedAllowed = true;
+    let joinBeforeSubmitCalls = 0;
+    let delegatedSubmits = 0;
+    const lockDuringProveSdk = makeMockSdk({
+      onProvingRequest: () => {
+        delegatedAllowed = false;
+      },
+      submitTxIds: [txIdFor(60)],
+    });
+    const baseClient = lockDuringProveSdk.AleoNetworkClient;
+    lockDuringProveSdk.AleoNetworkClient = class extends baseClient {
+      override async submitProvingRequestSafe(args: unknown) {
+        delegatedSubmits += 1;
+        return super.submitProvingRequestSafe(args);
+      }
+    };
+    await assert.rejects(
+      executeUsdcxTransfer({
+        sdk: lockDuringProveSdk,
+        rpc: fx.rpc,
+        account: TEST_ACCOUNT,
+        mode: "private",
+        recipient: RECIPIENT,
+        amount: 90n,
+        autoConsolidate: true,
+        records,
+        maySubmit: () => delegatedAllowed,
+        onJoinStep: {
+          beforeSubmit: () => {
+            joinBeforeSubmitCalls += 1;
+          },
+        },
+      }),
+      (err: unknown) => err instanceof AleoError && err.code === "cancelled",
+    );
+    assert.equal(joinBeforeSubmitCalls, 0, "beforeSubmit must not fire after wallet locks during provingRequest");
+    assert.equal(delegatedSubmits, 0, "submitProvingRequestSafe must not run after wallet locks");
   });
 
   it("rejects mismatched decrypted output owner/amount during consolidation before sending to recipient", async () => {
@@ -956,6 +1162,7 @@ describe("executeUsdcxTransfer & consolidateUsdcxRecords", () => {
         mode: "private",
         recipient: RECIPIENT,
         amount: 90n,
+        autoConsolidate: true,
         records,
         local: { prover: fx.prover, feePayer: fx.sponsorFeePayer, programs: fx.pins },
         confirmPollIntervalMs: 5,
@@ -1031,6 +1238,7 @@ describe("executeUsdcxTransfer & consolidateUsdcxRecords", () => {
         mode: "private",
         recipient: RECIPIENT,
         amount: 70n,
+        autoConsolidate: true,
         records: [makeRecord(0, 40n), makeRecord(1, 40n)],
         local: { prover: fxAbort.prover, feePayer: fxAbort.sponsorFeePayer, programs: fxAbort.pins },
         onJoinStep: {
@@ -1042,6 +1250,31 @@ describe("executeUsdcxTransfer & consolidateUsdcxRecords", () => {
       /journal unavailable/,
     );
     assert.equal(fxAbort.broadcasted.length, 0);
+
+    // consolidateUsdcxRecords rejects duplicate records (cannot self-join)
+    const dupRec = makeRecord(40, 50n);
+    await assert.rejects(
+      consolidateUsdcxRecords({
+        sdk,
+        rpc: fx0.rpc,
+        account: TEST_ACCOUNT,
+        records: [dupRec, { ...dupRec }],
+      }),
+      (err: unknown) => err instanceof AleoError && err.code === "invalid_amount",
+    );
+
+    // consolidateUsdcxRecords rejects local maxBatchSize > 2 unless autojoin program is pinned
+    await assert.rejects(
+      consolidateUsdcxRecords({
+        sdk,
+        rpc: fx0.rpc,
+        account: TEST_ACCOUNT,
+        records: [makeRecord(41, 10n), makeRecord(42, 10n), makeRecord(43, 10n)],
+        maxBatchSize: 3,
+        local: { prover: fx0.prover, feePayer: fx0.sponsorFeePayer, programs: fx0.pins },
+      }),
+      (err: unknown) => err instanceof AleoError && err.code === "invalid_configuration",
+    );
 
     // consolidateUsdcxRecords distinguishes record_pending when excluded records drop usable below 2
     await assert.rejects(

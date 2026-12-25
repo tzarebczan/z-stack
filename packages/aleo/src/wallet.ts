@@ -67,6 +67,7 @@ export interface AleoWallet {
     amount: bigint;
     useFeeMaster?: boolean;
     local?: AleoLocalProving;
+    /** Opt-in: automatically consolidate multiple private records before sending (default `false`). */
     autoConsolidate?: boolean;
     maxJoinRecords?: number;
     maxBatchSize?: number;

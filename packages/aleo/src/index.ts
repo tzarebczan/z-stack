@@ -117,8 +117,11 @@ export {
   LOCAL_MAX_JOIN_BATCH,
   buildJoinSchedule,
   decryptJoinedUsdcxRecord,
+  dedupeUsdcxRecords,
+  estimatedJoinStepFee,
   estimatedSelfConsolidationFee,
   planUsdcxTransfer,
+  resolveJoinMaxBatchSize,
   waitForUsdcxJoinOutput,
 } from "./consolidate";
 export type {

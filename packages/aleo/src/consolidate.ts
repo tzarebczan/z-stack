@@ -1,4 +1,5 @@
 import { AleoError } from "./errors";
+import type { AleoProgramPin } from "./local";
 import { ALEO_MAINNET } from "./network";
 import type { AleoConfirmedTransaction, AleoRpcClient } from "./rpc";
 import {
@@ -31,8 +32,11 @@ export interface PlanUsdcxTransferOptions {
    * Provable delegated proving defaults to `maxBatchSize = 10` (`aj_usdcx_stablecoin_2_10.aleo/join_3..join_10`). */
   readonly local?: boolean;
   /** Optional override for the maximum records combined per join tx (`2`..`10`). Defaults to `2`
-   * for local proving and `10` for delegated proving. */
+   * for local proving and `10` for delegated proving. Values `> 2` with `local: true` require the
+   * autojoin program to be explicitly pinned in `localPrograms` (`local.programs`). */
   readonly maxBatchSize?: number;
+  /** Pinned local programs (`local.programs`). Required when `local: true` and `maxBatchSize > 2`. */
+  readonly localPrograms?: Readonly<Record<string, AleoProgramPin>>;
   /** Maximum records combined in one automatic transfer (default `16`). */
   readonly maxJoinRecords?: number;
   /** Keys (`usdcxRecordKey`) of in-flight records excluded from selection. */
@@ -113,21 +117,28 @@ export interface ConsolidateUsdcxResult {
   readonly record: AleoUsdcxTokenRecord;
 }
 
-/** Pure helper building the ordered join schedule reducing `records` down to 1 record. */
-export function buildJoinSchedule(
+/** Deduplicates Token records by `usdcxRecordKey`, preserving first-seen order. */
+export function dedupeUsdcxRecords(
   records: readonly AleoUsdcxTokenRecord[],
-  options: {
-    local?: boolean;
-    maxBatchSize?: number;
-    usdcxProgram?: string;
-    autojoinProgram?: string;
-  } = {},
-): {
-  readonly joinCount: number;
-  readonly rounds: number;
-  readonly maxBatchSize: number;
-  readonly steps: readonly UsdcxJoinStepPlan[];
-} {
+): readonly AleoUsdcxTokenRecord[] {
+  const seen = new Set<string>();
+  const unique: AleoUsdcxTokenRecord[] = [];
+  for (const rec of records) {
+    const key = usdcxRecordKey(rec);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(rec);
+  }
+  return unique;
+}
+
+/** Validates and resolves `maxBatchSize`, rejecting `> 2` for local proving unless the autojoin program is pinned. */
+export function resolveJoinMaxBatchSize(options: {
+  local?: boolean;
+  maxBatchSize?: number;
+  autojoinProgram?: string;
+  localPrograms?: Readonly<Record<string, AleoProgramPin>>;
+}): number {
   const maxBatchSize =
     options.maxBatchSize ?? (options.local ? LOCAL_MAX_JOIN_BATCH : DELEGATED_MAX_JOIN_BATCH);
   if (
@@ -141,8 +152,43 @@ export function buildJoinSchedule(
       `maxBatchSize must be an integer between ${LOCAL_MAX_JOIN_BATCH} and ${DELEGATED_MAX_JOIN_BATCH}`,
     );
   }
+  if (options.local && maxBatchSize > LOCAL_MAX_JOIN_BATCH) {
+    const autojoinProgram = options.autojoinProgram ?? ALEO_MAINNET.usdcxAutojoinProgram;
+    if (!options.localPrograms || !Object.hasOwn(options.localPrograms, autojoinProgram)) {
+      throw new AleoError(
+        "invalid_configuration",
+        undefined,
+        "Local proving requires maxBatchSize = 2 unless the autojoin program is explicitly pinned in local.programs",
+      );
+    }
+  }
+  return maxBatchSize;
+}
+
+/** Pure helper building the ordered join schedule reducing `records` down to 1 record. */
+export function buildJoinSchedule(
+  records: readonly AleoUsdcxTokenRecord[],
+  options: {
+    local?: boolean;
+    maxBatchSize?: number;
+    usdcxProgram?: string;
+    autojoinProgram?: string;
+    localPrograms?: Readonly<Record<string, AleoProgramPin>>;
+  } = {},
+): {
+  readonly joinCount: number;
+  readonly rounds: number;
+  readonly maxBatchSize: number;
+  readonly steps: readonly UsdcxJoinStepPlan[];
+} {
   const usdcxProgram = options.usdcxProgram ?? ALEO_MAINNET.usdcxProgram;
   const autojoinProgram = options.autojoinProgram ?? ALEO_MAINNET.usdcxAutojoinProgram;
+  const maxBatchSize = resolveJoinMaxBatchSize({
+    local: options.local,
+    maxBatchSize: options.maxBatchSize,
+    autojoinProgram,
+    localPrograms: options.localPrograms,
+  });
 
   if (records.length <= 1) {
     return { joinCount: 0, rounds: 0, maxBatchSize, steps: [] };
@@ -170,11 +216,23 @@ export function buildJoinSchedule(
       cursor += batchSize;
       stepIndex += 1;
       const useBareJoin = batchSize === 2;
+      const programName = useBareJoin ? usdcxProgram : autojoinProgram;
+      const functionName = useBareJoin ? "join" : `join_${batchSize}`;
+      if (options.local && !useBareJoin) {
+        const pinnedFns = options.localPrograms?.[autojoinProgram]?.functions;
+        if (!pinnedFns || !Object.hasOwn(pinnedFns, functionName)) {
+          throw new AleoError(
+            "invalid_configuration",
+            undefined,
+            `Local proving requires ${autojoinProgram}/${functionName} to be pinned in local.programs`,
+          );
+        }
+      }
       steps.push({
         stepIndex,
         round,
-        programName: useBareJoin ? usdcxProgram : autojoinProgram,
-        functionName: useBareJoin ? "join" : `join_${batchSize}`,
+        programName,
+        functionName,
         recordCount: batchSize,
         ...(batchKeys.every((k): k is string => k !== null) ? { inputRecordKeys: batchKeys } : {}),
       });
@@ -259,17 +317,25 @@ export function planUsdcxTransfer(
   if (!Number.isInteger(maxJoinRecords) || maxJoinRecords < 2) {
     throw new AleoError("invalid_configuration", undefined, "maxJoinRecords must be an integer >= 2");
   }
+  // Validate batch config up front even if a single record covers amount.
+  resolveJoinMaxBatchSize({
+    local: options.local,
+    maxBatchSize: options.maxBatchSize,
+    autojoinProgram: options.autojoinProgram,
+    localPrograms: options.localPrograms,
+  });
 
+  const uniqueRecords = dedupeUsdcxRecords(records);
   const excluded = new Set(options.excludeRecordKeys ?? []);
   const usable = excluded.size
-    ? records.filter((rec) => !excluded.has(usdcxRecordKey(rec)))
-    : records;
+    ? uniqueRecords.filter((rec) => !excluded.has(usdcxRecordKey(rec)))
+    : uniqueRecords;
 
   const picked = selectMinimalSubset(usable, amount, maxJoinRecords);
   if (!picked.ok) {
     // Distinguish "in-flight record(s) would cover this" from true insufficiency or fragmentation.
-    if (usable.length !== records.length) {
-      const withExcluded = selectMinimalSubset(records, amount, maxJoinRecords);
+    if (usable.length !== uniqueRecords.length) {
+      const withExcluded = selectMinimalSubset(uniqueRecords, amount, maxJoinRecords);
       if (withExcluded.ok) {
         throw new AleoError("record_pending");
       }
@@ -287,12 +353,44 @@ export function planUsdcxTransfer(
   };
 }
 
-/** Conservative total microcredits estimate for self-paid local proving (joins + optional final transfer). */
+/** Conservative mainnet base fee estimate (microcredits) for a single join of `recordCount` (2..10) records. */
+export function estimatedJoinStepFee(recordCount: number): bigint {
+  switch (recordCount) {
+    case 2:
+      return ESTIMATED_JOIN_FEE_MICROCREDITS;
+    case 3:
+      return 4_500n;
+    case 4:
+      return 6_000n;
+    case 5:
+      return 8_000n;
+    case 6:
+      return 10_500n;
+    case 7:
+      return 13_500n;
+    case 8:
+      return 16_500n;
+    case 9:
+      return 20_000n;
+    case 10:
+      return 25_000n;
+    default:
+      return BigInt(Math.max(1, recordCount - 1)) * ESTIMATED_JOIN_FEE_MICROCREDITS;
+  }
+}
+
+/**
+ * Conservative total microcredits estimate for self-paid proving (all planned join steps + optional final transfer).
+ * Accepts either the planned `steps` array (accounts for `join_2..join_10` fee differences) or a bare 2-record `joinCount`.
+ */
 export function estimatedSelfConsolidationFee(
-  joinCount: number,
+  stepsOrJoinCount: readonly Pick<UsdcxJoinStepPlan, "recordCount">[] | number,
   finalMode?: "private" | "unshield",
 ): bigint {
-  const joinsFee = BigInt(Math.max(0, joinCount)) * ESTIMATED_JOIN_FEE_MICROCREDITS;
+  const joinsFee =
+    typeof stepsOrJoinCount === "number"
+      ? BigInt(Math.max(0, stepsOrJoinCount)) * ESTIMATED_JOIN_FEE_MICROCREDITS
+      : stepsOrJoinCount.reduce((sum, step) => sum + estimatedJoinStepFee(step.recordCount), 0n);
   if (!finalMode) return joinsFee;
   const transferFee =
     finalMode === "unshield"
@@ -349,12 +447,13 @@ export function decryptJoinedUsdcxRecord(
     );
   }
 
-  const parsedViewKey = sdk.ViewKey.from_string(viewKey) as { free?(): void };
+  let parsedViewKey: { free?(): void } | undefined;
   let ciphertext: (ReturnType<NonNullable<ProvableSdkModule["RecordCiphertext"]>["fromString"]> & {
     free?(): void;
   }) | undefined;
   let plaintext: string;
   try {
+    parsedViewKey = sdk.ViewKey.from_string(viewKey) as { free?(): void };
     ciphertext = sdk.RecordCiphertext.fromString(lastJoinOutput.value);
     if (!ciphertext.isOwner(parsedViewKey)) {
       throw new AleoError(
@@ -372,15 +471,16 @@ export function decryptJoinedUsdcxRecord(
     }
   } catch (error) {
     if (error instanceof AleoError) throw error;
+    // Never forward raw SDK error or cause: ViewKey.from_string/decrypt errors may quote the secret view key.
     throw new AleoError(
       "invalid_response",
-      error,
+      undefined,
       "Could not decrypt joined Token record",
       tx.transactionId,
     );
   } finally {
     ciphertext?.free?.();
-    parsedViewKey.free?.();
+    parsedViewKey?.free?.();
   }
 
   const parsed = parseUsdcxTokenPlaintext(plaintext);
