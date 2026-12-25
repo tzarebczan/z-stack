@@ -69,6 +69,10 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup and checks, and
 
 ## Shared remote development and CI
 
+Disposable beam.cloud sandboxes (`beam-box` on Beast) may also be used for this
+public repository's builds, tests and agent runs. Upload no secrets, seeds, private
+keys or wallet data, and review the returned patch before applying it.
+
 Use Tom’s existing workload-fleet controller for remote work. Load the installed
 `workload-fleet` skill first. Proton Computer is the current provider; use the
 approved catalog rather than assuming a particular provider or machine.
