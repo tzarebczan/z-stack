@@ -30,7 +30,7 @@ use crate::{
 use anyhow::{Result, ensure};
 use rand::Rng;
 use snarkvm_fields::PrimeField;
-use snarkvm_utilities::{ExecutionPool, cfg_into_iter, cfg_iter, cfg_reduce, timing_span};
+use snarkvm_utilities::{cfg_into_iter, cfg_iter, cfg_reduce, timing_span};
 
 use rayon::prelude::*;
 
@@ -73,7 +73,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         state: &mut prover::State<F, SM>,
         batch_combiners: &BTreeMap<CircuitId, verifier::BatchCombiners<F>>,
     ) -> Result<DensePolynomial<F>> {
-        let mut job_pool = ExecutionPool::with_capacity(state.circuit_specific_states.len());
+        let mut job_pool = crate::LargeJobs::with_capacity(state.circuit_specific_states.len()); // [z-stack]
         let max_constraint_domain = state.max_constraint_domain;
 
         for (circuit, circuit_specific_state) in state.circuit_specific_states.iter_mut() {

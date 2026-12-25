@@ -59,6 +59,24 @@ macro_rules! montgomery {
                 reduce(t, p, inv)
             }
 
+            /// Returns `x / 2^(64 * WORDS) mod p`, skipping the zero product terms of `mul(x, 1)`.
+            #[allow(dead_code)]
+            #[inline(always)]
+            pub(crate) const fn reduce_one(
+                x: &[u64; $words],
+                p: &[u64; $words],
+                inv: u64,
+            ) -> [u64; $words] {
+                let a = split(x);
+                let mut t = [0u64; 2 * $limbs];
+                let mut i = 0;
+                while i < $limbs {
+                    t[i] = a[i];
+                    i += 1;
+                }
+                reduce(t, p, inv)
+            }
+
             /// Returns `x * x / 2^(64 * WORDS) mod p`, for `x < p`.
             #[inline(always)]
             pub(crate) const fn square(x: &[u64; $words], p: &[u64; $words], inv: u64) -> [u64; $words] {

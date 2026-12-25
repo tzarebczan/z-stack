@@ -13,7 +13,7 @@ import {
   type ProverStart,
   type SetupFile,
 } from "./prover-protocol";
-import type { GpuScope, GpuStart } from "./gpu.worker";
+import type { GpuReadyMessage, GpuScope, GpuStart } from "./gpu.worker";
 
 interface WasmProver {
   missingSetupFiles(exponent: number): string;
@@ -24,6 +24,8 @@ interface WasmProver {
   prepareInclusion(): void;
   /** Only in the builds with threads. */
   tryGpu?(always: boolean): boolean;
+  enableGpu?(share: number, always: boolean): void;
+  gpuShare?(): number;
   gpuEnabled?(): boolean;
   gpuWindows?(): number;
   authorize(privateKey: string, program: string, functionName: string, inputs: string[]): string;
@@ -42,6 +44,7 @@ interface WasmModule {
   /** Only in the builds with threads. */
   initThreadPool?(threads: number): Promise<void>;
   calibrate(): string;
+  setLowMemory?(enabled: boolean): void;
   gpuControl?(): number;
   AleoProver: new () => WasmProver;
 }
@@ -56,8 +59,16 @@ const PROGRESS_MS = 100;
 const THREADS_MS = 30_000;
 /** Compiling the shader can take a while, but a GPU that takes longer is not worth waiting for. */
 const GPU_MS = 30_000;
-/** The most memory to reserve, in pages. Phones refuse large shared reservations, so smaller ones follow. */
-const MAXIMUM_PAGES = [65536, 49152, 32768, 24576];
+/** Most we wait inside `start()` for a background GPU compile when `gpu !== "always"`. */
+const GPU_START_WAIT_MS = 1_500;
+const GPU_VERDICT_PREFIX = "https://aleo-gpu-verdict.local/v1/";
+/** The most memory to reserve, in pages (64 KiB). Phones & iOS Safari refuse large shared reservations, so smaller ones follow down to 1 GiB. */
+const MAXIMUM_PAGES = [65536, 49152, 32768, 24576, 16384];
+
+interface GpuVerdict {
+  readonly accepted: boolean;
+  readonly share: number;
+}
 
 const scope = globalThis as unknown as {
   postMessage(message: ProverMessage): void;
@@ -69,6 +80,68 @@ let prover: WasmProver | undefined;
 let setUp: ((exponent: number, report: (progress: AleoProverProgress) => void) => Promise<void>) | undefined;
 /** Runs the GPU's share, and holds its memory. */
 let gpuWorker: Worker | undefined;
+/** Background GPU still compiling after `start()`, attached lazily before the next `prove()`. */
+let pendingGpu: { worker: Worker; ready: Promise<GpuReadyMessage>; always: boolean; settled?: GpuReadyMessage } | undefined;
+
+async function readGpuVerdict(key: string): Promise<GpuVerdict | undefined> {
+  try {
+    const cache = await openCache();
+    const hit = await cache?.match(`${GPU_VERDICT_PREFIX}${encodeURIComponent(key)}`);
+    if (!hit) return undefined;
+    const data = (await hit.json()) as Partial<GpuVerdict>;
+    if (typeof data.accepted === "boolean" && typeof data.share === "number") {
+      return { accepted: data.accepted, share: data.share };
+    }
+  } catch {
+    // Ignore cache read failures.
+  }
+  return undefined;
+}
+
+async function writeGpuVerdict(key: string, verdict: GpuVerdict): Promise<void> {
+  try {
+    const cache = await openCache();
+    await cache?.put(
+      `${GPU_VERDICT_PREFIX}${encodeURIComponent(key)}`,
+      new Response(JSON.stringify(verdict), { headers: { "Content-Type": "application/json" } }),
+    );
+  } catch {
+    // Ignore cache write failures.
+  }
+}
+
+async function attachGpu(
+  target: WasmProver,
+  worker: Worker,
+  info: GpuReadyMessage,
+  always: boolean,
+): Promise<boolean> {
+  if (!info.ready) {
+    worker.terminate();
+    return false;
+  }
+  const cacheKey = info.adapterKey ? `${info.shaderVersion}:${info.adapterKey}` : undefined;
+  if (cacheKey && !always && target.enableGpu) {
+    const cached = await readGpuVerdict(cacheKey);
+    if (cached) {
+      if (cached.accepted && cached.share >= 0.1) {
+        target.enableGpu(cached.share, false);
+        gpuWorker = worker;
+        return true;
+      }
+      worker.terminate();
+      return false;
+    }
+  }
+  const useGpu = target.tryGpu!(always);
+  if (cacheKey && !always) {
+    const share = useGpu ? (target.gpuShare?.() ?? 0.35) : 0;
+    void writeGpuVerdict(cacheKey, { accepted: useGpu, share });
+  }
+  if (useGpu) gpuWorker = worker;
+  else worker.terminate();
+  return useGpu;
+}
 
 /** Whether this engine has the relaxed SIMD instructions: a module with one `f64x2.relaxed_madd`. */
 function hasRelaxedSimd(): boolean {
@@ -80,16 +153,30 @@ function hasRelaxedSimd(): boolean {
   );
 }
 
-function reserveMemory(initial: number): WebAssembly.Memory {
+function reserveMemory(initial: number): { memory: WebAssembly.Memory; maxPages: number } {
   let failure: unknown;
   for (const maximum of MAXIMUM_PAGES) {
     try {
-      return new WebAssembly.Memory({ initial, maximum, shared: true });
+      return { memory: new WebAssembly.Memory({ initial, maximum, shared: true }), maxPages: maximum };
     } catch (error) {
       failure = error;
     }
   }
   throw failure;
+}
+
+/**
+ * Picks high-RAM fast mode on desktop browsers with comfortable headroom, and enables `< 1 GiB` low-memory
+ * mode on mobile browsers (iOS/Android — where sequential large jobs & 1-slot base cache both save ~450 MiB
+ * and avoid big.LITTLE cache thrashing), `<= 4 GB` devices, or whenever `WebAssembly.Memory` only granted `<= 1.5 GiB`.
+ */
+function shouldUseLowMemory(maxPages: number | undefined): boolean {
+  const nav = navigator as GpuScope;
+  const ua = nav.userAgent ?? "";
+  const mobile = nav.userAgentData?.mobile ?? /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  const lowDeviceMem = typeof nav.deviceMemory === "number" && nav.deviceMemory <= 4;
+  const tightHeap = maxPages !== undefined && maxPages <= 24576;
+  return mobile || lowDeviceMem || tightHeap;
 }
 
 async function openCache(): Promise<Cache | undefined> {
@@ -117,28 +204,52 @@ async function start(options: ProverStart, report: (progress: AleoProverProgress
     throw new Error("The prover's files have to come from the page's own origin");
   }
   const assetsUrl = assets.href.replace(/\/$/, "");
+  const single = options.threads === 1;
+  // Spawn the GPU worker before fetching/compiling WASM so WebGPU shader compilation overlaps with startup.
+  const gpu = !single && options.gpu !== "off" ? spawnGpu() : undefined;
   const manifestResponse = await fetch(`${assetsUrl}/manifest.json`, { redirect: "error" });
-  if (!manifestResponse.ok) throw new Error(`The prover's files are missing (HTTP ${manifestResponse.status})`);
+  if (!manifestResponse.ok) {
+    gpu?.worker.terminate();
+    throw new Error(`The prover's files are missing (HTTP ${manifestResponse.status})`);
+  }
   const manifest = (await manifestResponse.json()) as ProverManifest;
   const smaller = manifest.setup.filter((file) => file.exponent <= options.setupExponent);
   const addSetup = fetchSetup(smaller, options.setupUrl, report);
   const build = hasRelaxedSimd() ? "relaxed" : "simd";
-  const single = options.threads === 1;
   const directory = `${assetsUrl}/${build}${single ? "-single" : ""}`;
   const wasm = (await import(/* @vite-ignore */ /* webpackIgnore: true */ `${directory}/aleo_prover.js`)) as WasmModule;
-  const memory = single ? undefined : reserveMemory(manifest.initialPages[build]);
+  const reserved = single ? undefined : reserveMemory(manifest.initialPages[build]);
+  const memory = reserved?.memory;
   const binary = fetch(`${directory}/aleo_prover_bg.wasm`, { redirect: "error" });
   await wasm.default({ module_or_path: binary, memory });
-  if (!single) await within(THREADS_MS, wasm.initThreadPool!(options.threads), "The prover's threads did not start");
-  wasm.calibrate();
-  const gpu = memory && options.gpu !== "off" ? startGpu({ memory, control: wasm.gpuControl!() }) : undefined;
+  wasm.setLowMemory?.(shouldUseLowMemory(reserved?.maxPages));
+  // Overlap spawning the Rayon worker pool with creating the prover and loading/verifying the 91 MB setup files.
+  const poolReady = single
+    ? undefined
+    : within(THREADS_MS, wasm.initThreadPool!(options.threads), "The prover's threads did not start");
+  if (gpu && memory) gpu.worker.postMessage({ memory, control: wasm.gpuControl!() } satisfies GpuStart);
   const created = new wasm.AleoProver();
   await addSetup(created, options.setupExponent);
-  const ready = gpu !== undefined && (await within(GPU_MS, gpu.ready, "").catch(() => false));
-  const useGpu = ready && created.tryGpu!(options.gpu === "always");
-  // It may still have work, and holds on to the GPU.
-  if (useGpu) gpuWorker = gpu.worker;
-  else gpu?.worker.terminate();
+  if (poolReady) await poolReady;
+  wasm.calibrate();
+  let useGpu = false;
+  if (gpu && memory) {
+    const always = options.gpu === "always";
+    const waitMs = always ? GPU_MS : GPU_START_WAIT_MS;
+    const info = await within(waitMs, gpu.ready, "").catch(() => undefined);
+    if (info) {
+      useGpu = await attachGpu(created, gpu.worker, info, always);
+    } else if (always) {
+      gpu.worker.terminate();
+    } else {
+      // Still compiling in the background; let prepare() run immediately and attach before prove() if ready.
+      const pending = { worker: gpu.worker, ready: gpu.ready, always, settled: undefined as GpuReadyMessage | undefined };
+      void gpu.ready.then((settled) => {
+        pending.settled = settled;
+      });
+      pendingGpu = pending;
+    }
+  }
   setUp = async (exponent, report) => {
     // Not those of an earlier call that failed halfway.
     const missing = JSON.parse(created.missingSetupFiles(exponent)) as { name: string }[];
@@ -149,18 +260,18 @@ async function start(options: ProverStart, report: (progress: AleoProverProgress
   return { threads: options.threads, gpu: useGpu };
 }
 
-/** Starts the worker that runs the GPU's share, and says whether this device has a GPU it can use. */
-function startGpu(options: GpuStart): { worker: Worker; ready: Promise<boolean> } | undefined {
+/** Spawns the GPU worker early so it compiles its shader while WASM and setup load. */
+function spawnGpu(): { worker: Worker; ready: Promise<GpuReadyMessage> } | undefined {
   if (!(navigator as GpuScope).gpu) return undefined;
   let worker: Worker | undefined;
   try {
     const started = new Worker(new URL("./gpu.worker.ts", import.meta.url), { type: "module", name: "aleo-gpu" });
     worker = started;
-    const ready = new Promise<boolean>((resolve) => {
-      started.onmessage = ({ data }: MessageEvent<boolean>) => resolve(data);
-      started.onerror = () => resolve(false);
+    const ready = new Promise<GpuReadyMessage>((resolve) => {
+      started.onmessage = ({ data }: MessageEvent<GpuReadyMessage | boolean>) =>
+        resolve(typeof data === "boolean" ? { ready: data, shaderVersion: "" } : data);
+      started.onerror = () => resolve({ ready: false, shaderVersion: "" });
     });
-    started.postMessage(options);
     return { worker, ready };
   } catch {
     // Proving works without it.
@@ -378,6 +489,11 @@ async function run(message: ProverCall, report: (progress: AleoProverProgress) =
       return { ...quote, microcredits: BigInt(quote.microcredits) } satisfies AleoProofQuote;
     }
     case "prove": {
+      if (pendingGpu?.settled) {
+        const { worker, settled, always } = pendingGpu;
+        pendingGpu = undefined;
+        await attachGpu(prover, worker, settled, always);
+      }
       const { authorization, fee, height, stateRoot, statePaths } = message.request;
       report({ stage: "proving" });
       const before = prover.gpuWindows?.() ?? 0;

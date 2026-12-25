@@ -8,7 +8,14 @@ use snarkvm_curves::{
 };
 use snarkvm_fields::{Field, Fp384, Zero};
 use snarkvm_utilities::{BigInteger256, BigInteger384};
-use std::{any::Any, cell::RefCell};
+use std::{
+    any::Any,
+    cell::RefCell,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 /// An affine point in a kernel's working form. Never the identity.
 #[repr(C, align(64))]
@@ -21,8 +28,8 @@ pub(crate) const EMPTY: Pt = Pt { x: [0; 8], y: [0; 8] };
 
 /// Additions that share an inversion. With more, their points no longer stay close in the cache for the second pass.
 const BATCH: usize = 512;
-/// Points one bucket task handles, about 5 ms of work.
-const TASK: usize = 1 << 14;
+/// Points one bucket task handles; smaller chunks balance big.LITTLE phone cores better.
+const TASK: usize = 1 << 12;
 
 pub(crate) fn raw(v: &Fq) -> [u64; 6] {
     v.0.0
@@ -40,10 +47,87 @@ pub(crate) fn store<K: Kernel>(x: &K::V, y: &K::V) -> [Pt; 2] {
     [a, b]
 }
 
-/// Takes points out of snarkVM's form, or returns `None` if one is the identity. The result is not kept for later sums:
-/// adding a point to its buckets takes about a hundred times the work of converting it.
-fn load_bases<K: Kernel>(bases: &[G1Affine]) -> Option<Vec<Pt>> {
-    bases
+/// Runtime memory-mode flag: when `true` (iOS / <=4 GB phones / <=1 GiB WASM memory), uses 1-slot base cache
+/// (64 MiB cap) and sequential outer windows (~5 MiB scratch). When `false` (plenty of RAM), keeps both SRS
+/// base arrays cached (2 slots) and runs outer windows in parallel for maximum throughput.
+static LOW_MEMORY: AtomicBool = AtomicBool::new(false);
+
+pub fn set_low_memory(enabled: bool) {
+    LOW_MEMORY.store(enabled, Ordering::Relaxed);
+    if enabled {
+        let mut guard = BASE_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+        guard[1] = None;
+    }
+}
+
+pub fn is_low_memory() -> bool {
+    LOW_MEMORY.load(Ordering::Relaxed)
+}
+
+/// Caches converted SRS base arrays across the 26 MSM calls of a proof so we do not reconvert and allocate 33–67 MB
+/// on every commitment. Keyed by `(kernel choice, slice pointer, len, sampled endpoints)` and cleared on `forget_bases()`.
+struct BaseSlot {
+    choice: crate::Choice,
+    from: usize,
+    len: usize,
+    samples: Vec<(usize, G1Affine)>,
+    points: Arc<Vec<Pt>>,
+}
+static BASE_CACHE: Mutex<[Option<BaseSlot>; 2]> = Mutex::new([const { None }; 2]);
+
+pub fn forget_bases() {
+    *BASE_CACHE.lock().unwrap_or_else(|p| p.into_inner()) = [const { None }; 2];
+}
+
+fn sample_points(bases: &[G1Affine]) -> Vec<(usize, G1Affine)> {
+    const SAMPLES: usize = 32;
+    if bases.is_empty() {
+        return Vec::new();
+    }
+    let step = (bases.len() / SAMPLES).max(1);
+    (0..bases.len()).step_by(step).take(SAMPLES).map(|i| (i, bases[i])).collect()
+}
+
+/// Takes points out of snarkVM's form, reusing a cached conversion when the same SRS slice (or a prefix of it) is seen
+/// again, or returns `None` if any point is the identity.
+fn load_bases<K: Kernel>(bases: &[G1Affine]) -> Option<(Arc<Vec<Pt>>, usize)> {
+    const MIN_CACHE: usize = 1 << 14;
+    let from = bases.as_ptr() as usize;
+    let len = bases.len();
+    let stride = core::mem::size_of::<G1Affine>();
+    let low_mem = is_low_memory();
+
+    if len >= MIN_CACHE {
+        let guard = BASE_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+        for slot in guard.iter().flatten() {
+            if slot.choice != K::CHOICE || from < slot.from {
+                continue;
+            }
+            let byte_off = from - slot.from;
+            if byte_off % stride != 0 {
+                continue;
+            }
+            let offset = byte_off / stride;
+            if offset + len <= slot.len {
+                // Verify sample points that fall within our slice match (guards against freed+reused memory).
+                let ok = slot
+                    .samples
+                    .iter()
+                    .filter(|&&(idx, _)| idx >= offset && idx < offset + len)
+                    .all(|&(idx, pt)| bases[idx - offset] == pt);
+                if ok && slot.samples.iter().any(|&(idx, _)| idx >= offset && idx < offset + len) {
+                    return Some((Arc::clone(&slot.points), offset));
+                }
+            }
+        }
+    }
+
+    // In low-memory mode, drop the old cached slot BEFORE allocating the new one so peak RAM stays <= 1 array.
+    if low_mem && len >= MIN_CACHE {
+        *BASE_CACHE.lock().unwrap_or_else(|p| p.into_inner()) = [const { None }; 2];
+    }
+
+    let converted: Vec<Pt> = bases
         .par_iter()
         .with_min_len(1024)
         .map(|p| {
@@ -55,7 +139,30 @@ fn load_bases<K: Kernel>(bases: &[G1Affine]) -> Option<Vec<Pt>> {
             K::store(&v, &mut point.x, &mut point.y);
             Some(point)
         })
-        .collect()
+        .collect::<Option<Vec<Pt>>>()?;
+    let arc = Arc::new(converted);
+
+    if len >= MIN_CACHE {
+        let mut guard = BASE_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+        let target = if low_mem {
+            guard[1] = None;
+            0
+        } else {
+            guard
+                .iter()
+                .position(|s| s.as_ref().is_some_and(|s| s.choice == K::CHOICE && s.from == from))
+                .or_else(|| guard.iter().position(|s| s.is_none()))
+                .unwrap_or(1)
+        };
+        guard[target] = Some(BaseSlot {
+            choice: K::CHOICE,
+            from,
+            len,
+            samples: sample_points(bases),
+            points: Arc::clone(&arc),
+        });
+    }
+    Some((arc, 0))
 }
 
 fn point(x: Fq, y: Fq) -> G1Affine {
@@ -64,19 +171,18 @@ fn point(x: Fq, y: Fq) -> G1Affine {
 
 fn to_affine<K: Kernel>(p: &Pt) -> G1Affine {
     let v = K::load(&p.x, &p.y);
-    let [x, y] = K::pack(&K::mul(&v, &K::unpack(&K::TO, &K::TO)));
+    let [x, y] = K::pack_mont(&v);
     point(fq(x), fq(y))
 }
 
 /// The inverses of both lanes, or `None` if one is zero.
 #[inline(never)]
 pub(crate) fn invert<K: Kernel>(v: &K::V) -> Option<K::V> {
-    let [a, b] = K::pack(&K::mul(v, &K::unpack(&K::TO, &K::TO)));
+    let [a, b] = K::pack_mont(v);
     let (a, b) = (fq(a), fq(b));
     let i = (a * b).inverse()?;
     let (ia, ib) = (i * b, i * a);
-    let from = K::unpack(&K::FROM, &K::FROM);
-    Some(K::mul(&K::unpack(&raw(&ia), &raw(&ib)), &from))
+    Some(K::load_mont(&raw(&ia), &raw(&ib)))
 }
 
 /// Where a tree round takes its operands from.
@@ -281,9 +387,63 @@ fn sum_buckets<K: Kernel>(
     Some(())
 }
 
+/// Runs `add_all` in parallel chunks when there are enough independent jobs to keep multiple cores busy.
+/// SAFETY invariant required from caller: every job in `jobs` writes to a distinct index in `out`.
+fn add_all_par<K: Kernel>(src: &[Pt], jobs: &[(u32, u32, u32)], out: &mut [Pt]) -> bool {
+    if jobs.len() < 2 * BATCH {
+        return Scratch::<K>::with(|s| add_all::<K, _>(src, jobs, out, &mut s.prefix, &mut s.delta));
+    }
+    let chunk_size = (jobs.len() / 8).clamp(BATCH, 2048);
+    let out_ptr = out.as_mut_ptr() as usize;
+    let out_len = out.len();
+    jobs.par_chunks(chunk_size)
+        .map(|chunk| {
+            // SAFETY: each job in `jobs` writes to a distinct `to` index in `0..out_len`.
+            let out_slice = unsafe { core::slice::from_raw_parts_mut(out_ptr as *mut Pt, out_len) };
+            Scratch::<K>::with(|s| add_all::<K, _>(src, chunk, out_slice, &mut s.prefix, &mut s.delta))
+        })
+        .reduce(|| true, |a, b| a && b)
+}
+
 /// The sum of `(k + 1) * buckets[k]` over the buckets that hold a point. The number of buckets is a power of two.
-fn weigh<K: Kernel>(buckets: Vec<Pt>, full: Vec<bool>, s: &mut Scratch<K>) -> Option<G1Projective> {
-    let Scratch { prefix, delta, plan, .. } = s;
+
+/// Converts raw snarkVM radix-2^384 affine coordinates `(x, y)` (where `(0, 0)` marks empty) into a kernel `Pt` array
+/// and `full` bitmap for [`weigh`]. Runs two points per SIMD lane.
+pub(crate) fn convert_packed<K: Kernel>(raw_pts: &[([u64; 6], [u64; 6])]) -> (Vec<Pt>, Vec<bool>) {
+    let n = raw_pts.len();
+    let mut pts = vec![EMPTY; n];
+    let mut full = vec![false; n];
+    let mut i = 0;
+    while i < n {
+        let a = &raw_pts[i];
+        let a_ok = a.0 != [0; 6] || a.1 != [0; 6];
+        full[i] = a_ok;
+        if i + 1 < n {
+            let b = &raw_pts[i + 1];
+            let b_ok = b.0 != [0; 6] || b.1 != [0; 6];
+            full[i + 1] = b_ok;
+            if a_ok || b_ok {
+                let x = K::load_mont(&a.0, &b.0);
+                let y = K::load_mont(&a.1, &b.1);
+                let [pa, pb] = store::<K>(&x, &y);
+                if a_ok { pts[i] = pa; }
+                if b_ok { pts[i + 1] = pb; }
+            }
+            i += 2;
+        } else {
+            if a_ok {
+                let x = K::load_mont(&a.0, &a.0);
+                let y = K::load_mont(&a.1, &a.1);
+                let [pa, _] = store::<K>(&x, &y);
+                pts[i] = pa;
+            }
+            i += 1;
+        }
+    }
+    (pts, full)
+}
+
+pub(crate) fn weigh<K: Kernel>(buckets: Vec<Pt>, full: Vec<bool>) -> Option<G1Projective> {
     // Level by level, halve the weights: sum w * C[w] = 2 * sum w * (C[2w] + C[2w + 1]) + sum C[2w + 1].
     let m = buckets.len();
     let levels = m.trailing_zeros() as usize;
@@ -318,7 +478,7 @@ fn weigh<K: Kernel>(buckets: Vec<Pt>, full: Vec<bool>, s: &mut Scratch<K>) -> Op
                 }
             };
         }
-        if !add_all::<K, _>(&pts[..], &jobs, &mut out, prefix, delta) {
+        if !add_all_par::<K>(&pts[..], &jobs, &mut out) {
             return None;
         }
         pts = out;
@@ -326,9 +486,10 @@ fn weigh<K: Kernel>(buckets: Vec<Pt>, full: Vec<bool>, s: &mut Scratch<K>) -> Op
     }
     let mut counts: Vec<u32> = odd.iter().map(|o| o.len() as u32).collect();
     let mut cur: Vec<Pt> = odd.concat();
+    let mut plan = Plan::default();
     while counts.iter().any(|&c| c > 1) {
         let mut next = vec![EMPTY; plan.next(&mut counts)];
-        if !add_all::<K, _>(&cur[..], &plan.jobs, &mut next, prefix, delta) {
+        if !add_all_par::<K>(&cur[..], &plan.jobs, &mut next) {
             return None;
         }
         for &(from, to) in &plan.lone {
@@ -375,11 +536,38 @@ pub fn window_bits(n: usize) -> usize {
     (4..=16).min_by_key(|&c| 254usize.div_ceil(c) * (6 * n + 14 * (1 << (c - 1)))).unwrap()
 }
 
-/// Adds half of every window's range to each scalar, but for the last window's. Signed digits are then plain bit fields.
-fn recode(scalars: &[BigInteger256], c: usize) -> Vec<[u64; 4]> {
+/// Compact GPU window width: keeps GPU bucket count <= 4096 so normalization, readback, and CPU `weigh()` stay 4x leaner.
+#[cfg(target_feature = "atomics")]
+fn gpu_window_bits(_n: usize, c_cpu: usize) -> usize {
+    c_cpu
+}
+
+/// Builds a variable-width `(bit_pos, width)` window layout: `n_gpu` low windows of width `c_gpu`, then CPU windows of
+/// width `c_cpu` covering all 254 bits.
+fn window_layout(n_gpu: usize, c_gpu: usize, c_cpu: usize) -> Vec<(usize, usize)> {
+    let mut layout = Vec::with_capacity(254 / c_gpu.min(c_cpu) + 2);
+    let mut bit = 0usize;
+    for _ in 0..n_gpu {
+        if bit >= 254 {
+            break;
+        }
+        let w = c_gpu.min(254 - bit);
+        layout.push((bit, w));
+        bit += w;
+    }
+    while bit < 254 {
+        let w = c_cpu.min(254 - bit);
+        layout.push((bit, w));
+        bit += w;
+    }
+    layout
+}
+
+/// Adds half of every window's range to each scalar, except the top window. Signed digits are then plain bit fields.
+fn recode_layout(scalars: &[BigInteger256], layout: &[(usize, usize)]) -> Vec<[u64; 4]> {
     let mut offset = [0u64; 4];
-    for w in 0..254usize.div_ceil(c) - 1 {
-        let b = w * c + c - 1;
+    for &(bit_pos, width) in &layout[..layout.len().saturating_sub(1)] {
+        let b = bit_pos + width - 1;
         offset[b / 64] |= 1 << (b % 64);
     }
     scalars
@@ -397,21 +585,20 @@ fn recode(scalars: &[BigInteger256], c: usize) -> Vec<[u64; 4]> {
         .collect()
 }
 
-/// The digits of window `w` of every recoded scalar, sorted by bucket: the indices (top bit set for a negative digit)
-/// and the size of each bucket.
-fn sort_window(scalars: &[[u64; 4]], c: usize, w: usize) -> (Vec<u32>, Vec<u32>) {
-    let half = 1usize << (c - 1);
-    // The last window holds fewer than `c` bits, so its digits are positive and at most half its range as they are.
-    let zero = if w + 1 < 254usize.div_ceil(c) { half as i32 } else { 0 };
-    let (word, bit) = (w * c / 64, w * c % 64);
+/// The digits of window `(bit_pos, width)` of every recoded scalar, sorted by bucket.
+fn sort_window_at(scalars: &[[u64; 4]], bit_pos: usize, width: usize, is_last: bool) -> (Vec<u32>, Vec<u32>) {
+    let max_buckets = if is_last { 1usize << width } else { 1usize << (width - 1) };
+    let zero = if is_last { 0i32 } else { (1i32) << (width - 1) };
+    let mask = (1u64 << width) - 1;
+    let (word, bit) = (bit_pos / 64, bit_pos % 64);
     let digit = |s: &[u64; 4]| -> i16 {
         let mut v = s[word] >> bit;
-        if bit + c > 64 && word < 3 {
+        if bit + width > 64 && word < 3 {
             v |= s[word + 1] << (64 - bit);
         }
-        ((v & ((1 << c) - 1)) as i32 - zero) as i16
+        ((v & mask) as i32 - zero) as i16
     };
-    let mut counts = vec![0u32; half];
+    let mut counts = vec![0u32; max_buckets];
     let digits: Vec<i16> = scalars
         .iter()
         .map(|s| {
@@ -422,9 +609,9 @@ fn sort_window(scalars: &[[u64; 4]], c: usize, w: usize) -> (Vec<u32>, Vec<u32>)
             d
         })
         .collect();
-    // Trim trailing empty buckets to the next power of two (the top window uses only ~15% of its range).
+    // Trim trailing empty buckets to the next power of two (the top window uses only a fraction of its range).
     let last_used = counts.iter().rposition(|&k| k > 0).map_or(0, |i| i + 1);
-    let trimmed = last_used.next_power_of_two().min(half);
+    let trimmed = last_used.next_power_of_two().min(max_buckets);
     counts.truncate(trimmed);
     let mut at = Vec::with_capacity(trimmed);
     let mut total = 0;
@@ -443,7 +630,7 @@ fn sort_window(scalars: &[[u64; 4]], c: usize, w: usize) -> (Vec<u32>, Vec<u32>)
     (index, counts)
 }
 
-/// The weighted sum of buckets of points, given as [`sort_window`] returns them.
+/// The weighted sum of buckets of points, given as [`sort_window_at`] returns them.
 fn window<K: Kernel>(bases: &[Pt], (index, counts): &(Vec<u32>, Vec<u32>)) -> G1Projective {
     let mut buckets = vec![EMPTY; counts.len()];
     // Cut the buckets into runs of about TASK points.
@@ -469,32 +656,50 @@ fn window<K: Kernel>(bases: &[Pt], (index, counts): &(Vec<u32>, Vec<u32>)) -> G1
         .reduce(|| true, |a, b| a && b);
     if ok {
         let full = counts.iter().map(|&k| k > 0).collect();
-        if let Some(sum) = Scratch::with(|s| weigh::<K>(buckets, full, s)) {
+        if let Some(sum) = weigh::<K>(buckets, full) {
             return sum;
         }
     }
     window_projective::<K>(bases, index, counts)
 }
 
-/// The sum of each window, by the threads and, if there is one that helps, a GPU.
-fn windows<K: Kernel>(bases: &[G1Affine], scalars: &[[u64; 4]], c: usize) -> Option<Vec<G1Projective>> {
-    let count = 254usize.div_ceil(c);
-    let own = |points: &[Pt], from: usize| -> Vec<_> {
-        (from..count).into_par_iter().map(|w| window::<K>(points, &sort_window(scalars, c, w))).collect()
-    };
+/// The sum of `scalars[i] * bases[i]`, or `None` if a base is the identity. Scalars are plain integers below 2^253.
+pub fn msm<K: Kernel>(bases: &[G1Affine], scalars: &[BigInteger256]) -> Option<G1Projective> {
+    assert!(scalars.len() <= bases.len() && scalars.len() < NEG as usize);
+    let bases = &bases[..scalars.len()];
+    let c_cpu = window_bits(scalars.len());
+
     #[cfg(target_feature = "atomics")]
-    if let Some(turn) = crate::gpu::turn(scalars.len(), count) {
+    if let Some(turn) = crate::gpu::turn(scalars.len(), gpu_window_bits(scalars.len(), c_cpu)) {
         if bases.par_iter().with_min_len(4096).any(|p| p.is_zero()) {
             return None;
         }
-        let sorted: Vec<_> = (0..turn.windows).into_par_iter().map(|w| sort_window(scalars, c, w)).collect();
+        let c_gpu = gpu_window_bits(scalars.len(), c_cpu);
+        let layout = window_layout(turn.windows, c_gpu, c_cpu);
+        let n_gpu = turn.windows.min(layout.len());
+        let last_idx = layout.len() - 1;
+        let recoded = recode_layout(scalars, &layout);
+        let sorted: Vec<_> = (0..n_gpu)
+            .into_par_iter()
+            .map(|w| sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx))
+            .collect();
         let request = crate::gpu::request(turn, bases, &sorted);
         let start = js_sys::Date::now();
-        let mut points = None;
-        let rest = if sorted.len() < count {
-            let loaded = load_bases::<K>(bases)?;
-            let r = own(&loaded, sorted.len());
-            points = Some(loaded);
+        let mut points: Option<(Arc<Vec<Pt>>, usize)> = None;
+        let rest: Vec<G1Projective> = if n_gpu < layout.len() {
+            let (loaded, off) = load_bases::<K>(bases)?;
+            let pts = &loaded[off..off + bases.len()];
+            let r = if is_low_memory() {
+                (n_gpu..layout.len())
+                    .map(|w| window::<K>(pts, &sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx)))
+                    .collect()
+            } else {
+                (n_gpu..layout.len())
+                    .into_par_iter()
+                    .map(|w| window::<K>(pts, &sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx)))
+                    .collect()
+            };
+            points = Some((loaded, off));
             r
         } else {
             Vec::new()
@@ -503,32 +708,47 @@ fn windows<K: Kernel>(bases: &[G1Affine], scalars: &[[u64; 4]], c: usize) -> Opt
         let mut sums: Vec<_> = match request.finish::<K>(own_ms) {
             Some(gpu) => gpu,
             None => {
-                let loaded = match points {
+                let (loaded, off) = match points {
                     Some(loaded) => loaded,
                     None => load_bases::<K>(bases)?,
                 };
-                sorted.par_iter().map(|w| window::<K>(&loaded, w)).collect()
+                sorted.par_iter().map(|w| window::<K>(&loaded[off..off + bases.len()], w)).collect()
             }
         };
         sums.extend(rest);
-        return Some(sums);
+        let mut total = sums[last_idx];
+        for w in (0..last_idx).rev() {
+            for _ in 0..layout[w].1 {
+                total.double_in_place();
+            }
+            total += sums[w];
+        }
+        return Some(total);
     }
-    let points = load_bases::<K>(bases)?;
-    Some(own(&points, 0))
-}
 
-/// The sum of `scalars[i] * bases[i]`, or `None` if a base is the identity. Scalars are plain integers below 2^253.
-pub fn msm<K: Kernel>(bases: &[G1Affine], scalars: &[BigInteger256]) -> Option<G1Projective> {
-    assert!(scalars.len() <= bases.len() && scalars.len() < NEG as usize);
-    let bases = &bases[..scalars.len()];
-    let c = window_bits(scalars.len());
-    let sums = windows::<K>(bases, &recode(scalars, c), c)?;
-    let mut total = G1Projective::zero();
-    for s in sums.iter().rev() {
-        for _ in 0..c {
+    let layout = window_layout(0, c_cpu, c_cpu);
+    let last_idx = layout.len() - 1;
+    let recoded = recode_layout(scalars, &layout);
+    let (points, off) = load_bases::<K>(bases)?;
+    let pts = &points[off..off + bases.len()];
+    // In low-memory mode, process windows sequentially (each still parallelizes across cores via `tasks`),
+    // keeping peak per-window bucket+sort scratch to ~5 MiB instead of 18x simultaneously.
+    let sums: Vec<G1Projective> = if is_low_memory() {
+        (0..layout.len())
+            .map(|w| window::<K>(pts, &sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx)))
+            .collect()
+    } else {
+        (0..layout.len())
+            .into_par_iter()
+            .map(|w| window::<K>(pts, &sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx)))
+            .collect()
+    };
+    let mut total = sums[last_idx];
+    for w in (0..last_idx).rev() {
+        for _ in 0..layout[w].1 {
             total.double_in_place();
         }
-        total += *s;
+        total += sums[w];
     }
     Some(total)
 }

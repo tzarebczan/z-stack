@@ -210,6 +210,13 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
             let (wa, wb, wc) = (multiplier * eta_a, multiplier * eta_b, multiplier * eta_c);
 
             // Combine M_a, M_b, M_c on variable_domain into one vector of evaluations.
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            let mut m_comb_evals: Vec<F> = if crate::fft::wasm32::is_fr::<F>() && m_a.len() >= 64 {
+                crate::fft::wasm32::lincomb3(&m_a, &m_b, &m_c, wa, wb, wc)
+            } else {
+                m_a.par_iter().zip_eq(&m_b).zip_eq(&m_c).map(|((&a, &b), &c)| wa * a + wb * b + wc * c).collect()
+            };
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
             let mut m_comb_evals: Vec<F> = m_a
                 .par_iter()
                 .zip_eq(&m_b)
@@ -256,11 +263,30 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
             // Write M_comb * Z_comb = L + X^n * H = H * (X^n - 1) + (L + H).
             // Its remainder modulo X^n - 1 is L + H, whose evaluations on C_i are M_comb(h) * Z_comb(h).
             let mut xg_evals = z_comb_evals;
-            xg_evals
-                .par_chunks_mut(1024)
-                .zip_eq(m_comb_evals.par_chunks(1024))
-                .for_each(|(z, m)| z.iter_mut().zip(m).for_each(|(a, b)| *a *= b));
-            variable_domain.in_order_ifft_in_place_with_pc(&mut xg_evals, &circuit.ifft_precomputation);
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            if crate::fft::wasm32::is_vectorized::<F, F>(variable_domain.size()) {
+                let inv_c = crate::fft::wasm32::mul_assign_unscaled(&mut xg_evals, &m_comb_evals);
+                crate::fft::wasm32::transform_coset(
+                    &mut xg_evals,
+                    variable_domain.group_gen,
+                    None,
+                    Some((variable_domain.size_inv * inv_c, None)),
+                );
+            } else {
+                xg_evals
+                    .par_chunks_mut(1024)
+                    .zip_eq(m_comb_evals.par_chunks(1024))
+                    .for_each(|(z, m)| z.iter_mut().zip(m).for_each(|(a, b)| *a *= b));
+                variable_domain.in_order_ifft_in_place_with_pc(&mut xg_evals, &circuit.ifft_precomputation);
+            }
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+            {
+                xg_evals
+                    .par_chunks_mut(1024)
+                    .zip_eq(m_comb_evals.par_chunks(1024))
+                    .for_each(|(z, m)| z.iter_mut().zip(m).for_each(|(a, b)| *a *= b));
+                variable_domain.in_order_ifft_in_place_with_pc(&mut xg_evals, &circuit.ifft_precomputation);
+            }
             let xg_1_i = DensePolynomial::from_coefficients_vec(xg_evals);
 
             // Compute H = (M_comb * Z_comb - (L + H)) / (X^n - 1) via size-n coset transforms.

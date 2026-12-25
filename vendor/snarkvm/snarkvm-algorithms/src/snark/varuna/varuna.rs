@@ -596,10 +596,15 @@ where
 
         // We take out values from state before they are consumed.
         let first_round_oracles = prover_state.first_round_oracles.take().unwrap();
-        let index_a_polys =
-            prover_state.circuit_specific_states.values_mut().flat_map(|s| s.a_polys.take().unwrap()).collect_vec();
-        let index_b_polys =
-            prover_state.circuit_specific_states.values_mut().flat_map(|s| s.b_polys.take().unwrap()).collect_vec();
+        let has_retained_ab = prover_state.circuit_specific_states.values().all(|s| s.a_polys.is_some() && s.b_polys.is_some());
+        let (index_a_polys, index_b_polys) = if has_retained_ab {
+            (
+                prover_state.circuit_specific_states.values_mut().flat_map(|s| s.a_polys.take().unwrap()).collect_vec(),
+                prover_state.circuit_specific_states.values_mut().flat_map(|s| s.b_polys.take().unwrap()).collect_vec(),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
 
         // --------------------------------------------------------------------
         // Fifth round
@@ -620,25 +625,58 @@ where
         let verifier_state = AHPForR1CS::<_, SM>::verifier_fifth_round(verifier_state, &mut sponge)?;
         // --------------------------------------------------------------------
 
+        // Compute the AHP verifier's query set (needed before reconstructing combined `matrix_sumcheck_ab`).
+        let (query_set, verifier_state) = AHPForR1CS::<_, SM>::verifier_query_set(verifier_state);
+        trace!("Final challenge gamma: {:?}", verifier_state.gamma);
+
         // Gather prover polynomials in one vector.
-        let polynomials: Vec<_> = index_a_polys
-            .into_iter()
-            .chain(index_b_polys)
-            .chain(first_round_oracles.into_iter())
-            .chain(second_oracles.into_iter())
-            .chain(third_oracles.into_iter())
-            .chain(fourth_oracles.into_iter())
-            .chain(fifth_oracles.into_iter())
-            .collect();
-        ensure!(
-            polynomials.len()
-                == num_unique_circuits * 6 + // numerator and denominator for each matrix sumcheck
-            AHPForR1CS::<E::Fr, SM>::num_first_round_oracles(total_instances) +
-            AHPForR1CS::<E::Fr, SM>::num_second_round_oracles() +
-            AHPForR1CS::<E::Fr, SM>::num_third_round_oracles() +
-            AHPForR1CS::<E::Fr, SM>::num_fourth_round_oracles(num_unique_circuits) +
-            AHPForR1CS::<E::Fr, SM>::num_fifth_round_oracles()
-        );
+        let (polynomials, indexer_randomness) = if !has_retained_ab {
+            let circuits_by_id: BTreeMap<CircuitId, _> =
+                keys_to_constraints.keys().map(|pk| (pk.circuit.id, pk.circuit.deref())).collect();
+            let matrix_sumcheck_ab = AHPForR1CS::<_, SM>::compute_matrix_sumcheck_ab(
+                &circuits_by_id,
+                &fourth_oracles,
+                &prover_fourth_message,
+                &verifier_state,
+            )?;
+            let polynomials: Vec<_> = core::iter::once(matrix_sumcheck_ab)
+                .chain(first_round_oracles.into_iter())
+                .chain(second_oracles.into_iter())
+                .chain(third_oracles.into_iter())
+                .chain(fourth_oracles.into_iter())
+                .chain(fifth_oracles.into_iter())
+                .collect();
+            ensure!(
+                polynomials.len()
+                    == 1 + // combined matrix_sumcheck_ab
+                AHPForR1CS::<E::Fr, SM>::num_first_round_oracles(total_instances) +
+                AHPForR1CS::<E::Fr, SM>::num_second_round_oracles() +
+                AHPForR1CS::<E::Fr, SM>::num_third_round_oracles() +
+                AHPForR1CS::<E::Fr, SM>::num_fourth_round_oracles(num_unique_circuits) +
+                AHPForR1CS::<E::Fr, SM>::num_fifth_round_oracles()
+            );
+            (polynomials, vec![Randomness::<E>::empty(); 1])
+        } else {
+            let polynomials: Vec<_> = index_a_polys
+                .into_iter()
+                .chain(index_b_polys)
+                .chain(first_round_oracles.into_iter())
+                .chain(second_oracles.into_iter())
+                .chain(third_oracles.into_iter())
+                .chain(fourth_oracles.into_iter())
+                .chain(fifth_oracles.into_iter())
+                .collect();
+            ensure!(
+                polynomials.len()
+                    == num_unique_circuits * 6 + // numerator and denominator for each matrix sumcheck
+                AHPForR1CS::<E::Fr, SM>::num_first_round_oracles(total_instances) +
+                AHPForR1CS::<E::Fr, SM>::num_second_round_oracles() +
+                AHPForR1CS::<E::Fr, SM>::num_third_round_oracles() +
+                AHPForR1CS::<E::Fr, SM>::num_fourth_round_oracles(num_unique_circuits) +
+                AHPForR1CS::<E::Fr, SM>::num_fifth_round_oracles()
+            );
+            (polynomials, vec![Randomness::<E>::empty(); 6 * num_unique_circuits])
+        };
 
         // Gather commitments in one vector.
         let witness_comm_len = if SM::ZK { first_commitments.len() - 1 } else { first_commitments.len() };
@@ -666,7 +704,6 @@ where
         };
 
         // Gather commitment randomness together.
-        let indexer_randomness = vec![Randomness::<E>::empty(); 6 * num_unique_circuits];
         let commitment_randomnesses: Vec<Randomness<E>> = indexer_randomness
             .into_iter()
             .chain(first_commitment_randomnesses)
@@ -683,9 +720,6 @@ where
             ensure!(commitment_randomnesses.iter().all(|r| r == &empty_randomness));
         }
 
-        // Compute the AHP verifier's query set.
-        let (query_set, verifier_state) = AHPForR1CS::<_, SM>::verifier_query_set(verifier_state);
-        trace!("Final challenge gamma: {:?}", verifier_state.gamma);
         let memoized = MemoizedEvaluations { inner: &polynomials, memo: Default::default() };
         let lc_s = {
             let _lc_time = timing_span!("Constructing linear combinations").entered();
