@@ -1417,6 +1417,7 @@ impl WalletWrite for WebWallet {
             address,
             spent: false,
             spent_in: None,
+            scanned_spend: None,
         });
         self.credit_transparent_receipt(
             &txid,

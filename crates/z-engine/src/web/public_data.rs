@@ -248,6 +248,7 @@ mod tests {
             address: taddr,
             spent: false,
             spent_in: None,
+            scanned_spend: None,
         });
         w.transparent_pir
             .unverified_outputs
@@ -974,6 +975,10 @@ impl WebWallet {
                         if u.txid == prev && u.index == input.prevout_index {
                             u.spent = true;
                             u.spent_in = Some(txid.clone());
+                            u.scanned_spend = Some(super::store::ScannedSpend {
+                                txid: txid.clone(),
+                                height,
+                            });
                             involved = true;
                         }
                     }
@@ -1016,6 +1021,7 @@ impl WebWallet {
                             coinbase: CoinbaseStatus::from_transaction(tx.index == 0),
                             spent: false,
                             spent_in: None,
+                            scanned_spend: None,
                         });
                         found += 1;
                     }

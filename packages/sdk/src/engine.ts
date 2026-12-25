@@ -150,12 +150,15 @@ export type SendOptions = Partial<HardwareSendOptions> & {
 export type InputsSpent = {
   /** Every block up to here was read. */
   height: number;
-  /** In the order asked. `null`: this wallet cannot tell. Never treat that as unspent. */
+  /**
+   * In the order asked. `true`: a block that this wallet read, and that is still in its chain,
+   * spends it. `null`: this wallet cannot tell, also if only a server says that it was spent.
+   * Never treat that as unspent.
+   */
   spent: Array<boolean | null>;
   /**
-   * In the order asked: the mined transaction (display-order ID) that spends it. `null` if it is
-   * not spent, or if this wallet did not read the spend itself and so does not know. The
-   * block can still be undone: compare its height with `height`.
+   * In the order asked: the transaction (display-order ID) in that block. `null` where `spent`
+   * is not `true`. The block can still be undone: compare its height with `height`.
    */
   spentBy: Array<{ txid: string; height: number } | null>;
 };

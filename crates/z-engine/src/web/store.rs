@@ -338,6 +338,18 @@ pub(crate) struct StoredUtxo {
     pub spent: bool,
     #[serde(default)]
     pub spent_in: Option<String>,
+    /// Only the block scan writes this. `spent_in` can also be our own unmined payment, or
+    /// what a server claims.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scanned_spend: Option<ScannedSpend>,
+}
+
+/// The transaction (wire-order hex) in a scanned block that spends a coin.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ScannedSpend {
+    pub txid: String,
+    pub height: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -3715,6 +3727,7 @@ impl WebWallet {
         }
         self.utxos.retain(|u| u.height == 0 || u.height <= keep);
         for u in &mut self.utxos {
+            u.scanned_spend.take_if(|spend| spend.height > keep);
             if u.spent && !stays_pending(&u.spent_in) {
                 if let Some(txid) = &u.spent_in {
                     let mined = self.txs.get(txid).and_then(|t| t.mined_height);
@@ -5496,6 +5509,7 @@ impl WebWallet {
                     .unwrap_or_default(),
                 spent,
                 spent_in,
+                scanned_spend: None,
             });
         }
         let incoming: Vec<_> = next
@@ -5547,6 +5561,10 @@ impl WebWallet {
             .map(|u| (u.txid.clone(), u.index))
             .collect();
         next.extend(kept);
+        // The coverage that this evidence rests on is dropped below.
+        for u in &mut next {
+            u.scanned_spend = None;
+        }
         self.utxos = next;
         for (txid, index, value, height) in credited {
             self.credit_transparent_receipt(&txid, index, value, Some(height), false);

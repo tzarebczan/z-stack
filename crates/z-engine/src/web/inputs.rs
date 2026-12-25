@@ -50,8 +50,13 @@ impl WebWallet {
                         .iter()
                         .find(|note| note.pool == pool.name() && note.nf == nf)
                         .map_or((None, None), |note| {
-                            let by = note.spent_height.zip(note.spent_in.as_deref());
-                            (Some(note.spent_height.is_some()), by.map(spender))
+                            // Only the block scan writes this height.
+                            if let Some(height) = note.spent_height {
+                                let by = note.spent_in.as_deref();
+                                return (Some(true), by.map(|id| spender(id, height)));
+                            }
+                            let open = !note.spent || self.is_unmined(note.spent_in.as_deref());
+                            (open.then_some(false), None)
                         })
                 }
                 Input::Outpoint { txid, index } => self.outpoint_spent(txid, *index),
@@ -70,19 +75,23 @@ impl WebWallet {
         else {
             return unknown;
         };
-        let known = utxo.spent_in.as_deref().and_then(|id| {
-            let tx = self.txs().get(id)?;
-            Some((id, tx.mined_height))
-        });
-        if let Some((id, Some(height))) = known {
-            #[cfg(feature = "transparent-pir")]
-            if self.transparent_pir.only_claims_spend(id, &wire, index) {
-                return (Some(true), None);
-            }
-            return (Some(true), Some(spender((height, id))));
+        // Address lookups do not read every block; only the compact scan does. What it read
+        // counts while it lies on the wallet's chain.
+        let Some(read) = self.transparent_scan.as_ref().filter(|scan| {
+            scan.height <= self.scanned_height()
+                && self.hash_at(scan.height) == Some(scan.hash.as_str())
+        }) else {
+            return unknown;
+        };
+        if let Some(spend) = utxo
+            .scanned_spend
+            .as_ref()
+            .filter(|spend| spend.height <= read.height)
+        {
+            return (Some(true), Some(spender(&spend.txid, spend.height)));
         }
-        // Spent, but the wallet does not know by what.
-        if utxo.spent && known.is_none() {
+        // Somebody says that it was spent, but no block that was read shows it.
+        if utxo.spent && !self.is_unmined(utxo.spent_in.as_deref()) {
             return unknown;
         }
         // The scan did not see the coin arrive, so it may have passed its spend as well.
@@ -96,13 +105,20 @@ impl WebWallet {
         {
             return unknown;
         }
-        // Address lookups do not read every block; only the compact scan does.
-        let read = self.transparent_scan.as_ref().map(|scan| scan.height);
-        ((read == Some(self.scanned_height())).then_some(false), None)
+        (
+            (read.height == self.scanned_height()).then_some(false),
+            None,
+        )
+    }
+
+    /// Whether this is a transaction of the wallet that nobody says was mined.
+    fn is_unmined(&self, wire: Option<&str>) -> bool {
+        wire.and_then(|id| self.txs().get(id))
+            .is_some_and(|tx| tx.mined_height.is_none())
     }
 }
 
-fn spender((height, wire): (u32, &str)) -> Spender {
+fn spender(wire: &str, height: u32) -> Spender {
     Spender {
         txid: WebWallet::display_txid(wire),
         height,

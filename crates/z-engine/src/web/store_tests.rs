@@ -4511,8 +4511,9 @@ fn a_transparent_input_is_unspent_only_where_every_block_was_read() {
 
     w.transparent_scan = None;
     assert_eq!(w.inputs_spent(&names).unwrap().spent, vec![None]);
+    let hashes = w.block_hashes.clone();
     let read_to = |height| {
-        let hash = String::new();
+        let hash = hashes[&height].clone();
         Some(crate::web::public_data::ScanCoverage { height, hash })
     };
     // The last block was read for notes, but not yet for coins.
@@ -4524,11 +4525,10 @@ fn a_transparent_input_is_unspent_only_where_every_block_was_read() {
     w.utxos[0].height = 0;
     assert_eq!(w.inputs_spent(&names).unwrap().spent, vec![None]);
     w.utxos[0].height = 1;
+    // Somebody says that it was mined, but no block that was read has it.
     w.txs.get_mut(&wire).unwrap().mined_height = Some(2);
     let answer = w.inputs_spent(&names).unwrap();
-    assert_eq!(answer.spent, vec![Some(true)]);
-    let by = answer.spent_by[0].as_ref().unwrap();
-    assert_eq!((by.txid.as_str(), by.height), (txid.as_str(), 2));
+    assert_eq!((answer.spent, answer.spent_by), (vec![None], vec![None]));
     let other = vec![format!("transparent:{}:7", spent.txid())];
     assert_eq!(w.inputs_spent(&other).unwrap().spent, vec![None]);
 }
@@ -4564,4 +4564,96 @@ fn a_send_can_expire_sooner_but_never_later() {
         .prove_transparent_send_limited(REGTEST_FAUCET_MNEMONIC, &destination, "0.1", limits(40))
         .unwrap();
     assert_eq!(expiry_of(&w, &sent).1, w.scanned_height + 40);
+}
+
+/// P was refused, and Q reuses its coin. The coin list is one block ahead and shows Q's change
+/// in a block that is then replaced. No block that the wallet reads has Q in it.
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn a_coin_list_cannot_make_a_payment_a_spender() {
+    let mut w = wallet();
+    let b1 = empty_block(1, vec![0; 32]);
+    let b2 = empty_block(2, b1.hash.clone());
+    w.apply_compact_blocks_blob(&super::super::encode_delimited([b1, b2]))
+        .unwrap();
+    let list = |txid: &str, value: u64, height: u32| {
+        serde_json::json!({"utxos":[{"txid":txid,"index":0,"script":"76a914d3c0870e8e13a9ec320f1280889127aa15a4c0a188ac","valueZat":value,"height":height,"address":"tmV1zYhR2xisn6VWdCNKHpeD4S7L1U1nPH6"}]}).to_string()
+    };
+    let coin = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    w.apply_utxos_json(&list(coin, 625_000_000, 1)).unwrap();
+    crate::web::scan_address_fixture_structure(&mut w);
+    let to = w.unified_address().to_string();
+    let p = w
+        .prove_send_transparent_funded(REGTEST_FAUCET_MNEMONIC, &to, "0.5", None)
+        .unwrap();
+    let shown = WebWallet::display_txid(&expiry_of(&w, &p).0);
+    let names = w.payment_inputs(&shown).unwrap().inputs;
+    assert!(w.abandon_unmined(&shown).unwrap());
+    let q = w
+        .prove_send_transparent_funded(REGTEST_FAUCET_MNEMONIC, &to, "0.4", None)
+        .unwrap();
+    let q = expiry_of(&w, &q).0;
+    // Reserved, and every block was read: that is a proof, not a claim.
+    assert_eq!(w.inputs_spent(&names).unwrap().spent, [Some(false)]);
+
+    let unknown = |w: &WebWallet| {
+        let cold = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+        for w in [w, &cold] {
+            let answer = w.inputs_spent(&names).unwrap();
+            assert_eq!((answer.spent, answer.spent_by), (vec![None], vec![None]));
+        }
+    };
+    w.apply_utxos_json(&list(&q, 1_000, 3)).unwrap();
+    unknown(&w);
+    extend_empty(&mut w, 1_103);
+    unknown(&w);
+    crate::web::scan_address_fixture_structure(&mut w);
+    assert_eq!(w.transparent_scan.as_ref().unwrap().height, 1_103);
+    unknown(&w);
+}
+
+/// A shielded note's spend is known from the scan, and only from it.
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn only_a_scanned_block_makes_a_note_spent() {
+    let (mut w, _) = funded_wallet();
+    let to = w.unified_address().to_string();
+    let before = w.to_snapshot().unwrap();
+    let p = w
+        .prove_send(REGTEST_FAUCET_MNEMONIC, &to, "0.1", None)
+        .unwrap();
+    let p = expiry_of(&w, &p).0;
+    let names = w
+        .payment_inputs(&WebWallet::display_txid(&p))
+        .unwrap()
+        .inputs;
+    let mut other = WebWallet::from_snapshot(&before).unwrap();
+    let q = other
+        .prove_send(REGTEST_FAUCET_MNEMONIC, &to, "0.2", None)
+        .unwrap();
+    let by = crate::inputs::Spender {
+        txid: WebWallet::display_txid(&expiry_of(&other, &q).0),
+        height: w.scanned_height + 1,
+    };
+    let at = w.scanned_height;
+    // A server says that the pending payment was mined. That is neither a yes nor a no.
+    w.txs.get_mut(&p).unwrap().mined_height = Some(at + 1);
+    let answer = w.inputs_spent(&names).unwrap();
+    assert_eq!((answer.spent, answer.spent_by), (vec![None], vec![None]));
+    w.txs.get_mut(&p).unwrap().mined_height = None;
+    assert_eq!(w.inputs_spent(&names).unwrap().spent, [Some(false)]);
+
+    w.apply_mined_raw_tx(&q, 1).unwrap();
+    let cold = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+    for w in [&w, &cold] {
+        let answer = w.inputs_spent(&names).unwrap();
+        assert_eq!(answer.spent, [Some(true)]);
+        assert_eq!(answer.spent_by, [Some(by.clone())]);
+    }
+    w.rewind_to_height(at).unwrap();
+    let answer = w.inputs_spent(&names).unwrap();
+    assert_eq!(
+        (answer.spent, answer.spent_by),
+        (vec![Some(false)], vec![None])
+    );
 }

@@ -6611,8 +6611,9 @@ mod tests {
             assert_eq!(
                 conn.execute(
                     "INSERT INTO sapling_received_notes
-                        (transaction_id, output_index, account_id, diversifier, value, rcm, nf, is_change)
-                     SELECT id_tx, ?2, (SELECT id FROM accounts LIMIT 1), zeroblob(11), ?3, zeroblob(32), ?4, ?5
+                        (transaction_id, output_index, account_id, diversifier, value, rcm, nf, is_change, commitment_tree_position)
+                     SELECT id_tx, ?2, (SELECT id FROM accounts LIMIT 1), zeroblob(11), ?3, zeroblob(32), ?4, ?5,
+                            CASE WHEN mined_height IS NOT NULL THEN ?2 ELSE NULL END
                      FROM transactions WHERE txid = ?1",
                     rusqlite::params![txid.as_slice(), output, value, nf.as_slice(), is_change],
                 )
@@ -6706,14 +6707,10 @@ mod tests {
             [pending.as_slice()],
         )
         .unwrap();
-        assert_eq!(
-            wallet.inputs_spent(&all).unwrap().spent,
-            vec![Some(false), Some(true), None]
-        );
-        let by = wallet.inputs_spent(&all).unwrap().spent_by;
-        assert!(by[0].is_none() && by[2].is_none());
-        let by = by[1].as_ref().unwrap();
-        assert_eq!((by.txid.as_str(), by.height), (show(&pending).as_str(), 90));
+        // Native never says true or spent_by: mined_height is also written from node status.
+        let answer = wallet.inputs_spent(&all).unwrap();
+        assert_eq!(answer.spent, vec![Some(false), None, None]);
+        assert_eq!(answer.spent_by, vec![None, None, None]);
         conn.execute(
             "UPDATE transactions SET mined_height=NULL WHERE txid=?1",
             [pending.as_slice()],

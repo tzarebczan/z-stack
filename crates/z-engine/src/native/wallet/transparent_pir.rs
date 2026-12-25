@@ -279,43 +279,6 @@ fn save(ext: &rusqlite::Transaction<'_>, state: &ProjectionState) -> anyhow::Res
     }
     Ok(())
 }
-/// The private lookup's state, for a read-only answer. `true` with it: an older format that
-/// does not tell which coins came from the lookup, so that may be any of them.
-pub(super) fn read_state(
-    conn: &rusqlite::Connection,
-) -> anyhow::Result<Option<(ProjectionState, bool)>> {
-    let has = |table: &str| {
-        conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
-            [table],
-            |row| row.get::<_, bool>(0),
-        )
-    };
-    let bytes: Option<Vec<u8>> = if has("ext_transparent_pir_v1")? {
-        conn.query_row(
-            "SELECT state FROM ext_transparent_pir_v1 WHERE id=1",
-            [],
-            |row| row.get(0),
-        )
-        .optional()?
-    } else {
-        None
-    };
-    if let Some(bytes) = bytes {
-        return decode_native_state(&bytes).map(Some);
-    }
-    let guard = "ext_transparent_pir_funding_guard_v1";
-    if has(guard)?
-        && conn.query_row(
-            &format!("SELECT EXISTS(SELECT 1 FROM {guard})"),
-            [],
-            |row| row.get::<_, bool>(0),
-        )?
-    {
-        anyhow::bail!("transparent_pir_state_invalid");
-    }
-    Ok(None)
-}
 pub(super) fn funding_exclusions(
     ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
 ) -> anyhow::Result<std::collections::BTreeSet<String>> {

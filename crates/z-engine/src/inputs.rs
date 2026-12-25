@@ -30,12 +30,12 @@ pub struct PaymentInputs {
 pub struct InputsSpent {
     /// Every block up to here was read.
     pub height: u32,
-    /// In the order asked. A block up to `height` spends it, none does, or `None`: this
-    /// wallet cannot tell, for example because it does not hold the input. A payment that
-    /// only waits to be mined spends nothing yet.
+    /// In the order asked. A block that this wallet read, and that is still in its chain,
+    /// spends it; none up to `height` does; or `None`: this wallet cannot tell. What a
+    /// server claims without such a block gives `None`. A payment that only waits to be
+    /// mined spends nothing yet. Native wallets never say `true`.
     pub spent: Vec<Option<bool>>,
-    /// In the order asked: what spends it, where `spent` is true and this wallet read the
-    /// spending block itself. `None` where it is unspent, or where the spender is not known.
+    /// In the order asked: what spends it in that block, where `spent` is true.
     pub spent_by: Vec<Option<Spender>>,
 }
 

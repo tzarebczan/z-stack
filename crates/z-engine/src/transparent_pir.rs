@@ -351,16 +351,6 @@ impl ProjectionState {
         known && !read
     }
 
-    /// Whether only the lookup's publisher says that `spender` spent this coin.
-    pub fn only_claims_spend(&self, spender: &str, txid: &str, index: u32) -> bool {
-        let prefix = format!("s:{spender}:");
-        let suffix = format!(":{txid}:{index}");
-        self.projected_spends
-            .range(prefix.clone()..)
-            .take_while(|key| key.starts_with(&prefix))
-            .any(|key| key.ends_with(&suffix))
-    }
-
     pub fn status(&self) -> serde_json::Value {
         serde_json::json!({ "trust":"publisher-provided-confirmed-history", "spendingEnabled":false,
             "completion":if self.complete && !self.projection_invalidated && self.durable { "complete-for-enrolled-scope" } else if self.complete && !self.projection_invalidated { "checkpoint-pending" } else { "incomplete" },

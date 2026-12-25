@@ -415,6 +415,7 @@ impl WebWallet {
                             coinbase: CoinbaseStatus::from_unverified(e.coinbase),
                             spent: false,
                             spent_in: None,
+                            scanned_spend: None,
                         });
                     }
                     if !txs.contains_key(&txid) {
@@ -1219,16 +1220,160 @@ mod tests {
         assert_eq!(w.inputs_spent(&names).unwrap().spent, [None]);
         let cold = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
         assert_eq!(cold.inputs_spent(&names).unwrap().spent, [None]);
-        // Complete to the scanned height: its spend is there, but only the publisher says so.
+        // Complete to the scanned height: but only the publisher says that the coin was spent.
         let mut done = checkpoint(&mut w, vec![spend()]);
         done.checkpoint_id = "de".repeat(32);
         done.previous_checkpoint_id = Some(c.checkpoint_id);
         apply_pir(&mut w, &done);
         let answer = w.inputs_spent(&names).unwrap();
-        assert_eq!(
-            (answer.spent, answer.spent_by),
-            (vec![Some(true)], vec![None])
-        );
+        assert_eq!((answer.spent, answer.spent_by), (vec![None], vec![None]));
+    }
+    /// P was refused, and Q reuses its coin and is pending. Every block was read; none has Q.
+    #[test]
+    fn no_server_can_mine_our_pending_spender() {
+        use zcash_primitives::transaction::Transaction;
+        for source in ["spend", "receive", "list", "list ahead"] {
+            let mut w = wallet();
+            w.scanned_height = 0;
+            w.block_hashes.clear();
+            let blocks: Vec<_> = public_range(&mut w, false)
+                .into_iter()
+                .map(|mut block| {
+                    block.vtx.clear();
+                    block.chain_metadata = Some(Default::default());
+                    block
+                })
+                .collect();
+            w.apply_compact_blocks_blob(&crate::web::encode_delimited(blocks))
+                .unwrap();
+            let script = "76a914d3c0870e8e13a9ec320f1280889127aa15a4c0a188ac";
+            let coin = |txid: String, index: u32, value: u64, height: u32| {
+                serde_json::json!({"utxos":[{"txid":txid,"index":index,"script":script,"valueZat":value,"height":height,"address":"tmV1zYhR2xisn6VWdCNKHpeD4S7L1U1nPH6"}]}).to_string()
+            };
+            w.apply_utxos_json(&coin("01".repeat(32), 0, 625_000_000, 1))
+                .unwrap();
+            crate::web::scan_address_fixture_structure(&mut w);
+            let to = w.unified_address().to_string();
+            let pay = |w: &mut WebWallet, amount| {
+                let raw = w
+                    .prove_send_transparent_funded(REGTEST_FAUCET_MNEMONIC, &to, amount, None)
+                    .unwrap();
+                let branch =
+                    zcash_protocol::consensus::BranchId::for_height(&Network::Regtest, 4.into());
+                Transaction::read(raw.as_slice(), branch).unwrap().txid()
+            };
+            let p = pay(&mut w, "0.5").to_string();
+            let names = w.payment_inputs(&p).unwrap().inputs;
+            assert!(w.abandon_unmined(&p).unwrap());
+            let q = *pay(&mut w, "0.4").as_ref();
+            assert_eq!(w.inputs_spent(&names).unwrap().spent, [Some(false)]);
+
+            let received = |txid, value, height, output_index| {
+                TransparentEvent::Receive(ReceiveEvent {
+                    metadata: None,
+                    height,
+                    txid: Txid(txid),
+                    transaction_index: 1,
+                    output_index,
+                    value,
+                    coinbase: false,
+                })
+            };
+            let claim = match source {
+                "spend" => TransparentEvent::Spend(SpendEvent {
+                    metadata: None,
+                    height: 2,
+                    spending_txid: Txid(q),
+                    transaction_index: 1,
+                    input_index: 0,
+                    spent_txid: Txid([1; 32]),
+                    spent_output_index: 0,
+                }),
+                _ => received(q, 1_000, 2, 5),
+            };
+            if source.starts_with("list") {
+                let height = if source == "list" { 2 } else { 4 };
+                w.apply_utxos_json(&coin(crate::web::to_hex(&q), 5, 1_000, height))
+                    .unwrap();
+            } else {
+                let coin = received([1; 32], 625_000_000, 1, 0);
+                let mut c = checkpoint(&mut w, vec![coin, claim]);
+                c.records.iter_mut().for_each(|r| r.script = script.into());
+                apply_pir(&mut w, &c);
+                // Also if the lookup counts as complete.
+                w.transparent_pir.complete = true;
+            }
+            let cold = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+            for w in [&w, &cold] {
+                let answer = w.inputs_spent(&names).unwrap();
+                assert_eq!(
+                    (answer.spent, answer.spent_by),
+                    (vec![None], vec![None]),
+                    "{source}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn a_coin_is_spent_only_by_a_block_that_the_scan_read_and_the_chain_still_has() {
+        let by = |height| crate::inputs::Spender {
+            txid: zcash_protocol::TxId::from_bytes([2; 32]).to_string(),
+            height,
+        };
+        let names = outpoint_names();
+        let mut w = wallet();
+        w.block_hashes.insert(1, "01".repeat(32));
+        w.block_hashes.insert(2, "02".repeat(32));
+        let blob = crate::web::encode_delimited(public_range(&mut w, true));
+        w.apply_transparent_blocks(&blob).unwrap();
+        let cold = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+        let bin = WebWallet::from_snapshot(&w.to_binary_snapshot().unwrap()).unwrap();
+        for w in [&w, &cold, &bin] {
+            let answer = w.inputs_spent(&names).unwrap();
+            assert_eq!(answer.spent, [Some(true)]);
+            assert_eq!(answer.spent_by, [Some(by(2))]);
+        }
+        // Evidence above the scan coverage is ignored.
+        w.utxos[0].scanned_spend.as_mut().unwrap().height = 4;
+        assert_eq!(w.inputs_spent(&names).unwrap().spent, [None]);
+        w.utxos[0].scanned_spend.as_mut().unwrap().height = 2;
+        // Somebody claims another height. The wallet names the block that it read.
+        let claim = |w: &mut WebWallet, height| w.track_tx(&"02".repeat(32)).mined_height = height;
+        claim(&mut w, Some(3));
+        assert_eq!(w.inputs_spent(&names).unwrap().spent_by, [Some(by(2))]);
+        claim(&mut w, Some(2));
+        // The scan of coins no longer lies on the wallet's chain, or its hash is gone.
+        let scan = w.transparent_scan.clone();
+        w.transparent_scan.as_mut().unwrap().hash = "0a".repeat(32);
+        assert_eq!(w.inputs_spent(&names).unwrap().spent, [None]);
+        w.transparent_scan = scan;
+        let tip_hash = w.block_hashes.remove(&3).unwrap();
+        assert_eq!(w.inputs_spent(&names).unwrap().spent, [None]);
+        w.block_hashes.insert(3, tip_hash);
+        assert_eq!(w.inputs_spent(&names).unwrap().spent, [Some(true)]);
+        // A coin list replaces the scan. What it knew must be read again.
+        let mut listed = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+        listed.apply_utxos_json(r#"{"utxos":[]}"#).unwrap();
+        assert_eq!(listed.inputs_spent(&names).unwrap().spent, [None]);
+        let blocks = public_range(&mut listed, true);
+        for (i, block) in blocks.into_iter().enumerate() {
+            let one = crate::web::encode_delimited([block]);
+            listed.apply_transparent_blocks(&one).unwrap();
+            let read_again = (i > 0).then_some(true);
+            assert_eq!(listed.inputs_spent(&names).unwrap().spent, [read_again]);
+        }
+        // The spending block is undone, also if the wallet had another height for it.
+        for height in [Some(2), Some(1)] {
+            let mut w = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+            claim(&mut w, height);
+            w.rewind_to_height(1).unwrap();
+            for height in [None, Some(1), Some(2)] {
+                claim(&mut w, height);
+                let answer = w.inputs_spent(&names).unwrap();
+                assert_ne!(answer.spent, [Some(true)]);
+                assert_eq!(answer.spent_by, [None]);
+            }
+        }
     }
     #[test]
     fn verified_funding_does_not_make_an_incomplete_private_lookup_complete() {
