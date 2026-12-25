@@ -388,6 +388,10 @@ impl<F: FftField> EvaluationDomain<F> {
         if self.size() > aleo_accel::MIN_TRANSFORM && is_vectorized::<F, F>(self.size()) {
             return Self::new(aleo_accel::MIN_TRANSFORM).expect("a small domain").precompute_serial();
         }
+        #[cfg(all(not(target_arch = "wasm32"), feature = "low-memory"))]
+        if self.size() > super::fast_ntt::MIN_FAST_NTT && super::fast_ntt::is_fast_fr::<F, F>(self.size()) {
+            return Self::new(super::fast_ntt::MIN_FAST_NTT).expect("a small domain").precompute_serial();
+        }
 
         let half = self.size() / 2;
         let fft = FFTPrecomputation { roots: compute_powers_serial(half, self.group_gen), domain: *self };
@@ -749,7 +753,7 @@ impl<F: FftField> EvaluationDomain<F> {
         }
 
         use FFTOrder::*;
-        let pc = pre_comp.precomputation_for_subdomain(self).unwrap();
+        let pc = pre_comp.precomputation_for_subdomain(self).unwrap_or_else(|| Cow::Owned(self.precompute_fft()));
 
         let log_len = log2(x_s.len());
 
@@ -801,7 +805,7 @@ impl<F: FftField> EvaluationDomain<F> {
         }
 
         use FFTOrder::*;
-        let pc = pre_comp.precomputation_for_subdomain(self).unwrap();
+        let pc = pre_comp.precomputation_for_subdomain(self).unwrap_or_else(|| Cow::Owned(self.precompute_ifft()));
 
         let log_len = log2(x_s.len());
 

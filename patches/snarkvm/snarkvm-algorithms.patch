@@ -21,7 +21,7 @@ index 87ec2c5..c9d8578 100644
  version = "1.3.3"
  
 diff --git a/snarkvm-algorithms/src/fft/domain.rs b/snarkvm-algorithms/src/fft/domain.rs
-index c097198..18487db 100644
+index c097198..995ff16 100644
 --- a/snarkvm-algorithms/src/fft/domain.rs
 +++ b/snarkvm-algorithms/src/fft/domain.rs
 @@ -221,6 +221,12 @@ impl<F: FftField> EvaluationDomain<F> {
@@ -37,7 +37,7 @@ index c097198..18487db 100644
          let min_parallel_chunk_size = 1024;
          let num_cpus_available = max_available_threads();
          let num_elem_per_thread = core::cmp::max(coeffs.len() / num_cpus_available, min_parallel_chunk_size);
-@@ -377,6 +383,12 @@ impl<F: FftField> EvaluationDomain<F> {
+@@ -377,6 +383,16 @@ impl<F: FftField> EvaluationDomain<F> {
  
      /// Computes the FFT and IFFT precomputations on the calling thread.
      pub(crate) fn precompute_serial(&self) -> (FFTPrecomputation<F>, IFFTPrecomputation<F>) {
@@ -46,11 +46,15 @@ index c097198..18487db 100644
 +        if self.size() > aleo_accel::MIN_TRANSFORM && is_vectorized::<F, F>(self.size()) {
 +            return Self::new(aleo_accel::MIN_TRANSFORM).expect("a small domain").precompute_serial();
 +        }
++        #[cfg(all(not(target_arch = "wasm32"), feature = "low-memory"))]
++        if self.size() > super::fast_ntt::MIN_FAST_NTT && super::fast_ntt::is_fast_fr::<F, F>(self.size()) {
++            return Self::new(super::fast_ntt::MIN_FAST_NTT).expect("a small domain").precompute_serial();
++        }
 +
          let half = self.size() / 2;
          let fft = FFTPrecomputation { roots: compute_powers_serial(half, self.group_gen), domain: *self };
          let ifft = IFFTPrecomputation { inverse_roots: compute_powers_serial(half, self.group_gen_inv), domain: *self };
-@@ -410,6 +422,15 @@ impl<F: FftField> EvaluationDomain<F> {
+@@ -410,6 +426,15 @@ impl<F: FftField> EvaluationDomain<F> {
          true
      }
  
@@ -66,7 +70,7 @@ index c097198..18487db 100644
      pub(crate) fn in_order_fft_in_place<T: DomainCoeff<F>>(&self, x_s: &mut [T]) {
          #[cfg(all(feature = "cuda", target_arch = "x86_64"))]
          if self.ntt_on_device(
-@@ -420,7 +441,7 @@ impl<F: FftField> EvaluationDomain<F> {
+@@ -420,7 +445,7 @@ impl<F: FftField> EvaluationDomain<F> {
              return;
          }
  
@@ -75,7 +79,7 @@ index c097198..18487db 100644
          self.fft_helper_in_place_with_pc(x_s, FFTOrder::II, &pc)
      }
  
-@@ -443,9 +464,8 @@ impl<F: FftField> EvaluationDomain<F> {
+@@ -443,9 +468,8 @@ impl<F: FftField> EvaluationDomain<F> {
              return;
          }
  
@@ -87,7 +91,7 @@ index c097198..18487db 100644
      }
  
      pub(crate) fn in_order_coset_ifft_in_place<T: DomainCoeff<F>>(&self, x_s: &mut [T]) {
-@@ -458,7 +478,7 @@ impl<F: FftField> EvaluationDomain<F> {
+@@ -458,7 +482,7 @@ impl<F: FftField> EvaluationDomain<F> {
              return;
          }
  
@@ -96,7 +100,7 @@ index c097198..18487db 100644
          self.ifft_helper_in_place_with_pc(x_s, FFTOrder::II, &pc);
          let coset_shift = self.generator_inv;
          Self::distribute_powers_and_mul_by_const(x_s, coset_shift, self.size_inv);
-@@ -554,6 +574,70 @@ impl<F: FftField> EvaluationDomain<F> {
+@@ -554,6 +578,70 @@ impl<F: FftField> EvaluationDomain<F> {
      ) -> Result<DensePolynomial<F>> {
          let n = self.size();
          let doubled = Self::new(2 * n).ok_or_else(|| anyhow!("The field has no domain of size {}", 2 * n))?;
@@ -167,7 +171,7 @@ index c097198..18487db 100644
          let twisted_evals = |poly: Cow<'_, DensePolynomial<F>>| {
              let mut evals = poly.into_owned().coeffs;
              evals.resize(n, F::zero());
-@@ -615,8 +699,7 @@ impl<F: FftField> EvaluationDomain<F> {
+@@ -615,8 +703,7 @@ impl<F: FftField> EvaluationDomain<F> {
          x_s: &mut [T],
          pre_comp: &IFFTPrecomputation<F>,
      ) {
@@ -177,7 +181,7 @@ index c097198..18487db 100644
      }
  
      pub(crate) fn out_order_ifft_in_place_with_pc<T: DomainCoeff<F>>(
-@@ -624,8 +707,7 @@ impl<F: FftField> EvaluationDomain<F> {
+@@ -624,8 +711,7 @@ impl<F: FftField> EvaluationDomain<F> {
          x_s: &mut [T],
          pre_comp: &IFFTPrecomputation<F>,
      ) {
@@ -187,7 +191,7 @@ index c097198..18487db 100644
      }
  
      #[allow(unused)]
-@@ -654,6 +736,18 @@ impl<F: FftField> EvaluationDomain<F> {
+@@ -654,8 +740,20 @@ impl<F: FftField> EvaluationDomain<F> {
          ord: FFTOrder,
          pre_comp: &FFTPrecomputation<F>,
      ) {
@@ -204,9 +208,12 @@ index c097198..18487db 100644
 +        }
 +
          use FFTOrder::*;
-         let pc = pre_comp.precomputation_for_subdomain(self).unwrap();
+-        let pc = pre_comp.precomputation_for_subdomain(self).unwrap();
++        let pc = pre_comp.precomputation_for_subdomain(self).unwrap_or_else(|| Cow::Owned(self.precompute_fft()));
  
-@@ -673,12 +767,39 @@ impl<F: FftField> EvaluationDomain<F> {
+         let log_len = log2(x_s.len());
+ 
+@@ -673,14 +771,41 @@ impl<F: FftField> EvaluationDomain<F> {
      // Handles doing an IFFT with handling of being in order and out of order.
      // The results here must all be divided by |x_s|,
      // which is left up to the caller to do.
@@ -244,9 +251,12 @@ index c097198..18487db 100644
 +        }
 +
          use FFTOrder::*;
-         let pc = pre_comp.precomputation_for_subdomain(self).unwrap();
+-        let pc = pre_comp.precomputation_for_subdomain(self).unwrap();
++        let pc = pre_comp.precomputation_for_subdomain(self).unwrap_or_else(|| Cow::Owned(self.precompute_ifft()));
  
-@@ -887,7 +1008,16 @@ pub(super) fn bitrev(a: u64, log_len: u32) -> u64 {
+         let log_len = log2(x_s.len());
+ 
+@@ -887,7 +1012,16 @@ pub(super) fn bitrev(a: u64, log_len: u32) -> u64 {
      a.reverse_bits() >> (64 - log_len)
  }
  
@@ -264,7 +274,7 @@ index c097198..18487db 100644
      derange_helper(xi, log2(xi.len()))
  }
  
-@@ -983,6 +1113,11 @@ pub struct FFTPrecomputation<F: FftField> {
+@@ -983,6 +1117,11 @@ pub struct FFTPrecomputation<F: FftField> {
  }
  
  impl<F: FftField> FFTPrecomputation<F> {
@@ -276,7 +286,7 @@ index c097198..18487db 100644
      pub fn to_ifft_precomputation(&self) -> IFFTPrecomputation<F> {
          let mut inverse_roots = self.roots.clone();
          snarkvm_fields::batch_inversion(&mut inverse_roots);
-@@ -1013,6 +1148,11 @@ pub struct IFFTPrecomputation<F: FftField> {
+@@ -1013,6 +1152,11 @@ pub struct IFFTPrecomputation<F: FftField> {
  }
  
  impl<F: FftField> IFFTPrecomputation<F> {
@@ -1818,6 +1828,176 @@ index 118264a..680beab 100644
          for p in polynomials {
              let seed = rng.as_mut().map(|r| {
                  let mut seed = [0u8; 32];
+diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/ahp.rs b/snarkvm-algorithms/src/snark/varuna/ahp/ahp.rs
+index fb9004a..f428268 100644
+--- a/snarkvm-algorithms/src/snark/varuna/ahp/ahp.rs
++++ b/snarkvm-algorithms/src/snark/varuna/ahp/ahp.rs
+@@ -362,7 +362,15 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+         {
+             let _matrix_sumcheck_time = timing_span!("Matrix sumcheck").entered();
+             let v_K_at_gamma = max_non_zero_domain.evaluate_vanishing_polynomial(gamma);
+-            let mut matrix_sumcheck = LinearCombination::empty("matrix_sumcheck");
++            // [z-stack] When the prover pre-combines all `a_m` and `b_m` terms into `"matrix_sumcheck_ab"`
++            // to avoid keeping 6 * |circuits| large polynomials alive across rounds 4-5, wire it directly.
++            let combined_ab = LinearCombination::new("matrix_sumcheck_ab", [(F::one(), "matrix_sumcheck_ab")]);
++            let use_combined_ab = evals.has_lc_eval(&combined_ab, gamma);
++            let mut matrix_sumcheck = if use_combined_ab {
++                LinearCombination::new("matrix_sumcheck", [(F::one(), "matrix_sumcheck_ab")])
++            } else {
++                LinearCombination::empty("matrix_sumcheck")
++            };
+ 
+             for (i, (&id, state_i)) in state.circuit_specific_states.iter().enumerate() {
+                 let v_R_i_at_alpha = state_i.constraint_domain.evaluate_vanishing_polynomial(alpha);
+@@ -383,19 +391,21 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+                 for (((m, sum), delta), non_zero_domain) in
+                     matrices.into_iter().zip_eq(sums).zip_eq(deltas).zip_eq(non_zero_domains)
+                 {
+-                    let selector = selectors
+-                        .get(&(max_non_zero_domain.size, non_zero_domain.size, gamma))
+-                        .ok_or(anyhow!("Could not find selector at gamma"))?;
+                     let label = "g_".to_string() + m;
+                     let g_m_label = witness_label(id, &label, 0);
+                     let g_m = LinearCombination::new(g_m_label.clone(), [(F::one(), g_m_label)]);
+-                    let g_m_at_gamma = evals.get_lc_eval(&g_m, gamma)?;
++                    if !use_combined_ab {
++                        let selector = selectors
++                            .get(&(max_non_zero_domain.size, non_zero_domain.size, gamma))
++                            .ok_or(anyhow!("Could not find selector at gamma"))?;
++                        let g_m_at_gamma = evals.get_lc_eval(&g_m, gamma)?;
+ 
+-                    let (a_poly, b_poly) =
+-                        Self::construct_matrix_linear_combinations(evals, id, m, v_rc, challenges, rc)?;
+-                    let g_m_term = Self::construct_g_m_term(gamma, g_m_at_gamma, sum, *selector, a_poly, b_poly);
++                        let (a_poly, b_poly) =
++                            Self::construct_matrix_linear_combinations(evals, id, m, v_rc, challenges, rc)?;
++                        let g_m_term = Self::construct_g_m_term(gamma, g_m_at_gamma, sum, *selector, a_poly, b_poly);
+ 
+-                    matrix_sumcheck += (delta, &g_m_term);
++                        matrix_sumcheck += (delta, &g_m_term);
++                    }
+ 
+                     linear_combinations.insert(g_m.label.clone(), g_m);
+                 }
+@@ -410,6 +420,118 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+         Ok(linear_combinations)
+     }
+ 
++    /// [z-stack] Computes the single combined polynomial
++    /// `sum_{i, m} delta_{i,m} * selector_{i,m}(gamma) * (a_{i,m}(X) - (gamma * g_{i,m}(gamma) + sum_{i,m}) * b_{i,m}(X))`
++    /// grouped by non-zero domain size so only one IFFT per distinct domain size and one `<= 16 MiB` buffer are needed.
++    #[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
++    pub(in crate::snark) fn compute_matrix_sumcheck_ab(
++        circuits: &BTreeMap<CircuitId, &crate::snark::varuna::Circuit<F, SM>>,
++        fourth_oracles: &prover::FourthOracles<F>,
++        prover_fourth_message: &prover::FourthMessage<F>,
++        state: &verifier::State<F, SM>,
++    ) -> Result<LabeledPolynomial<F>> {
++        let _time = timing_span!("Computing combined matrix_sumcheck_ab").entered();
++        let verifier::SecondMessage { alpha, .. } = state.second_round_message.as_ref().unwrap();
++        let verifier::ThirdMessage { beta } = state.third_round_message.unwrap();
++        let verifier::FourthMessage { delta_a, delta_b, delta_c } = state.fourth_round_message.as_ref().unwrap();
++        let gamma = state.gamma.unwrap();
++        let challenges = QueryPoints::new(*alpha, beta, gamma);
++
++        let max_non_zero_domain = state.max_non_zero_domain;
++        let selectors = precompute_selectors(
++            state.max_constraint_domain,
++            state.constraint_domains(),
++            state.max_variable_domain,
++            state.variable_domains(),
++            max_non_zero_domain,
++            state.non_zero_domains(),
++            challenges,
++        );
++
++        // Precompute `(rows, reindexed_columns)` once per circuit (only when its `MatrixEvals` were pruned).
++        let mut circuit_tables: BTreeMap<CircuitId, (Vec<F>, Vec<F>)> = BTreeMap::new();
++        for (&id, state_i) in &state.circuit_specific_states {
++            let circuit = circuits[&id];
++            if [&circuit.a_arith, &circuit.b_arith, &circuit.c_arith].iter().any(|a| a.row.evaluations.is_empty()) {
++                let rows = crate::snark::varuna::matrices::domain_elements_in_parallel(&state_i.constraint_domain);
++                let cols = crate::snark::varuna::matrices::domain_elements_in_parallel(&state_i.variable_domain);
++                let reindexed_cols: Vec<F> = (0..state_i.variable_domain.size())
++                    .map(|idx| state_i.variable_domain.reindex_by_subdomain(&state_i.input_domain, idx).map(|m| cols[m]))
++                    .collect::<Result<Vec<_>>>()?;
++                circuit_tables.insert(id, (rows, reindexed_cols));
++            }
++        }
++
++        // Group `(circuit_id, matrix_idx, c_a, c_b)` by `non_zero_domain.size()`.
++        let mut by_domain: BTreeMap<u64, (EvaluationDomain<F>, Vec<(CircuitId, usize, F, F)>)> = BTreeMap::new();
++        for (i, (&id, state_i)) in state.circuit_specific_states.iter().enumerate() {
++            let v_r_i_at_alpha = state_i.constraint_domain.evaluate_vanishing_polynomial(*alpha);
++            let v_c_i_at_beta = state_i.variable_domain.evaluate_vanishing_polynomial(beta);
++            let v_rc = v_r_i_at_alpha * v_c_i_at_beta;
++            let rc = state_i.constraint_domain.size_as_field_element * state_i.variable_domain.size_as_field_element;
++            let deltas = [delta_a[i], delta_b[i], delta_c[i]];
++            let non_zero_domains = [state_i.non_zero_a_domain, state_i.non_zero_b_domain, state_i.non_zero_c_domain];
++            let sums = &prover_fourth_message.sums[i];
++            let sums_arr = [sums.sum_a, sums.sum_b, sums.sum_c];
++            let gs = &fourth_oracles.gs[&id];
++            let g_polys = [&gs.g_a, &gs.g_b, &gs.g_c];
++
++            for m in 0..3 {
++                let non_zero_domain = non_zero_domains[m];
++                let selector = *selectors
++                    .get(&(max_non_zero_domain.size, non_zero_domain.size, gamma))
++                    .ok_or(anyhow!("Could not find selector at gamma"))?;
++                let g_m_at_gamma = g_polys[m].evaluate(gamma);
++                let b_term = gamma * g_m_at_gamma + sums_arr[m];
++                let coeff = deltas[m] * selector;
++                let c_a = coeff * v_rc;
++                let c_b = coeff * b_term * rc;
++                by_domain
++                    .entry(non_zero_domain.size)
++                    .or_insert_with(|| (non_zero_domain, Vec::new()))
++                    .1
++                    .push((id, m, c_a, c_b));
++            }
++        }
++
++        let mut combined = crate::fft::DensePolynomial::zero();
++        for (_, (domain, items)) in by_domain {
++            let mut acc = vec![F::zero(); domain.size()];
++            for (id, m, c_a, c_b) in items {
++                let circuit = circuits[&id];
++                let (matrix, arith) = match m {
++                    0 => (&circuit.a, &circuit.a_arith),
++                    1 => (&circuit.b, &circuit.b_arith),
++                    _ => (&circuit.c, &circuit.c_arith),
++                };
++                let (rows, reindexed_cols) = circuit_tables
++                    .get(&id)
++                    .map(|(r, c)| (r.as_slice(), c.as_slice()))
++                    .unwrap_or((&[], &[]));
++                crate::snark::varuna::matrices::accumulate_matrix_sumcheck_ab(
++                    &mut acc,
++                    matrix,
++                    arith,
++                    rows,
++                    reindexed_cols,
++                    *alpha,
++                    beta,
++                    c_a,
++                    c_b,
++                )?;
++            }
++            domain.ifft_in_place(&mut acc);
++            let poly = crate::fft::DensePolynomial::from_coefficients_vec(acc);
++            if combined.is_zero() {
++                combined = poly;
++            } else {
++                combined += &poly;
++            }
++        }
++
++        Ok(LabeledPolynomial::new("matrix_sumcheck_ab", combined, None, None))
++    }
++
+     fn construct_g_m_term(
+         gamma: F,
+         g_m_at_gamma: F,
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/indexer/circuit.rs b/snarkvm-algorithms/src/snark/varuna/ahp/indexer/circuit.rs
 index 332556b..b847e3c 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/indexer/circuit.rs
@@ -2022,7 +2202,7 @@ index 6fe2984..1f6fb30 100644
          Ok(IndexerState {
              constraint_domain,
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/matrices.rs b/snarkvm-algorithms/src/snark/varuna/ahp/matrices.rs
-index 3fdacd1..039ed72 100644
+index 3fdacd1..ebaec38 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/matrices.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/ahp/matrices.rs
 @@ -25,7 +25,7 @@ use crate::{
@@ -2030,7 +2210,7 @@ index 3fdacd1..039ed72 100644
  };
  use snarkvm_fields::{Field, PrimeField};
 -use snarkvm_utilities::{cfg_into_iter, serialize::*, timing_span};
-+use snarkvm_utilities::{cfg_chunks_mut, cfg_into_iter, serialize::*, timing_span};
++use snarkvm_utilities::{cfg_chunks_mut, cfg_into_iter, cfg_iter_mut, serialize::*, timing_span};
  
  use anyhow::{Result, anyhow, ensure};
  
@@ -2072,7 +2252,7 @@ index 3fdacd1..039ed72 100644
      pub(crate) fn evaluate(&self, lagrange_coefficients_at_point: &[F]) -> Result<[F; 4]> {
          Ok([
              self.row.evaluate_with_coeffs(lagrange_coefficients_at_point),
-@@ -213,6 +226,97 @@ pub(crate) fn matrix_evals<F: PrimeField>(
+@@ -213,6 +226,161 @@ pub(crate) fn matrix_evals<F: PrimeField>(
      })
  }
  
@@ -2167,10 +2347,74 @@ index 3fdacd1..039ed72 100644
 +    Ok(MatrixEvals { row: on_domain(row), col: on_domain(col), row_col: None, row_col_val: on_domain(row_col_val) })
 +}
 +
++/// [z-stack] Streams `c_a * row_col_val[k] - c_b * (alpha - row[k]) * (beta - col[k])` directly into `acc`
++/// without allocating separate `row`, `col`, or `row_col_val` evaluation buffers.
++#[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
++#[allow(clippy::too_many_arguments)]
++pub(crate) fn accumulate_matrix_sumcheck_ab<F: PrimeField>(
++    acc: &mut [F],
++    matrix: &Matrix<F>,
++    arith: &MatrixEvals<F>,
++    rows: &[F],
++    reindexed_columns: &[F],
++    alpha: F,
++    beta: F,
++    c_a: F,
++    c_b: F,
++) -> Result<()> {
++    if !arith.row.evaluations.is_empty() {
++        ensure!(acc.len() == arith.row.evaluations.len());
++        cfg_iter_mut!(acc, 1_000)
++            .zip_eq(&arith.row.evaluations)
++            .zip_eq(&arith.col.evaluations)
++            .zip_eq(&arith.row_col_val.evaluations)
++            .for_each(|(((slot, &r), &c), &rcv)| {
++                *slot += c_a * rcv - c_b * (alpha - r) * (beta - c);
++            });
++        return Ok(());
++    }
++
++    const CHUNK: usize = 1 << 11;
++    ensure!(matrix.len() <= rows.len(), "The matrix exceeds the constraint domain");
++    let mut tasks = Vec::with_capacity(matrix.len().div_ceil(CHUNK));
++    let mut rest = acc;
++    for (chunk, entries) in matrix.chunks(CHUNK).enumerate() {
++        let count = entries.iter().map(Vec::len).sum::<usize>();
++        ensure!(count <= rest.len(), "The matrix exceeds the non-zero domain");
++        let dst;
++        (dst, rest) = rest.split_at_mut(count);
++        tasks.push((&rows[chunk * CHUNK..], entries, dst));
++    }
++
++    cfg_into_iter!(tasks).try_for_each(|(rows, entries, dst)| {
++        let mut k = 0;
++        for (entries, &r) in entries.iter().zip(rows) {
++            let alpha_minus_r = alpha - r;
++            let c_a_r = c_a * r;
++            let c_b_ar = c_b * alpha_minus_r;
++            for (value, variable) in entries {
++                let c = *reindexed_columns
++                    .get(*variable)
++                    .ok_or_else(|| anyhow!("index ({variable}) must be smaller than variable_domain.size()"))?;
++                let a_term = if value.is_one() { c_a_r * c } else { c_a_r * c * value };
++                dst[k] += a_term - c_b_ar * (beta - c);
++                k += 1;
++            }
++        }
++        anyhow::Ok(())
++    })?;
++
++    if !rest.is_empty() {
++        let pad = -(c_b * (alpha - F::one()) * (beta - F::one()));
++        cfg_iter_mut!(rest, 4_096).for_each(|slot| *slot += pad);
++    }
++    Ok(())
++}
++
  // TODO for debugging: add test that checks result of arithmetize_matrix(M).
  /// Contains information about the arithmetization of the matrices
  #[derive(Clone, Debug, CanonicalSerialize, CanonicalDeserialize, PartialEq, Eq)]
-@@ -279,22 +383,10 @@ impl<F: PrimeField> MatrixArithmetization<F> {
+@@ -279,22 +447,10 @@ impl<F: PrimeField> MatrixArithmetization<F> {
      }
  }
  
@@ -2197,7 +2441,7 @@ index 3fdacd1..039ed72 100644
  }
  
  #[cfg(test)]
-@@ -365,6 +457,16 @@ mod tests {
+@@ -365,6 +521,16 @@ mod tests {
                  &variable_domain_elements,
              )
              .unwrap();
@@ -2215,7 +2459,7 @@ index 3fdacd1..039ed72 100644
              let arith = MatrixArithmetization::new::<VarunaHidingMode>(&dummy_id, label, &evals).unwrap();
  
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/first.rs b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/first.rs
-index f3f3389..60f4150 100644
+index f3f3389..34ed7f1 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/first.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/first.rs
 @@ -33,7 +33,6 @@ use crate::{
@@ -2225,6 +2469,15 @@ index f3f3389..60f4150 100644
 -use itertools::Itertools;
  use rand::Rng;
  use std::collections::BTreeMap;
+ 
+@@ -67,7 +66,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+         rng: &mut R,
+     ) -> Result<prover::State<'a, F, SM>, AHPError> {
+         let round_time = timing_span!("AHP::Prover::FirstRound").entered();
+-        let mut job_pool = snarkvm_utilities::ExecutionPool::with_capacity(state.total_instances);
++        let mut job_pool = crate::LargeJobs::with_capacity(state.total_instances); // [z-stack]
+         for (circuit, circuit_state) in state.circuit_specific_states.iter_mut() {
+             let batch_size = circuit_state.batch_size;
  
 @@ -98,14 +97,15 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
                  });
@@ -2294,7 +2547,7 @@ index f3f3389..60f4150 100644
  }
  
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/fourth.rs b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/fourth.rs
-index a0523be..bdfd202 100644
+index a0523be..b62c568 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/fourth.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/fourth.rs
 @@ -30,12 +30,13 @@ use crate::{
@@ -2359,7 +2612,25 @@ index a0523be..bdfd202 100644
                      let result = Self::calculate_matrix_sumcheck_witness(
                          matrix_label,
                          id,
-@@ -151,7 +175,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+@@ -127,9 +151,14 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+             let (sum_c, lhs_c, g_c, a_poly_c, b_poly_c) = results_c?;
+             let matrix_sum = prover::message::MatrixSums { sum_a, sum_b, sum_c };
+             sums.push(matrix_sum);
+-            state.circuit_specific_states.get_mut(circuit_a).unwrap().lhs_polynomials = Some([lhs_a, lhs_b, lhs_c]);
+-            state.circuit_specific_states.get_mut(circuit_a).unwrap().a_polys = Some([a_poly_a, a_poly_b, a_poly_c]);
+-            state.circuit_specific_states.get_mut(circuit_a).unwrap().b_polys = Some([b_poly_a, b_poly_b, b_poly_c]);
++            let cs = state.circuit_specific_states.get_mut(circuit_a).unwrap();
++            cs.lhs_polynomials = Some([lhs_a, lhs_b, lhs_c]);
++            if let (Some(a), Some(b), Some(c)) = (a_poly_a, a_poly_b, a_poly_c) {
++                cs.a_polys = Some([a, b, c]);
++            }
++            if let (Some(a), Some(b), Some(c)) = (b_poly_a, b_poly_b, b_poly_c) {
++                cs.b_polys = Some([a, b, c]);
++            }
+             let matrix_gs = prover::MatrixGs { g_a, g_b, g_c };
+             gs.insert(circuit_a.id, matrix_gs);
+         }
+@@ -151,72 +180,170 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
          constraint_domain: EvaluationDomain<F>,
          variable_domain: EvaluationDomain<F>,
          non_zero_domain: EvaluationDomain<F>,
@@ -2368,12 +2639,13 @@ index a0523be..bdfd202 100644
          alpha: F,
          beta: F,
          v_R_i_alpha_v_C_i_beta: F,
-@@ -159,64 +183,159 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+         max_non_zero_domain: EvaluationDomain<F>,
          fft_precomputation: &FFTPrecomputation<F>,
          ifft_precomputation: &IFFTPrecomputation<F>,
-     ) -> Result<(Sum<F>, Lhs<F>, Gpoly<F>, Apoly<F>, Bpoly<F>)> {
+-    ) -> Result<(Sum<F>, Lhs<F>, Gpoly<F>, Apoly<F>, Bpoly<F>)> {
 -        let (row_on_K, col_on_K, row_col_val) =
 -            (&arithmetization.row, &arithmetization.col, &arithmetization.row_col_val);
++    ) -> Result<(Sum<F>, Lhs<F>, Gpoly<F>, Option<Apoly<F>>, Option<Bpoly<F>>)> {
          let R_size_C_size = constraint_domain.size_as_field_element * variable_domain.size_as_field_element;
 -
 -        // Precompute (alpha - row[i]) * (beta - col[i]) once and reuse for both b_poly
@@ -2420,7 +2692,8 @@ index a0523be..bdfd202 100644
  
 -        inverses.iter_mut().zip_eq(&row_col_val.evaluations).for_each(|(inv, v)| *inv *= v);
 -        let f_evals_on_K = inverses;
-+        // [z-stack] Vectorized Fr ops + fused scaled IFFTs + in-place `row_col_val` IFFT (saves 48 MB cloning).
++        // [z-stack] Vectorized Fr ops + fused scaled IFFTs + early drop of `row`/`col` (-32 MB transient) +
++        // in-place `row_col_val` IFFT (saves 48 MB cloning).
 +        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 +        let (a_poly, b_poly, f) = if crate::fft::wasm32::is_vectorized::<F, F>(non_zero_domain.size()) {
 +            let (mut cross_products, cp_inv_c) = crate::fft::wasm32::cross_products_unscaled(
@@ -2429,6 +2702,11 @@ index a0523be..bdfd202 100644
 +                &arithmetization.row.evaluations,
 +                &arithmetization.col.evaluations,
 +            );
++            // Drop `row` and `col` immediately before allocating `b_poly`, `f`, and `lhs`.
++            let row_col_val: Cow<'_, [F]> = match arithmetization {
++                Cow::Owned(evals) => Cow::Owned(evals.row_col_val.evaluations),
++                Cow::Borrowed(evals) => Cow::Borrowed(&evals.row_col_val.evaluations),
++            };
 +            let b_poly = {
 +                let _b_poly_time = timing_span!("Computing b poly", %label).entered();
 +                let mut coeffs = cross_products.clone();
@@ -2444,7 +2722,7 @@ index a0523be..bdfd202 100644
 +                let _f_evals_time = timing_span!("Computing f evals on K", %label).entered();
 +                let coeff = matrix_sumcheck_constants * cp_inv_c.inverse().unwrap();
 +                crate::fft::wasm32::batch_inversion_and_mul(&mut cross_products, coeff);
-+                crate::fft::wasm32::mul_assign_unscaled(&mut cross_products, &arithmetization.row_col_val.evaluations)
++                crate::fft::wasm32::mul_assign_unscaled(&mut cross_products, &row_col_val)
 +            };
 +            let f = {
 +                let _f_poly_time = timing_span!("Computing f poly", %label).entered();
@@ -2458,10 +2736,7 @@ index a0523be..bdfd202 100644
 +            };
 +            let a_poly = {
 +                let _a_poly_time = timing_span!("Computing a poly", %label).entered();
-+                let mut coeffs = match arithmetization {
-+                    Cow::Owned(evals) => evals.row_col_val.evaluations,
-+                    Cow::Borrowed(evals) => evals.row_col_val.evaluations.clone(),
-+                };
++                let mut coeffs = row_col_val.into_owned();
 +                crate::fft::wasm32::transform_coset(
 +                    &mut coeffs,
 +                    non_zero_domain.group_gen,
@@ -2580,6 +2855,59 @@ index a0523be..bdfd202 100644
          let g = DensePolynomial::from_coefficients_slice(&f.coeffs[1..]);
          let f_at_zero = f.coeffs[0];
          // `b * f = a` on the domain for any `alpha` and `beta`: where
+@@ -225,22 +352,41 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+         // `(a - b * f) / v_K_i * (K_i.size() / K.size())`. The scale is negated
+         // because the helper returns the quotient of `b * f - a`. The combiners are
+         // applied in the fifth round.
+-        let lhs = non_zero_domain.divide_product_by_vanishing_poly(
+-            Cow::Borrowed(&b_poly),
+-            Cow::Owned(f),
+-            &a_poly,
+-            -(non_zero_domain.size_as_field_element * max_non_zero_domain.size_inv),
+-            fft_precomputation,
+-            ifft_precomputation,
+-        )?;
++        // [z-stack] On wasm32/low-memory, consume `b_poly` in place and drop `a_poly`/`b_poly` immediately;
++        // `varuna::prove_batch` reconstructs their single combined `matrix_sumcheck_ab` polynomial at opening
++        // time after `FifthRound` drops `lhs_polynomials`, saving ~144 MiB of peak linear memory.
++        #[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
++        let (lhs, a_poly_opt, b_poly_opt) = {
++            let lhs = non_zero_domain.divide_product_by_vanishing_poly(
++                Cow::Owned(b_poly),
++                Cow::Owned(f),
++                &a_poly,
++                -(non_zero_domain.size_as_field_element * max_non_zero_domain.size_inv),
++                fft_precomputation,
++                ifft_precomputation,
++            )?;
++            (lhs, None, None)
++        };
++        #[cfg(not(any(target_arch = "wasm32", feature = "low-memory")))]
++        let (lhs, a_poly_opt, b_poly_opt) = {
++            let lhs = non_zero_domain.divide_product_by_vanishing_poly(
++                Cow::Borrowed(&b_poly),
++                Cow::Owned(f),
++                &a_poly,
++                -(non_zero_domain.size_as_field_element * max_non_zero_domain.size_inv),
++                fft_precomputation,
++                ifft_precomputation,
++            )?;
++            let a_poly = LabeledPolynomial::new(format!("circuit_{id}_a_poly_{label}"), a_poly, None, None);
++            let b_poly = LabeledPolynomial::new(format!("circuit_{id}_b_poly_{label}"), b_poly, None, None);
++            (lhs, Some(a_poly), Some(b_poly))
++        };
+ 
+         let g_label = format!("g_{label}");
+         let g = LabeledPolynomial::new(witness_label(id, &g_label, 0), g, Some(non_zero_domain.size() - 2), None);
+-        let a_poly = LabeledPolynomial::new(format!("circuit_{id}_a_poly_{label}"), a_poly, None, None);
+-        let b_poly = LabeledPolynomial::new(format!("circuit_{id}_b_poly_{label}"), b_poly, None, None);
+ 
+         assert!(lhs.degree() <= non_zero_domain.size() - 2);
+         assert!(g.degree() <= non_zero_domain.size() - 2);
+-        Ok((f_at_zero, lhs, g, a_poly, b_poly))
++        Ok((f_at_zero, lhs, g, a_poly_opt, b_poly_opt))
+     }
+ }
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/prepare_third.rs b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/prepare_third.rs
 index bd42474..6ba528f 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/prepare_third.rs
@@ -2829,6 +3157,28 @@ index bd42474..6ba528f 100644
          {
              // Sanity check that we're collecting data from the same circuits.
              assert_eq!(circuit_a, circuit_b);
+diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/second.rs b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/second.rs
+index 4169c2a..2d18fc7 100644
+--- a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/second.rs
++++ b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/second.rs
+@@ -30,7 +30,7 @@ use crate::{
+ use anyhow::{Result, ensure};
+ use rand::Rng;
+ use snarkvm_fields::PrimeField;
+-use snarkvm_utilities::{ExecutionPool, cfg_into_iter, cfg_iter, cfg_reduce, timing_span};
++use snarkvm_utilities::{cfg_into_iter, cfg_iter, cfg_reduce, timing_span};
+ 
+ use rayon::prelude::*;
+ 
+@@ -73,7 +73,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+         state: &mut prover::State<F, SM>,
+         batch_combiners: &BTreeMap<CircuitId, verifier::BatchCombiners<F>>,
+     ) -> Result<DensePolynomial<F>> {
+-        let mut job_pool = ExecutionPool::with_capacity(state.circuit_specific_states.len());
++        let mut job_pool = crate::LargeJobs::with_capacity(state.circuit_specific_states.len()); // [z-stack]
+         let max_constraint_domain = state.max_constraint_domain;
+ 
+         for (circuit, circuit_specific_state) in state.circuit_specific_states.iter_mut() {
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/third.rs b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/third.rs
 index d62364e..21d2dfc 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/third.rs
@@ -3446,7 +3796,7 @@ index 4a7cd08..e00a1ac 100644
  pub use data_structures::*;
  
 diff --git a/snarkvm-algorithms/src/snark/varuna/varuna.rs b/snarkvm-algorithms/src/snark/varuna/varuna.rs
-index 62a293f..da59d29 100644
+index 62a293f..57ecd3a 100644
 --- a/snarkvm-algorithms/src/snark/varuna/varuna.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/varuna.rs
 @@ -86,7 +86,9 @@ impl<E: PairingEngine, FS: AlgebraicSponge<E::Fq, 2>, SM: SNARKMode> VarunaSNARK
@@ -3522,3 +3872,117 @@ index 62a293f..da59d29 100644
  
                      Self::absorb_sums(
                          &prover_prepare_third_message.sums.clone().into_iter().flatten().collect_vec(),
+@@ -576,10 +596,11 @@ where
+ 
+         // We take out values from state before they are consumed.
+         let first_round_oracles = prover_state.first_round_oracles.take().unwrap();
+-        let index_a_polys =
+-            prover_state.circuit_specific_states.values_mut().flat_map(|s| s.a_polys.take().unwrap()).collect_vec();
+-        let index_b_polys =
+-            prover_state.circuit_specific_states.values_mut().flat_map(|s| s.b_polys.take().unwrap()).collect_vec();
++        #[cfg(not(any(target_arch = "wasm32", feature = "low-memory")))]
++        let (index_a_polys, index_b_polys) = (
++            prover_state.circuit_specific_states.values_mut().flat_map(|s| s.a_polys.take().unwrap()).collect_vec(),
++            prover_state.circuit_specific_states.values_mut().flat_map(|s| s.b_polys.take().unwrap()).collect_vec(),
++        );
+ 
+         // --------------------------------------------------------------------
+         // Fifth round
+@@ -600,25 +621,61 @@ where
+         let verifier_state = AHPForR1CS::<_, SM>::verifier_fifth_round(verifier_state, &mut sponge)?;
+         // --------------------------------------------------------------------
+ 
++        // Compute the AHP verifier's query set (needed before reconstructing combined `matrix_sumcheck_ab`).
++        let (query_set, verifier_state) = AHPForR1CS::<_, SM>::verifier_query_set(verifier_state);
++        trace!("Final challenge gamma: {:?}", verifier_state.gamma);
++
+         // Gather prover polynomials in one vector.
+-        let polynomials: Vec<_> = index_a_polys
+-            .into_iter()
+-            .chain(index_b_polys)
+-            .chain(first_round_oracles.into_iter())
+-            .chain(second_oracles.into_iter())
+-            .chain(third_oracles.into_iter())
+-            .chain(fourth_oracles.into_iter())
+-            .chain(fifth_oracles.into_iter())
+-            .collect();
+-        ensure!(
+-            polynomials.len()
+-                == num_unique_circuits * 6 + // numerator and denominator for each matrix sumcheck
+-            AHPForR1CS::<E::Fr, SM>::num_first_round_oracles(total_instances) +
+-            AHPForR1CS::<E::Fr, SM>::num_second_round_oracles() +
+-            AHPForR1CS::<E::Fr, SM>::num_third_round_oracles() +
+-            AHPForR1CS::<E::Fr, SM>::num_fourth_round_oracles(num_unique_circuits) +
+-            AHPForR1CS::<E::Fr, SM>::num_fifth_round_oracles()
+-        );
++        #[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
++        let (polynomials, indexer_randomness) = {
++            let circuits_by_id: BTreeMap<CircuitId, _> =
++                keys_to_constraints.keys().map(|pk| (pk.circuit.id, pk.circuit.deref())).collect();
++            let matrix_sumcheck_ab = AHPForR1CS::<_, SM>::compute_matrix_sumcheck_ab(
++                &circuits_by_id,
++                &fourth_oracles,
++                &prover_fourth_message,
++                &verifier_state,
++            )?;
++            let polynomials: Vec<_> = core::iter::once(matrix_sumcheck_ab)
++                .chain(first_round_oracles.into_iter())
++                .chain(second_oracles.into_iter())
++                .chain(third_oracles.into_iter())
++                .chain(fourth_oracles.into_iter())
++                .chain(fifth_oracles.into_iter())
++                .collect();
++            ensure!(
++                polynomials.len()
++                    == 1 + // combined matrix_sumcheck_ab
++                AHPForR1CS::<E::Fr, SM>::num_first_round_oracles(total_instances) +
++                AHPForR1CS::<E::Fr, SM>::num_second_round_oracles() +
++                AHPForR1CS::<E::Fr, SM>::num_third_round_oracles() +
++                AHPForR1CS::<E::Fr, SM>::num_fourth_round_oracles(num_unique_circuits) +
++                AHPForR1CS::<E::Fr, SM>::num_fifth_round_oracles()
++            );
++            (polynomials, vec![Randomness::<E>::empty(); 1])
++        };
++        #[cfg(not(any(target_arch = "wasm32", feature = "low-memory")))]
++        let (polynomials, indexer_randomness) = {
++            let polynomials: Vec<_> = index_a_polys
++                .into_iter()
++                .chain(index_b_polys)
++                .chain(first_round_oracles.into_iter())
++                .chain(second_oracles.into_iter())
++                .chain(third_oracles.into_iter())
++                .chain(fourth_oracles.into_iter())
++                .chain(fifth_oracles.into_iter())
++                .collect();
++            ensure!(
++                polynomials.len()
++                    == num_unique_circuits * 6 + // numerator and denominator for each matrix sumcheck
++                AHPForR1CS::<E::Fr, SM>::num_first_round_oracles(total_instances) +
++                AHPForR1CS::<E::Fr, SM>::num_second_round_oracles() +
++                AHPForR1CS::<E::Fr, SM>::num_third_round_oracles() +
++                AHPForR1CS::<E::Fr, SM>::num_fourth_round_oracles(num_unique_circuits) +
++                AHPForR1CS::<E::Fr, SM>::num_fifth_round_oracles()
++            );
++            (polynomials, vec![Randomness::<E>::empty(); 6 * num_unique_circuits])
++        };
+ 
+         // Gather commitments in one vector.
+         let witness_comm_len = if SM::ZK { first_commitments.len() - 1 } else { first_commitments.len() };
+@@ -646,7 +703,6 @@ where
+         };
+ 
+         // Gather commitment randomness together.
+-        let indexer_randomness = vec![Randomness::<E>::empty(); 6 * num_unique_circuits];
+         let commitment_randomnesses: Vec<Randomness<E>> = indexer_randomness
+             .into_iter()
+             .chain(first_commitment_randomnesses)
+@@ -663,9 +719,6 @@ where
+             ensure!(commitment_randomnesses.iter().all(|r| r == &empty_randomness));
+         }
+ 
+-        // Compute the AHP verifier's query set.
+-        let (query_set, verifier_state) = AHPForR1CS::<_, SM>::verifier_query_set(verifier_state);
+-        trace!("Final challenge gamma: {:?}", verifier_state.gamma);
+         let memoized = MemoizedEvaluations { inner: &polynomials, memo: Default::default() };
+         let lc_s = {
+             let _lc_time = timing_span!("Constructing linear combinations").entered();

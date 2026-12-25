@@ -53,10 +53,12 @@ struct BaseSlot {
     samples: Vec<(usize, G1Affine)>,
     points: Arc<Vec<Pt>>,
 }
-static BASE_CACHE: Mutex<[Option<BaseSlot>; 2]> = Mutex::new([const { None }; 2]);
+/// Single-slot cache: holds one SRS array (`powers_of_beta_g` OR `shifted_powers_of_beta_g`, at most 64 MiB)
+/// so we never hold two 64 MiB converted copies at once on memory-constrained phones/iOS.
+static BASE_CACHE: Mutex<Option<BaseSlot>> = Mutex::new(None);
 
 pub fn forget_bases() {
-    *BASE_CACHE.lock().unwrap_or_else(|p| p.into_inner()) = [const { None }; 2];
+    *BASE_CACHE.lock().unwrap_or_else(|p| p.into_inner()) = None;
 }
 
 fn sample_points(bases: &[G1Affine]) -> Vec<(usize, G1Affine)> {
@@ -78,15 +80,12 @@ fn load_bases<K: Kernel>(bases: &[G1Affine]) -> Option<(Arc<Vec<Pt>>, usize)> {
 
     if len >= MIN_CACHE {
         let guard = BASE_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-        for slot in guard.iter().flatten() {
-            if slot.choice != K::CHOICE || from < slot.from {
-                continue;
-            }
-            let byte_off = from - slot.from;
-            if byte_off % stride != 0 {
-                continue;
-            }
-            let offset = byte_off / stride;
+        if let Some(slot) = guard.as_ref()
+            && slot.choice == K::CHOICE
+            && from >= slot.from
+            && (from - slot.from) % stride == 0
+        {
+            let offset = (from - slot.from) / stride;
             if offset + len <= slot.len {
                 // Verify sample points that fall within our slice match (guards against freed+reused memory).
                 let ok = slot
@@ -94,14 +93,16 @@ fn load_bases<K: Kernel>(bases: &[G1Affine]) -> Option<(Arc<Vec<Pt>>, usize)> {
                     .iter()
                     .filter(|&&(idx, _)| idx >= offset && idx < offset + len)
                     .all(|&(idx, pt)| bases[idx - offset] == pt);
-                if ok {
-                    let covered = slot.samples.iter().any(|&(idx, _)| idx >= offset && idx < offset + len);
-                    if covered {
-                        return Some((Arc::clone(&slot.points), offset));
-                    }
+                if ok && slot.samples.iter().any(|&(idx, _)| idx >= offset && idx < offset + len) {
+                    return Some((Arc::clone(&slot.points), offset));
                 }
             }
         }
+    }
+
+    // Drop any previous cached slot BEFORE allocating the new converted Vec so peak memory never holds two at once.
+    if len >= MIN_CACHE {
+        *BASE_CACHE.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 
     let converted: Vec<Pt> = bases
@@ -120,14 +121,7 @@ fn load_bases<K: Kernel>(bases: &[G1Affine]) -> Option<(Arc<Vec<Pt>>, usize)> {
     let arc = Arc::new(converted);
 
     if len >= MIN_CACHE {
-        let mut guard = BASE_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-        // Replace an existing smaller prefix at the same base pointer, or an empty slot, or slot 1.
-        let target = guard
-            .iter()
-            .position(|s| s.as_ref().is_some_and(|s| s.choice == K::CHOICE && s.from == from))
-            .or_else(|| guard.iter().position(|s| s.is_none()))
-            .unwrap_or(1);
-        guard[target] = Some(BaseSlot {
+        *BASE_CACHE.lock().unwrap_or_else(|p| p.into_inner()) = Some(BaseSlot {
             choice: K::CHOICE,
             from,
             len,
@@ -663,7 +657,6 @@ pub fn msm<K: Kernel>(bases: &[G1Affine], scalars: &[BigInteger256]) -> Option<G
             let (loaded, off) = load_bases::<K>(bases)?;
             let pts = &loaded[off..off + bases.len()];
             let r = (n_gpu..layout.len())
-                .into_par_iter()
                 .map(|w| window::<K>(pts, &sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx)))
                 .collect();
             points = Some((loaded, off));
@@ -698,8 +691,9 @@ pub fn msm<K: Kernel>(bases: &[G1Affine], scalars: &[BigInteger256]) -> Option<G
     let recoded = recode_layout(scalars, &layout);
     let (points, off) = load_bases::<K>(bases)?;
     let pts = &points[off..off + bases.len()];
+    // Process windows in sequence (each window parallelizes across all cores via `tasks.into_par_iter()`),
+    // keeping peak per-window bucket+sort scratch to ~5 MiB instead of 18x simultaneously.
     let sums: Vec<G1Projective> = (0..layout.len())
-        .into_par_iter()
         .map(|w| window::<K>(pts, &sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx)))
         .collect();
     let mut total = sums[last_idx];

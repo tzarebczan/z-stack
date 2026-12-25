@@ -25,7 +25,7 @@ use crate::{
     },
 };
 use snarkvm_fields::{Field, PrimeField};
-use snarkvm_utilities::{cfg_chunks_mut, cfg_into_iter, serialize::*, timing_span};
+use snarkvm_utilities::{cfg_chunks_mut, cfg_into_iter, cfg_iter_mut, serialize::*, timing_span};
 
 use anyhow::{Result, anyhow, ensure};
 
@@ -315,6 +315,70 @@ pub(crate) fn matrix_evals_in_parallel<F: PrimeField>(
 
     let on_domain = |evals| EvaluationsOnDomain::from_vec_and_domain(evals, *non_zero_domain);
     Ok(MatrixEvals { row: on_domain(row), col: on_domain(col), row_col: None, row_col_val: on_domain(row_col_val) })
+}
+
+/// [z-stack] Streams `c_a * row_col_val[k] - c_b * (alpha - row[k]) * (beta - col[k])` directly into `acc`
+/// without allocating separate `row`, `col`, or `row_col_val` evaluation buffers.
+#[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn accumulate_matrix_sumcheck_ab<F: PrimeField>(
+    acc: &mut [F],
+    matrix: &Matrix<F>,
+    arith: &MatrixEvals<F>,
+    rows: &[F],
+    reindexed_columns: &[F],
+    alpha: F,
+    beta: F,
+    c_a: F,
+    c_b: F,
+) -> Result<()> {
+    if !arith.row.evaluations.is_empty() {
+        ensure!(acc.len() == arith.row.evaluations.len());
+        cfg_iter_mut!(acc, 1_000)
+            .zip_eq(&arith.row.evaluations)
+            .zip_eq(&arith.col.evaluations)
+            .zip_eq(&arith.row_col_val.evaluations)
+            .for_each(|(((slot, &r), &c), &rcv)| {
+                *slot += c_a * rcv - c_b * (alpha - r) * (beta - c);
+            });
+        return Ok(());
+    }
+
+    const CHUNK: usize = 1 << 11;
+    ensure!(matrix.len() <= rows.len(), "The matrix exceeds the constraint domain");
+    let mut tasks = Vec::with_capacity(matrix.len().div_ceil(CHUNK));
+    let mut rest = acc;
+    for (chunk, entries) in matrix.chunks(CHUNK).enumerate() {
+        let count = entries.iter().map(Vec::len).sum::<usize>();
+        ensure!(count <= rest.len(), "The matrix exceeds the non-zero domain");
+        let dst;
+        (dst, rest) = rest.split_at_mut(count);
+        tasks.push((&rows[chunk * CHUNK..], entries, dst));
+    }
+
+    cfg_into_iter!(tasks).try_for_each(|(rows, entries, dst)| {
+        let mut k = 0;
+        for (entries, &r) in entries.iter().zip(rows) {
+            let alpha_minus_r = alpha - r;
+            let c_a_r = c_a * r;
+            let c_b_ar = c_b * alpha_minus_r;
+            for (value, variable) in entries {
+                let c = *reindexed_columns
+                    .get(*variable)
+                    .ok_or_else(|| anyhow!("index ({variable}) must be smaller than variable_domain.size()"))?;
+                let a_term = if value.is_one() { c_a_r * c } else { c_a_r * c * value };
+                dst[k] += a_term - c_b_ar * (beta - c);
+                k += 1;
+            }
+        }
+        anyhow::Ok(())
+    })?;
+
+    if !rest.is_empty() {
+        let pad = -(c_b * (alpha - F::one()) * (beta - F::one()));
+        cfg_iter_mut!(rest, 4_096).for_each(|slot| *slot += pad);
+    }
+    Ok(())
 }
 
 // TODO for debugging: add test that checks result of arithmetize_matrix(M).

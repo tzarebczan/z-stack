@@ -61,8 +61,8 @@ const GPU_MS = 30_000;
 /** Most we wait inside `start()` for a background GPU compile when `gpu !== "always"`. */
 const GPU_START_WAIT_MS = 1_500;
 const GPU_VERDICT_PREFIX = "https://aleo-gpu-verdict.local/v1/";
-/** The most memory to reserve, in pages. Phones refuse large shared reservations, so smaller ones follow. */
-const MAXIMUM_PAGES = [65536, 49152, 32768, 24576];
+/** The most memory to reserve, in pages (64 KiB). Phones & iOS Safari refuse large shared reservations, so smaller ones follow down to 1 GiB. */
+const MAXIMUM_PAGES = [65536, 49152, 32768, 24576, 16384];
 
 interface GpuVerdict {
   readonly accepted: boolean;

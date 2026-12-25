@@ -151,9 +151,14 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
             let (sum_c, lhs_c, g_c, a_poly_c, b_poly_c) = results_c?;
             let matrix_sum = prover::message::MatrixSums { sum_a, sum_b, sum_c };
             sums.push(matrix_sum);
-            state.circuit_specific_states.get_mut(circuit_a).unwrap().lhs_polynomials = Some([lhs_a, lhs_b, lhs_c]);
-            state.circuit_specific_states.get_mut(circuit_a).unwrap().a_polys = Some([a_poly_a, a_poly_b, a_poly_c]);
-            state.circuit_specific_states.get_mut(circuit_a).unwrap().b_polys = Some([b_poly_a, b_poly_b, b_poly_c]);
+            let cs = state.circuit_specific_states.get_mut(circuit_a).unwrap();
+            cs.lhs_polynomials = Some([lhs_a, lhs_b, lhs_c]);
+            if let (Some(a), Some(b), Some(c)) = (a_poly_a, a_poly_b, a_poly_c) {
+                cs.a_polys = Some([a, b, c]);
+            }
+            if let (Some(a), Some(b), Some(c)) = (b_poly_a, b_poly_b, b_poly_c) {
+                cs.b_polys = Some([a, b, c]);
+            }
             let matrix_gs = prover::MatrixGs { g_a, g_b, g_c };
             gs.insert(circuit_a.id, matrix_gs);
         }
@@ -182,11 +187,12 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         max_non_zero_domain: EvaluationDomain<F>,
         fft_precomputation: &FFTPrecomputation<F>,
         ifft_precomputation: &IFFTPrecomputation<F>,
-    ) -> Result<(Sum<F>, Lhs<F>, Gpoly<F>, Apoly<F>, Bpoly<F>)> {
+    ) -> Result<(Sum<F>, Lhs<F>, Gpoly<F>, Option<Apoly<F>>, Option<Bpoly<F>>)> {
         let R_size_C_size = constraint_domain.size_as_field_element * variable_domain.size_as_field_element;
         let matrix_sumcheck_constants = v_R_i_alpha_v_C_i_beta * constraint_domain.size_inv * variable_domain.size_inv;
 
-        // [z-stack] Vectorized Fr ops + fused scaled IFFTs + in-place `row_col_val` IFFT (saves 48 MB cloning).
+        // [z-stack] Vectorized Fr ops + fused scaled IFFTs + early drop of `row`/`col` (-32 MB transient) +
+        // in-place `row_col_val` IFFT (saves 48 MB cloning).
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         let (a_poly, b_poly, f) = if crate::fft::wasm32::is_vectorized::<F, F>(non_zero_domain.size()) {
             let (mut cross_products, cp_inv_c) = crate::fft::wasm32::cross_products_unscaled(
@@ -195,6 +201,11 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
                 &arithmetization.row.evaluations,
                 &arithmetization.col.evaluations,
             );
+            // Drop `row` and `col` immediately before allocating `b_poly`, `f`, and `lhs`.
+            let row_col_val: Cow<'_, [F]> = match arithmetization {
+                Cow::Owned(evals) => Cow::Owned(evals.row_col_val.evaluations),
+                Cow::Borrowed(evals) => Cow::Borrowed(&evals.row_col_val.evaluations),
+            };
             let b_poly = {
                 let _b_poly_time = timing_span!("Computing b poly", %label).entered();
                 let mut coeffs = cross_products.clone();
@@ -210,7 +221,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
                 let _f_evals_time = timing_span!("Computing f evals on K", %label).entered();
                 let coeff = matrix_sumcheck_constants * cp_inv_c.inverse().unwrap();
                 crate::fft::wasm32::batch_inversion_and_mul(&mut cross_products, coeff);
-                crate::fft::wasm32::mul_assign_unscaled(&mut cross_products, &arithmetization.row_col_val.evaluations)
+                crate::fft::wasm32::mul_assign_unscaled(&mut cross_products, &row_col_val)
             };
             let f = {
                 let _f_poly_time = timing_span!("Computing f poly", %label).entered();
@@ -224,10 +235,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
             };
             let a_poly = {
                 let _a_poly_time = timing_span!("Computing a poly", %label).entered();
-                let mut coeffs = match arithmetization {
-                    Cow::Owned(evals) => evals.row_col_val.evaluations,
-                    Cow::Borrowed(evals) => evals.row_col_val.evaluations.clone(),
-                };
+                let mut coeffs = row_col_val.into_owned();
                 crate::fft::wasm32::transform_coset(
                     &mut coeffs,
                     non_zero_domain.group_gen,
@@ -344,22 +352,41 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         // `(a - b * f) / v_K_i * (K_i.size() / K.size())`. The scale is negated
         // because the helper returns the quotient of `b * f - a`. The combiners are
         // applied in the fifth round.
-        let lhs = non_zero_domain.divide_product_by_vanishing_poly(
-            Cow::Borrowed(&b_poly),
-            Cow::Owned(f),
-            &a_poly,
-            -(non_zero_domain.size_as_field_element * max_non_zero_domain.size_inv),
-            fft_precomputation,
-            ifft_precomputation,
-        )?;
+        // [z-stack] On wasm32/low-memory, consume `b_poly` in place and drop `a_poly`/`b_poly` immediately;
+        // `varuna::prove_batch` reconstructs their single combined `matrix_sumcheck_ab` polynomial at opening
+        // time after `FifthRound` drops `lhs_polynomials`, saving ~144 MiB of peak linear memory.
+        #[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
+        let (lhs, a_poly_opt, b_poly_opt) = {
+            let lhs = non_zero_domain.divide_product_by_vanishing_poly(
+                Cow::Owned(b_poly),
+                Cow::Owned(f),
+                &a_poly,
+                -(non_zero_domain.size_as_field_element * max_non_zero_domain.size_inv),
+                fft_precomputation,
+                ifft_precomputation,
+            )?;
+            (lhs, None, None)
+        };
+        #[cfg(not(any(target_arch = "wasm32", feature = "low-memory")))]
+        let (lhs, a_poly_opt, b_poly_opt) = {
+            let lhs = non_zero_domain.divide_product_by_vanishing_poly(
+                Cow::Borrowed(&b_poly),
+                Cow::Owned(f),
+                &a_poly,
+                -(non_zero_domain.size_as_field_element * max_non_zero_domain.size_inv),
+                fft_precomputation,
+                ifft_precomputation,
+            )?;
+            let a_poly = LabeledPolynomial::new(format!("circuit_{id}_a_poly_{label}"), a_poly, None, None);
+            let b_poly = LabeledPolynomial::new(format!("circuit_{id}_b_poly_{label}"), b_poly, None, None);
+            (lhs, Some(a_poly), Some(b_poly))
+        };
 
         let g_label = format!("g_{label}");
         let g = LabeledPolynomial::new(witness_label(id, &g_label, 0), g, Some(non_zero_domain.size() - 2), None);
-        let a_poly = LabeledPolynomial::new(format!("circuit_{id}_a_poly_{label}"), a_poly, None, None);
-        let b_poly = LabeledPolynomial::new(format!("circuit_{id}_b_poly_{label}"), b_poly, None, None);
 
         assert!(lhs.degree() <= non_zero_domain.size() - 2);
         assert!(g.degree() <= non_zero_domain.size() - 2);
-        Ok((f_at_zero, lhs, g, a_poly, b_poly))
+        Ok((f_at_zero, lhs, g, a_poly_opt, b_poly_opt))
     }
 }

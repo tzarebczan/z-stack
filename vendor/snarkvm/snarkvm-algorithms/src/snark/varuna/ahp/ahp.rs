@@ -362,7 +362,15 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         {
             let _matrix_sumcheck_time = timing_span!("Matrix sumcheck").entered();
             let v_K_at_gamma = max_non_zero_domain.evaluate_vanishing_polynomial(gamma);
-            let mut matrix_sumcheck = LinearCombination::empty("matrix_sumcheck");
+            // [z-stack] When the prover pre-combines all `a_m` and `b_m` terms into `"matrix_sumcheck_ab"`
+            // to avoid keeping 6 * |circuits| large polynomials alive across rounds 4-5, wire it directly.
+            let combined_ab = LinearCombination::new("matrix_sumcheck_ab", [(F::one(), "matrix_sumcheck_ab")]);
+            let use_combined_ab = evals.has_lc_eval(&combined_ab, gamma);
+            let mut matrix_sumcheck = if use_combined_ab {
+                LinearCombination::new("matrix_sumcheck", [(F::one(), "matrix_sumcheck_ab")])
+            } else {
+                LinearCombination::empty("matrix_sumcheck")
+            };
 
             for (i, (&id, state_i)) in state.circuit_specific_states.iter().enumerate() {
                 let v_R_i_at_alpha = state_i.constraint_domain.evaluate_vanishing_polynomial(alpha);
@@ -383,19 +391,21 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
                 for (((m, sum), delta), non_zero_domain) in
                     matrices.into_iter().zip_eq(sums).zip_eq(deltas).zip_eq(non_zero_domains)
                 {
-                    let selector = selectors
-                        .get(&(max_non_zero_domain.size, non_zero_domain.size, gamma))
-                        .ok_or(anyhow!("Could not find selector at gamma"))?;
                     let label = "g_".to_string() + m;
                     let g_m_label = witness_label(id, &label, 0);
                     let g_m = LinearCombination::new(g_m_label.clone(), [(F::one(), g_m_label)]);
-                    let g_m_at_gamma = evals.get_lc_eval(&g_m, gamma)?;
+                    if !use_combined_ab {
+                        let selector = selectors
+                            .get(&(max_non_zero_domain.size, non_zero_domain.size, gamma))
+                            .ok_or(anyhow!("Could not find selector at gamma"))?;
+                        let g_m_at_gamma = evals.get_lc_eval(&g_m, gamma)?;
 
-                    let (a_poly, b_poly) =
-                        Self::construct_matrix_linear_combinations(evals, id, m, v_rc, challenges, rc)?;
-                    let g_m_term = Self::construct_g_m_term(gamma, g_m_at_gamma, sum, *selector, a_poly, b_poly);
+                        let (a_poly, b_poly) =
+                            Self::construct_matrix_linear_combinations(evals, id, m, v_rc, challenges, rc)?;
+                        let g_m_term = Self::construct_g_m_term(gamma, g_m_at_gamma, sum, *selector, a_poly, b_poly);
 
-                    matrix_sumcheck += (delta, &g_m_term);
+                        matrix_sumcheck += (delta, &g_m_term);
+                    }
 
                     linear_combinations.insert(g_m.label.clone(), g_m);
                 }
@@ -408,6 +418,118 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         }
 
         Ok(linear_combinations)
+    }
+
+    /// [z-stack] Computes the single combined polynomial
+    /// `sum_{i, m} delta_{i,m} * selector_{i,m}(gamma) * (a_{i,m}(X) - (gamma * g_{i,m}(gamma) + sum_{i,m}) * b_{i,m}(X))`
+    /// grouped by non-zero domain size so only one IFFT per distinct domain size and one `<= 16 MiB` buffer are needed.
+    #[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
+    pub(in crate::snark) fn compute_matrix_sumcheck_ab(
+        circuits: &BTreeMap<CircuitId, &crate::snark::varuna::Circuit<F, SM>>,
+        fourth_oracles: &prover::FourthOracles<F>,
+        prover_fourth_message: &prover::FourthMessage<F>,
+        state: &verifier::State<F, SM>,
+    ) -> Result<LabeledPolynomial<F>> {
+        let _time = timing_span!("Computing combined matrix_sumcheck_ab").entered();
+        let verifier::SecondMessage { alpha, .. } = state.second_round_message.as_ref().unwrap();
+        let verifier::ThirdMessage { beta } = state.third_round_message.unwrap();
+        let verifier::FourthMessage { delta_a, delta_b, delta_c } = state.fourth_round_message.as_ref().unwrap();
+        let gamma = state.gamma.unwrap();
+        let challenges = QueryPoints::new(*alpha, beta, gamma);
+
+        let max_non_zero_domain = state.max_non_zero_domain;
+        let selectors = precompute_selectors(
+            state.max_constraint_domain,
+            state.constraint_domains(),
+            state.max_variable_domain,
+            state.variable_domains(),
+            max_non_zero_domain,
+            state.non_zero_domains(),
+            challenges,
+        );
+
+        // Precompute `(rows, reindexed_columns)` once per circuit (only when its `MatrixEvals` were pruned).
+        let mut circuit_tables: BTreeMap<CircuitId, (Vec<F>, Vec<F>)> = BTreeMap::new();
+        for (&id, state_i) in &state.circuit_specific_states {
+            let circuit = circuits[&id];
+            if [&circuit.a_arith, &circuit.b_arith, &circuit.c_arith].iter().any(|a| a.row.evaluations.is_empty()) {
+                let rows = crate::snark::varuna::matrices::domain_elements_in_parallel(&state_i.constraint_domain);
+                let cols = crate::snark::varuna::matrices::domain_elements_in_parallel(&state_i.variable_domain);
+                let reindexed_cols: Vec<F> = (0..state_i.variable_domain.size())
+                    .map(|idx| state_i.variable_domain.reindex_by_subdomain(&state_i.input_domain, idx).map(|m| cols[m]))
+                    .collect::<Result<Vec<_>>>()?;
+                circuit_tables.insert(id, (rows, reindexed_cols));
+            }
+        }
+
+        // Group `(circuit_id, matrix_idx, c_a, c_b)` by `non_zero_domain.size()`.
+        let mut by_domain: BTreeMap<u64, (EvaluationDomain<F>, Vec<(CircuitId, usize, F, F)>)> = BTreeMap::new();
+        for (i, (&id, state_i)) in state.circuit_specific_states.iter().enumerate() {
+            let v_r_i_at_alpha = state_i.constraint_domain.evaluate_vanishing_polynomial(*alpha);
+            let v_c_i_at_beta = state_i.variable_domain.evaluate_vanishing_polynomial(beta);
+            let v_rc = v_r_i_at_alpha * v_c_i_at_beta;
+            let rc = state_i.constraint_domain.size_as_field_element * state_i.variable_domain.size_as_field_element;
+            let deltas = [delta_a[i], delta_b[i], delta_c[i]];
+            let non_zero_domains = [state_i.non_zero_a_domain, state_i.non_zero_b_domain, state_i.non_zero_c_domain];
+            let sums = &prover_fourth_message.sums[i];
+            let sums_arr = [sums.sum_a, sums.sum_b, sums.sum_c];
+            let gs = &fourth_oracles.gs[&id];
+            let g_polys = [&gs.g_a, &gs.g_b, &gs.g_c];
+
+            for m in 0..3 {
+                let non_zero_domain = non_zero_domains[m];
+                let selector = *selectors
+                    .get(&(max_non_zero_domain.size, non_zero_domain.size, gamma))
+                    .ok_or(anyhow!("Could not find selector at gamma"))?;
+                let g_m_at_gamma = g_polys[m].evaluate(gamma);
+                let b_term = gamma * g_m_at_gamma + sums_arr[m];
+                let coeff = deltas[m] * selector;
+                let c_a = coeff * v_rc;
+                let c_b = coeff * b_term * rc;
+                by_domain
+                    .entry(non_zero_domain.size)
+                    .or_insert_with(|| (non_zero_domain, Vec::new()))
+                    .1
+                    .push((id, m, c_a, c_b));
+            }
+        }
+
+        let mut combined = crate::fft::DensePolynomial::zero();
+        for (_, (domain, items)) in by_domain {
+            let mut acc = vec![F::zero(); domain.size()];
+            for (id, m, c_a, c_b) in items {
+                let circuit = circuits[&id];
+                let (matrix, arith) = match m {
+                    0 => (&circuit.a, &circuit.a_arith),
+                    1 => (&circuit.b, &circuit.b_arith),
+                    _ => (&circuit.c, &circuit.c_arith),
+                };
+                let (rows, reindexed_cols) = circuit_tables
+                    .get(&id)
+                    .map(|(r, c)| (r.as_slice(), c.as_slice()))
+                    .unwrap_or((&[], &[]));
+                crate::snark::varuna::matrices::accumulate_matrix_sumcheck_ab(
+                    &mut acc,
+                    matrix,
+                    arith,
+                    rows,
+                    reindexed_cols,
+                    *alpha,
+                    beta,
+                    c_a,
+                    c_b,
+                )?;
+            }
+            domain.ifft_in_place(&mut acc);
+            let poly = crate::fft::DensePolynomial::from_coefficients_vec(acc);
+            if combined.is_zero() {
+                combined = poly;
+            } else {
+                combined += &poly;
+            }
+        }
+
+        Ok(LabeledPolynomial::new("matrix_sumcheck_ab", combined, None, None))
     }
 
     fn construct_g_m_term(

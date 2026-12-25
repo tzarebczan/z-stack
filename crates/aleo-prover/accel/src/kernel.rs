@@ -68,6 +68,10 @@ impl Kernel for Fma {
     fn unpack(a: &[u64; 6], b: &[u64; 6]) -> Self::V {
         crate::fma::fq::unpack(a, b)
     }
+    #[inline(always)]
+    fn load_mont(a: &[u64; 6], b: &[u64; 6]) -> Self::V {
+        crate::fma::fq::load_mont(a, b)
+    }
     fn pack(a: &Self::V) -> [[u64; 6]; 2] {
         crate::fma::fq::pack(a)
     }
