@@ -1,43 +1,52 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { ADDITIONS, WORKGROUP, reductions } from "../src/gpu-shader";
+import {
+  BUCKET_WORDS,
+  INV_BATCH,
+  NORM_BATCH,
+  POINT_WORDS,
+  SHADER_VERSION,
+  WORKGROUP,
+  bucketShader,
+  chooseGpuProfile,
+  normalizeShader,
+} from "../src/gpu-shader";
 
-/** Entries as the shader reads them, of which only the lengths matter here. */
-const entries = (lengths: number[]) => new Uint32Array(lengths.flatMap((length) => [0, length, 0, 0]));
+describe("GPU shader profiles and layout", () => {
+  it("selects desktopDp4a for hardware desktop GPUs and mobile24x16 for mobile/software adapters", () => {
+    assert.equal(chooseGpuProfile("amd", "rdna-4"), "desktopDp4a");
+    assert.equal(chooseGpuProfile("nvidia", "ampere"), "desktopDp4a");
+    assert.equal(chooseGpuProfile("apple", "common-3"), "desktopDp4a");
+    assert.equal(chooseGpuProfile("intel", "gen-12lp"), "desktopDp4a");
 
-describe("GPU submissions", () => {
-  const cost = (lengths: number[], [first, end]: [number, number], perStep: number) => {
-    let sum = 0;
-    for (let i = first; i < end; i += WORKGROUP) sum += WORKGROUP * Math.max(...lengths.slice(i, Math.min(end, i + WORKGROUP)));
-    return sum * perStep;
-  };
-
-  it("do every entry once, in order, and stay within the limit", () => {
-    const cases: [number[], number][] = [
-      [Array(16 * 512).fill(64), 3],
-      [Array(16 * 512).fill(128), 3],
-      [Array.from({ length: 5000 }, (_, i) => 2 + ((i * 7919) % 300)), 1.5],
-      [Array(WORKGROUP + 1).fill(1), 1.5],
-    ];
-    for (const [lengths, perStep] of cases)
-      for (const first of [0, 37]) {
-        const parts = [...reductions(entries(lengths), first, lengths.length, perStep)];
-        assert.equal(parts[0]![0], first);
-        assert.equal(parts.at(-1)![1], lengths.length);
-        parts.slice(1).forEach((part, i) => assert.equal(part[0], parts[i]![1]));
-        for (const part of parts) assert.ok(cost(lengths, part, perStep) <= ADDITIONS);
-      }
+    assert.equal(chooseGpuProfile("img-tec", ""), "mobile24x16");
+    assert.equal(chooseGpuProfile("arm", "valhall"), "mobile24x16");
+    assert.equal(chooseGpuProfile("qualcomm", "adreno-7xx"), "mobile24x16");
+    assert.equal(chooseGpuProfile("google", "swiftshader"), "mobile24x16");
+    assert.equal(chooseGpuProfile("amd", "llvmpipe"), "mobile24x16");
+    assert.equal(chooseGpuProfile(undefined, undefined), "mobile24x16");
   });
 
-  it("give a workgroup over the limit a submission of its own", () => {
-    const lengths = Array(3 * WORKGROUP).fill(1);
-    lengths[WORKGROUP] = ADDITIONS;
-    assert.deepEqual([...reductions(entries(lengths), 0, lengths.length, 1.5)], [
-      [0, WORKGROUP],
-      [WORKGROUP, 2 * WORKGROUP],
-      [2 * WORKGROUP, 3 * WORKGROUP],
-    ]);
-  });
+  it("emits valid WGSL entry points and expected layout constants", () => {
+    assert.equal(WORKGROUP, 64);
+    assert.equal(POINT_WORDS, 24);
+    assert.equal(BUCKET_WORDS, 48);
+    assert.equal(NORM_BATCH, 16);
+    assert.equal(INV_BATCH, 8);
+    assert.ok(SHADER_VERSION.length > 0);
 
-  it("are none without entries", () => assert.deepEqual([...reductions(entries([]), 0, 0, 1.5)], []));
+    const desktopBucket = bucketShader("desktopDp4a");
+    assert.match(desktopBucket, /fn bucket_main\b/);
+    assert.match(desktopBucket, /\bdot4U8Packed\(/);
+
+    const mobileBucket = bucketShader("mobile24x16");
+    assert.match(mobileBucket, /fn bucket_main\b/);
+    assert.doesNotMatch(mobileBucket, /\bdot4U8Packed\(/);
+
+    const norm = normalizeShader();
+    assert.match(norm, /fn norm_prefix\b/);
+    assert.match(norm, /fn norm_invert\b/);
+    assert.match(norm, /fn norm_finish\b/);
+    assert.doesNotMatch(norm, /\bdot4U8Packed\(/);
+  });
 });
