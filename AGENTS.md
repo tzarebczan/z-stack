@@ -69,6 +69,12 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup and checks, and
 
 ## Shared remote development and CI
 
+Disposable cloud sandboxes, on beam.cloud (`beam-box` on Beast) or Instabox
+(`instabox`), may also be used for this public repository's builds, tests and agent
+runs, without fleet enrollment. Upload no secrets, seeds, private keys or wallet
+data, review any returned changes before applying them, and delete or stop the
+sandbox when the work is done.
+
 Use Tom’s existing workload-fleet controller for remote work. Load the installed
 `workload-fleet` skill first. Proton Computer is the current provider; use the
 approved catalog rather than assuming a particular provider or machine.
