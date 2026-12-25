@@ -14,10 +14,7 @@ mod recovery_guard;
 pub use recovery_blocks::{verify_regtest_recovery_blocks, VerifiedRegtestRecoveryBlocks};
 #[cfg(any(feature = "native-pir", feature = "transparent-pir"))]
 pub use recovery_cancellation::RecoveryCancellation;
-#[cfg(test)]
 pub(super) mod inputs;
-#[cfg(not(test))]
-mod inputs;
 mod memo_status;
 mod payments;
 mod pq;
