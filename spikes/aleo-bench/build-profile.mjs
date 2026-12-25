@@ -17,7 +17,7 @@ execFileSync('patch', ['--batch', '--fuzz=0', '-p1'], {
   cwd, input: readFileSync(new URL('./profile.patch', import.meta.url)), stdio: ['pipe', 'inherit', 'inherit'],
 });
 const gitDir = execFileSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: root, encoding: 'utf8' }).trim();
-execFileSync(process.execPath, ['scripts/build-aleo-prover.mjs', 'relaxed'], {
+execFileSync(process.execPath, ['scripts/build-aleo-prover.mjs', 'relaxed', 'simd'], {
   cwd,
   stdio: 'inherit',
   env: {
