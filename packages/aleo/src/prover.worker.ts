@@ -166,16 +166,17 @@ function reserveMemory(initial: number): { memory: WebAssembly.Memory; maxPages:
 }
 
 /**
- * Picks high-RAM fast mode when the browser & device have comfortable headroom, and falls back to <1 GiB
- * low-memory mode on iOS/iPadOS Safari, <= 4 GB devices, or when `WebAssembly.Memory` only granted <= 1.5 GiB.
+ * Picks high-RAM fast mode on desktop browsers with comfortable headroom, and enables `< 1 GiB` low-memory
+ * mode on mobile browsers (iOS/Android — where sequential large jobs & 1-slot base cache both save ~450 MiB
+ * and avoid big.LITTLE cache thrashing), `<= 4 GB` devices, or whenever `WebAssembly.Memory` only granted `<= 1.5 GiB`.
  */
 function shouldUseLowMemory(maxPages: number | undefined): boolean {
   const nav = navigator as GpuScope;
   const ua = nav.userAgent ?? "";
-  const isIos = /iPhone|iPad|iPod/i.test(ua);
+  const mobile = nav.userAgentData?.mobile ?? /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
   const lowDeviceMem = typeof nav.deviceMemory === "number" && nav.deviceMemory <= 4;
   const tightHeap = maxPages !== undefined && maxPages <= 24576;
-  return isIos || lowDeviceMem || tightHeap;
+  return mobile || lowDeviceMem || tightHeap;
 }
 
 async function openCache(): Promise<Cache | undefined> {
