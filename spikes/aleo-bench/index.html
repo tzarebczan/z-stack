@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aleo proof timer</title>
+  <link rel="stylesheet" href="/bench.css">
+  <script type="module" src="/bench.js"></script>
+</head>
+<body>
+<main>
+  <h1>Aleo proof timer</h1>
+  <p>Three private transfers using a signed USDCx test fixture. No wallet, payment or broadcast.</p>
+  <div id="device">Checking this browser…</div>
+  <div class="controls">
+    <label>Compute<select id="gpu"><option value="auto">Auto GPU</option><option value="off">CPU only</option></select></label>
+    <label>Threads<select id="threads"></select></label>
+    <button id="run" disabled>Run test</button>
+  </div>
+  <p id="note">Keep this tab open. First run downloads about 116 MB and can use over 1 GB of memory. Stop if the phone gets hot.</p>
+  <section>
+    <div class="line"><strong id="status" role="status">Ready</strong><output id="clock">0.0 s</output></div>
+    <ol id="results"></ol>
+    <div class="line"><span id="mode"></span><button id="copy" disabled>Copy result</button></div>
+  </section>
+  <details open><summary>Timing details</summary>
+    <div id="stages"></div>
+    <p>Cold total includes worker startup, setup, key preparation, quote and the first verified proof. Prepared totals include quote and proof only. Signing, fee requests and network submission are outside this test.</p>
+  </details>
+  <details><summary>Device and results (JSON)</summary><pre id="json"></pre></details>
+</main>
+</body>
+</html>

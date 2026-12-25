@@ -66,7 +66,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         rng: &mut R,
     ) -> Result<prover::State<'a, F, SM>, AHPError> {
         let round_time = timing_span!("AHP::Prover::FirstRound").entered();
-        let mut job_pool = snarkvm_utilities::ExecutionPool::with_capacity(state.total_instances);
+        let mut job_pool = crate::LargeJobs::with_capacity(state.total_instances); // [z-stack]
         for (circuit, circuit_state) in state.circuit_specific_states.iter_mut() {
             let batch_size = circuit_state.batch_size;
 

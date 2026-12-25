@@ -90,6 +90,7 @@ pub struct Engine {
 impl Engine {
     /// `setup` is the directory that setup files are read from.
     pub fn new(setup: PathBuf, threads: usize) -> Result<Self> {
+        snarkvm_algorithms::set_low_memory(should_use_low_memory());
         let interrupted = Arc::new(AtomicBool::new(false));
         let flag = interrupted.clone();
         let pool = ThreadPoolBuilder::new()
@@ -204,6 +205,48 @@ impl Engine {
 
 fn authorized(text: &str) -> Result<Authorization<N>> {
     Authorization::from_str(text).context("The authorization is malformed")
+}
+
+/// Detects available device RAM and picks high-RAM fast mode when >= 2.5 GiB headroom is available,
+/// falling back to low-memory mode on iOS jetsam-tight devices or low-RAM Android phones.
+fn should_use_low_memory() -> bool {
+    const FAST_MODE_MIN_BYTES: u64 = 2_500 * 1024 * 1024;
+    #[cfg(target_os = "ios")]
+    {
+        // iOS jetsam kills apps well below physical RAM; ask the kernel for this process's remaining headroom.
+        unsafe extern "C" {
+            fn os_proc_available_memory() -> usize;
+        }
+        // SAFETY: side-effect-free Darwin query returning remaining memory before jetsam termination.
+        let avail = unsafe { os_proc_available_memory() } as u64;
+        return avail < FAST_MODE_MIN_BYTES;
+    }
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    {
+        if let Ok(meminfo) = fs::read_to_string("/proc/meminfo") {
+            let mut avail_kb: Option<u64> = None;
+            let mut total_kb: Option<u64> = None;
+            for line in meminfo.lines() {
+                let mut parts = line.split_whitespace();
+                match (parts.next(), parts.next().and_then(|v| v.parse::<u64>().ok())) {
+                    (Some("MemAvailable:"), Some(kb)) => avail_kb = Some(kb),
+                    (Some("MemTotal:"), Some(kb)) => total_kb = Some(kb),
+                    _ => {}
+                }
+            }
+            if let Some(avail) = avail_kb {
+                return avail.saturating_mul(1024) < FAST_MODE_MIN_BYTES;
+            }
+            if let Some(total) = total_kb {
+                return total.saturating_mul(1024) < 6 * 1024 * 1024 * 1024;
+            }
+        }
+        return true;
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_os = "linux")))]
+    {
+        false
+    }
 }
 
 /// Asks for the fast cores: the user is waiting. Android goes by whether the app is in front.

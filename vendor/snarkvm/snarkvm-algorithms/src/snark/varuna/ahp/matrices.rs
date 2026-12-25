@@ -25,7 +25,7 @@ use crate::{
     },
 };
 use snarkvm_fields::{Field, PrimeField};
-use snarkvm_utilities::{cfg_chunks_mut, cfg_into_iter, serialize::*, timing_span};
+use snarkvm_utilities::{cfg_chunks_mut, cfg_into_iter, cfg_iter_mut, serialize::*, timing_span};
 
 use anyhow::{Result, anyhow, ensure};
 
@@ -40,7 +40,10 @@ pub(crate) fn into_matrix_helper<F: Field>(
     matrix: Vec<Vec<(F, VarIndex)>>,
     num_input_variables: usize,
 ) -> Result<Matrix<F>> {
-    cfg_into_iter!(matrix)
+    // [z-stack] Coarse min_len avoids Rayon Latch contention across ~100k tiny rows.
+    matrix
+        .into_par_iter()
+        .with_min_len(512)
         .map(|row| {
             let mut row_map = Vec::with_capacity(row.len());
             for (val, column) in row {
@@ -102,7 +105,7 @@ pub(crate) fn pad_input_for_indexer_and_prover<F: PrimeField, CS: ConstraintSyst
 
 /// Evaluations of the arithmetization of a matrix, i. e. of its `row`, `col`,
 /// `row_col` and `row_col_val` polynomials.
-#[derive(Debug, CanonicalSerialize, CanonicalDeserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, CanonicalSerialize, CanonicalDeserialize, PartialEq, Eq)]
 pub struct MatrixEvals<F: PrimeField> {
     /// Evaluations of the `row` polynomial.
     // The k-th entry is the r_k-th element of the constraint domain R_i, where r_k is
@@ -223,30 +226,40 @@ pub(crate) fn matrix_evals<F: PrimeField>(
     })
 }
 
+/// [z-stack] Computes `[1, g, g^2, ..., g^{n-1}]` in parallel (using vectorized scaling on WASM).
+pub(crate) fn domain_elements_in_parallel<F: PrimeField>(domain: &EvaluationDomain<F>) -> Vec<F> {
+    let n = domain.size();
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if crate::fft::wasm32::is_vectorized::<F, F>(n) {
+        let mut elements = vec![F::one(); n];
+        crate::fft::wasm32::scale_by_powers(&mut elements, domain.group_gen, F::one());
+        return elements;
+    }
+    const CHUNK: usize = 1 << 11;
+    let mut elements = vec![F::one(); n];
+    cfg_chunks_mut!(elements, CHUNK).enumerate().for_each(|(chunk, elements)| {
+        let mut element = domain.group_gen.pow([(chunk * CHUNK) as u64]);
+        for slot in elements {
+            *slot = element;
+            element *= domain.group_gen;
+        }
+    });
+    elements
+}
+
 /// [z-stack] What [`matrix_evals`] returns, but for `row_col`, without a copy of that and with every thread at work.
 pub(crate) fn matrix_evals_in_parallel<F: PrimeField>(
     matrix: &Matrix<F>,
     non_zero_domain: &EvaluationDomain<F>,
-    constraint_domain: &EvaluationDomain<F>,
     variable_domain: &EvaluationDomain<F>,
     input_domain: &EvaluationDomain<F>,
+    rows: &[F],
+    columns: &[F],
 ) -> Result<MatrixEvals<F>> {
     /// Rows, columns and values that a task fills in. Rows have two or three entries on average.
     const CHUNK: usize = 1 << 11;
     let _time = timing_span!("Computing row, col and val evals").entered();
 
-    let elements = |domain: &EvaluationDomain<F>| -> Vec<F> {
-        let mut elements = vec![F::one(); domain.size()];
-        cfg_chunks_mut!(elements, CHUNK).enumerate().for_each(|(chunk, elements)| {
-            let mut element = domain.group_gen.pow([(chunk * CHUNK) as u64]);
-            for slot in elements {
-                *slot = element;
-                element *= domain.group_gen;
-            }
-        });
-        elements
-    };
-    let (rows, columns) = (elements(constraint_domain), elements(variable_domain));
     ensure!(matrix.len() <= rows.len(), "The matrix exceeds the constraint domain");
 
     // Entries past the last one are at row 0 (1 in R_i) and column 0 (1 in C_i), with value 0.
@@ -263,22 +276,108 @@ pub(crate) fn matrix_evals_in_parallel<F: PrimeField>(
         (val, rest.2) = rest.2.split_at_mut(count);
         tasks.push((&rows[chunk * CHUNK..], entries, row, col, val));
     }
+
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let vectorized = crate::fft::wasm32::is_fr::<F>();
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    let vectorized = false;
+
+    let _total_entries: usize = tasks.iter().map(|t| t.2.len()).sum();
+    // [z-stack] Pre-map `columns` by subdomain index once (O(|C|)) so the O(|K|) scatter loop does zero integer divisions.
+    let reindexed_columns: Vec<F> = (0..variable_domain.size())
+        .map(|idx| variable_domain.reindex_by_subdomain(input_domain, idx).map(|mapped| columns[mapped]))
+        .collect::<Result<Vec<_>>>()?;
     cfg_into_iter!(tasks).try_for_each(|(rows, entries, row, col, val)| {
         let mut k = 0;
         for (entries, &r) in entries.iter().zip(rows) {
             for (value, variable) in entries {
-                let c = columns[variable_domain.reindex_by_subdomain(input_domain, *variable)?];
+                let c = *reindexed_columns
+                    .get(*variable)
+                    .ok_or_else(|| anyhow!("index ({variable}) must be smaller than variable_domain.size()"))?;
                 row[k] = r;
                 col[k] = c;
-                val[k] = if value.is_one() { r * c } else { r * c * value };
+                val[k] = if vectorized {
+                    *value
+                } else if value.is_one() {
+                    r * c
+                } else {
+                    r * c * value
+                };
+                k += 1;
+            }
+        }
+        anyhow::Ok(())
+    })?;
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if vectorized && _total_entries > 0 {
+        crate::fft::wasm32::mul_row_col_val(&row[.._total_entries], &col[.._total_entries], &mut row_col_val[.._total_entries]);
+    }
+
+    let on_domain = |evals| EvaluationsOnDomain::from_vec_and_domain(evals, *non_zero_domain);
+    Ok(MatrixEvals { row: on_domain(row), col: on_domain(col), row_col: None, row_col_val: on_domain(row_col_val) })
+}
+
+/// [z-stack] Streams `c_a * row_col_val[k] - c_b * (alpha - row[k]) * (beta - col[k])` directly into `acc`
+/// without allocating separate `row`, `col`, or `row_col_val` evaluation buffers.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn accumulate_matrix_sumcheck_ab<F: PrimeField>(
+    acc: &mut [F],
+    matrix: &Matrix<F>,
+    arith: &MatrixEvals<F>,
+    rows: &[F],
+    reindexed_columns: &[F],
+    alpha: F,
+    beta: F,
+    c_a: F,
+    c_b: F,
+) -> Result<()> {
+    if !arith.row.evaluations.is_empty() {
+        ensure!(acc.len() == arith.row.evaluations.len());
+        cfg_iter_mut!(acc, 1_000)
+            .zip_eq(&arith.row.evaluations)
+            .zip_eq(&arith.col.evaluations)
+            .zip_eq(&arith.row_col_val.evaluations)
+            .for_each(|(((slot, &r), &c), &rcv)| {
+                *slot += c_a * rcv - c_b * (alpha - r) * (beta - c);
+            });
+        return Ok(());
+    }
+
+    const CHUNK: usize = 1 << 11;
+    ensure!(matrix.len() <= rows.len(), "The matrix exceeds the constraint domain");
+    let mut tasks = Vec::with_capacity(matrix.len().div_ceil(CHUNK));
+    let mut rest = acc;
+    for (chunk, entries) in matrix.chunks(CHUNK).enumerate() {
+        let count = entries.iter().map(Vec::len).sum::<usize>();
+        ensure!(count <= rest.len(), "The matrix exceeds the non-zero domain");
+        let dst;
+        (dst, rest) = rest.split_at_mut(count);
+        tasks.push((&rows[chunk * CHUNK..], entries, dst));
+    }
+
+    cfg_into_iter!(tasks).try_for_each(|(rows, entries, dst)| {
+        let mut k = 0;
+        for (entries, &r) in entries.iter().zip(rows) {
+            let alpha_minus_r = alpha - r;
+            let c_a_r = c_a * r;
+            let c_b_ar = c_b * alpha_minus_r;
+            for (value, variable) in entries {
+                let c = *reindexed_columns
+                    .get(*variable)
+                    .ok_or_else(|| anyhow!("index ({variable}) must be smaller than variable_domain.size()"))?;
+                let a_term = if value.is_one() { c_a_r * c } else { c_a_r * c * value };
+                dst[k] += a_term - c_b_ar * (beta - c);
                 k += 1;
             }
         }
         anyhow::Ok(())
     })?;
 
-    let on_domain = |evals| EvaluationsOnDomain::from_vec_and_domain(evals, *non_zero_domain);
-    Ok(MatrixEvals { row: on_domain(row), col: on_domain(col), row_col: None, row_col_val: on_domain(row_col_val) })
+    if !rest.is_empty() {
+        let pad = -(c_b * (alpha - F::one()) * (beta - F::one()));
+        cfg_iter_mut!(rest, 4_096).for_each(|slot| *slot += pad);
+    }
+    Ok(())
 }
 
 // TODO for debugging: add test that checks result of arithmetize_matrix(M).

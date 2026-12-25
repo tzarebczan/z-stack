@@ -289,7 +289,12 @@ impl<P: Fp384Parameters> Field for Fp384<P> {
             (self.0).0 = crate::wasm32::fp384::square(&(self.0).0, &P::MODULUS.0, P::INV);
             self
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(target_arch = "aarch64")]
+        {
+            (self.0).0 = crate::aarch64::fp384::square(&(self.0).0, &Self::ADX_MODULUS);
+            self
+        }
+        #[cfg(not(any(target_arch = "wasm32", target_arch = "aarch64")))]
         adx_or!(
             {
                 (self.0).0 = crate::adx::fp384::square(&(self.0).0, &Self::ADX_MODULUS);
@@ -659,45 +664,64 @@ impl<P: Fp384Parameters> Div<&'_ Fp384<P>> for Fp384<P> {
 impl<P: Fp384Parameters> AddAssign<&'_ Self> for Fp384<P> {
     #[inline]
     fn add_assign(&mut self, other: &Self) {
-        // This cannot exceed the backing capacity.
-        self.0.add_nocarry(&other.0);
-        // However, it may need to be reduced. If subtracting the modulus borrows, the sum is already reduced.
-        // About half of all sums need the reduction, so this selects without a branch, unlike `reduce`.
-        // LLVM compiles a loop over the limbs, or a select through an and/or mask, to a branch here.
-        let mut reduced = self.0;
-        let borrow = reduced.sub_noborrow(&P::MODULUS);
-        let limbs = &mut (self.0).0;
-        limbs[0] = select_unpredictable(borrow, limbs[0], reduced.0[0]);
-        limbs[1] = select_unpredictable(borrow, limbs[1], reduced.0[1]);
-        limbs[2] = select_unpredictable(borrow, limbs[2], reduced.0[2]);
-        limbs[3] = select_unpredictable(borrow, limbs[3], reduced.0[3]);
-        limbs[4] = select_unpredictable(borrow, limbs[4], reduced.0[4]);
-        limbs[5] = select_unpredictable(borrow, limbs[5], reduced.0[5]);
+        #[cfg(target_arch = "aarch64")]
+        {
+            crate::aarch64::fp384::add_assign(&mut (self.0).0, &(other.0).0, &P::MODULUS.0);
+            return;
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            // This cannot exceed the backing capacity.
+            self.0.add_nocarry(&other.0);
+            // However, it may need to be reduced. If subtracting the modulus borrows, the sum is already reduced.
+            // About half of all sums need the reduction, so this selects without a branch, unlike `reduce`.
+            // LLVM compiles a loop over the limbs, or a select through an and/or mask, to a branch here.
+            let mut reduced = self.0;
+            let borrow = reduced.sub_noborrow(&P::MODULUS);
+            let limbs = &mut (self.0).0;
+            limbs[0] = select_unpredictable(borrow, limbs[0], reduced.0[0]);
+            limbs[1] = select_unpredictable(borrow, limbs[1], reduced.0[1]);
+            limbs[2] = select_unpredictable(borrow, limbs[2], reduced.0[2]);
+            limbs[3] = select_unpredictable(borrow, limbs[3], reduced.0[3]);
+            limbs[4] = select_unpredictable(borrow, limbs[4], reduced.0[4]);
+            limbs[5] = select_unpredictable(borrow, limbs[5], reduced.0[5]);
+        }
     }
 }
 
 impl<P: Fp384Parameters> SubAssign<&'_ Self> for Fp384<P> {
     #[inline]
     fn sub_assign(&mut self, other: &Self) {
-        // If `other` is larger than `self`, the subtraction borrows, and the result is the difference plus the modulus.
-        // About half of all inputs borrow, so this selects without a branch.
-        // LLVM compiles a loop over the limbs, or a select between the modulus and zero, to a branch here.
-        let borrow = self.0.sub_noborrow(&other.0);
-        let mut wrapped = self.0;
-        wrapped.add_nocarry(&P::MODULUS);
-        let limbs = &mut (self.0).0;
-        limbs[0] = select_unpredictable(borrow, wrapped.0[0], limbs[0]);
-        limbs[1] = select_unpredictable(borrow, wrapped.0[1], limbs[1]);
-        limbs[2] = select_unpredictable(borrow, wrapped.0[2], limbs[2]);
-        limbs[3] = select_unpredictable(borrow, wrapped.0[3], limbs[3]);
-        limbs[4] = select_unpredictable(borrow, wrapped.0[4], limbs[4]);
-        limbs[5] = select_unpredictable(borrow, wrapped.0[5], limbs[5]);
+        #[cfg(target_arch = "aarch64")]
+        {
+            crate::aarch64::fp384::sub_assign(&mut (self.0).0, &(other.0).0, &P::MODULUS.0);
+            return;
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            // If `other` is larger than `self`, the subtraction borrows, and the result is the difference plus the modulus.
+            // About half of all inputs borrow, so this selects without a branch.
+            // LLVM compiles a loop over the limbs, or a select between the modulus and zero, to a branch here.
+            let borrow = self.0.sub_noborrow(&other.0);
+            let mut wrapped = self.0;
+            wrapped.add_nocarry(&P::MODULUS);
+            let limbs = &mut (self.0).0;
+            limbs[0] = select_unpredictable(borrow, wrapped.0[0], limbs[0]);
+            limbs[1] = select_unpredictable(borrow, wrapped.0[1], limbs[1]);
+            limbs[2] = select_unpredictable(borrow, wrapped.0[2], limbs[2]);
+            limbs[3] = select_unpredictable(borrow, wrapped.0[3], limbs[3]);
+            limbs[4] = select_unpredictable(borrow, wrapped.0[4], limbs[4]);
+            limbs[5] = select_unpredictable(borrow, wrapped.0[5], limbs[5]);
+        }
     }
 }
 
 impl<P: Fp384Parameters> Fp384<P> {
-    /// The limbs of the modulus, then `P::INV`, for the assembly in `crate::adx`.
-    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64", target_feature = "adx", target_feature = "bmi2"))]
+    /// The limbs of the modulus, then `P::INV`, for the assembly in `crate::adx` / `crate::aarch64`.
+    #[cfg(any(
+        all(target_arch = "x86_64", target_pointer_width = "64", target_feature = "adx", target_feature = "bmi2"),
+        target_arch = "aarch64"
+    ))]
     const ADX_MODULUS: [u64; 7] = {
         // Without this bound the assembly drops a carry.
         assert!(P::MODULUS.0[5] < (1 << 63) - 1);
@@ -979,7 +1003,11 @@ impl<P: Fp384Parameters> MulAssign<&'_ Self> for Fp384<P> {
         {
             (self.0).0 = crate::wasm32::fp384::mul(&(self.0).0, &(other.0).0, &P::MODULUS.0, P::INV);
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(target_arch = "aarch64")]
+        {
+            (self.0).0 = crate::aarch64::fp384::mul(&(self.0).0, &(other.0).0, &Self::ADX_MODULUS);
+        }
+        #[cfg(not(any(target_arch = "wasm32", target_arch = "aarch64")))]
         adx_or!(
             {
                 (self.0).0 = crate::adx::fp384::mul(&(self.0).0, &(other.0).0, &Self::ADX_MODULUS);

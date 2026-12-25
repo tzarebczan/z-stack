@@ -1,13 +1,12 @@
 //! JavaScript bindings. Everything here blocks, so it runs in a worker.
 
 use crate::{Ledger, N, Prover, SetupFile};
-use aleo_accel::Choice;
 use anyhow::{Context, Result};
 use snarkvm_console::{network::prelude::*, program::StatePath};
-use snarkvm_curves::{AffineCurve, bls12_377::G1Affine};
 use snarkvm_synthesizer_process::Authorization;
+#[cfg(target_feature = "atomics")]
 use snarkvm_utilities::BigInteger256;
-use std::{hint::black_box, str::FromStr};
+use std::str::FromStr;
 use wasm_bindgen::prelude::*;
 
 // The glue code exports what this module merely contains.
@@ -27,6 +26,7 @@ fn js(error: anyhow::Error) -> JsError {
 }
 
 /// Scalars for measurements, the same every time.
+#[cfg(target_feature = "atomics")]
 fn random_scalars(count: usize) -> Vec<BigInteger256> {
     let mut word = 0x9e37_79b9_7f4a_7c15u64;
     let mut next = || {
@@ -45,43 +45,16 @@ const GPU_TRIAL: usize = 1 << 16;
 /// Times both field kernels on this machine and keeps the faster one. Returns its name.
 #[wasm_bindgen]
 pub fn calibrate() -> String {
-    const TERMS: usize = 1 << 12;
-    if !aleo_accel::fused() {
-        aleo_accel::choose(Choice::Int);
-        return format!("{:?}", Choice::Int);
-    }
-    let bases = vec![G1Affine::prime_subgroup_generator(); 1];
-    let bases: Vec<_> = {
-        // Distinct points, so that no sum takes the slow path meant for repeated ones.
-        use snarkvm_curves::ProjectiveCurve;
-        let mut point = bases[0].to_projective();
-        let mut step = point;
-        let points = (0..TERMS)
-            .map(|_| {
-                step.double_in_place();
-                point += step;
-                point
-            })
-            .collect();
-        ProjectiveCurve::batch_normalization_into_affine(points)
-    };
-    let scalars = random_scalars(TERMS);
-    let time = |kernel| {
-        aleo_accel::choose(kernel);
-        // The first run of each also compiles it.
-        (0..3)
-            .map(|_| {
-                let start = js_sys::Date::now();
-                for _ in 0..4 {
-                    black_box(aleo_accel::msm_g1(&bases, &scalars));
-                }
-                js_sys::Date::now() - start
-            })
-            .fold(f64::INFINITY, f64::min)
-    };
-    let best = if time(Choice::Fma) < time(Choice::Int) { Choice::Fma } else { Choice::Int };
+    let best = aleo_accel::fastest_kernel();
     aleo_accel::choose(best);
     format!("{best:?}")
+}
+
+/// Switches between high-RAM fast mode (`low_memory = false`) and <1 GiB memory-saving mode (`low_memory = true`).
+#[wasm_bindgen(js_name = setLowMemory)]
+pub fn set_low_memory(enabled: bool) {
+    snarkvm_algorithms::set_low_memory(enabled);
+    aleo_accel::msm::set_low_memory(enabled);
 }
 
 /// Where `gpu.worker.ts` finds its requests, in this module's memory.
@@ -146,8 +119,8 @@ impl AleoProver {
             return Ok(false);
         }
         aleo_accel::gpu::enable(share, always);
-        let together = (0..3).map(|_| time().1).fold(f64::INFINITY, f64::min);
-        if !always && together > 0.9 * alone {
+        let together = (0..2).map(|_| time().1).fold(f64::INFINITY, f64::min);
+        if !always && together > 0.92 * alone {
             aleo_accel::gpu::disable();
         }
         // They were a copy.
@@ -167,6 +140,20 @@ impl AleoProver {
     #[wasm_bindgen(js_name = gpuWindows)]
     pub fn gpu_windows(&self) -> usize {
         aleo_accel::gpu::windows()
+    }
+
+    /// Enables the GPU directly with a previously measured share (skipping the startup trial on repeat visits).
+    #[cfg(target_feature = "atomics")]
+    #[wasm_bindgen(js_name = enableGpu)]
+    pub fn enable_gpu(&self, share: f64, always: bool) {
+        aleo_accel::gpu::enable(share, always);
+    }
+
+    /// The GPU's current window share, for caching across sessions.
+    #[cfg(target_feature = "atomics")]
+    #[wasm_bindgen(js_name = gpuShare)]
+    pub fn gpu_share(&self) -> f64 {
+        aleo_accel::gpu::share()
     }
 
     #[wasm_bindgen(js_name = addVerifyingKey)]

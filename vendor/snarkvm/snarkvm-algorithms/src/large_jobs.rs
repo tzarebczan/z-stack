@@ -1,15 +1,29 @@
-//! [z-stack] Jobs that each hold much memory and are parallel within.
+//! [z-stack] Runtime memory-mode switch and bounded-RAM job runner.
+//!
+//! Devices with plenty of RAM (`low_memory() == false`) keep intermediate polynomials and run large jobs
+//! concurrently for maximum speed. Constrained devices (iOS Safari, <= 4 GB phones, small `WebAssembly.Memory`
+//! reservations, or native devices with low available RAM) flip `set_low_memory(true)` to drop `a_poly`/`b_poly`
+//! early, run large jobs sequentially, and stay well under 1 GiB.
 
-#[cfg(not(any(target_arch = "wasm32", feature = "low-memory")))]
-pub(crate) use snarkvm_utilities::ExecutionPool as LargeJobs;
+use core::sync::atomic::{AtomicBool, Ordering};
 
-/// Runs its jobs one after the other. In a browser or on a phone, where memory is short, that is worth more than the little time it
-/// takes, and all threads work on each job anyway.
-#[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
+static LOW_MEMORY: AtomicBool = AtomicBool::new(cfg!(any(target_arch = "wasm32", feature = "low-memory")));
+
+/// Whether the prover should minimize peak RAM at a slight CPU cost.
+#[inline]
+pub fn is_low_memory() -> bool {
+    LOW_MEMORY.load(Ordering::Relaxed)
+}
+
+/// Switches low-memory mode at runtime based on detected device / WebAssembly memory headroom.
+pub fn set_low_memory(enabled: bool) {
+    LOW_MEMORY.store(enabled, Ordering::Relaxed);
+}
+
+/// Runs large parallel jobs concurrently when RAM allows, or one at a time in low-memory mode.
 pub(crate) struct LargeJobs<'a, T>(Vec<Box<dyn FnOnce() -> T + Send + 'a>>);
 
-#[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
-impl<'a, T> LargeJobs<'a, T> {
+impl<'a, T: Send + Sync> LargeJobs<'a, T> {
     pub(crate) fn new() -> Self {
         Self(Vec::new())
     }
@@ -23,6 +37,14 @@ impl<'a, T> LargeJobs<'a, T> {
     }
 
     pub(crate) fn execute_all(self) -> Vec<T> {
-        self.0.into_iter().map(|job| job()).collect()
+        if is_low_memory() {
+            self.0.into_iter().map(|job| job()).collect()
+        } else {
+            let mut pool = snarkvm_utilities::ExecutionPool::with_capacity(self.0.len());
+            for job in self.0 {
+                pool.add_job(job);
+            }
+            pool.execute_all()
+        }
     }
 }

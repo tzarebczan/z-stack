@@ -21,6 +21,7 @@
 //! This construction achieves extractability in the algebraic group model
 //! (AGM).
 
+use rayon::prelude::*;
 use crate::{
     fft::{DensePolynomial, Polynomial},
     msm::VariableBase,
@@ -390,7 +391,8 @@ fn skip_leading_zeros_and_convert_to_bigints<F: PrimeField>(p: &DensePolynomial<
 
 fn convert_to_bigints<F: PrimeField>(p: &[F]) -> Vec<F::BigInteger> {
     let to_bigint_time = timing_span!("Converting polynomial coeffs to bigints").entered();
-    let coeffs = p.iter().map(|s| s.to_bigint()).collect::<Vec<_>>();
+    // [z-stack] Parallelize Montgomery-to-bigint conversion across all threads.
+    let coeffs = crate::cfg_iter!(p, 1_024).map(|s| s.to_bigint()).collect::<Vec<_>>();
     drop(to_bigint_time);
     coeffs
 }
