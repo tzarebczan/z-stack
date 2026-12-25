@@ -7,8 +7,17 @@ import org.json.JSONObject
 /** A call that the prover refused. After a [fatal] error it answers nothing else. */
 class AleoProverException(message: String, val fatal: Boolean) : Exception(message)
 
+/** Internal contract for a native prover engine so host lifecycle and setup tests can run on the JVM. */
+internal interface ProverEngine {
+    fun call(message: JSONObject): Any
+    fun missing(exponent: Int): List<SetupFile>
+    fun add(file: SetupFile)
+    fun interrupt()
+    fun close()
+}
+
 /** Proves transactions. Calls block and run one at a time. Only [interrupt] may come from another thread meanwhile. */
-internal class AleoEngine(setup: File, threads: Int) {
+internal class AleoEngine(setup: File, threads: Int) : ProverEngine {
     private val engine = AleoProverLibrary.open(setup.path.toByteArray(), threads)
     @Volatile private var closed = false
 
@@ -17,32 +26,39 @@ internal class AleoEngine(setup: File, threads: Int) {
     }
 
     /** Returns `result`, which is [JSONObject.NULL] for calls without one. */
-    fun call(message: JSONObject): Any {
+    override fun call(message: JSONObject): Any {
         check(!closed)
-        val answer = AleoProverLibrary.call(engine, message.toString().toByteArray())
-            ?: throw AleoProverException("There is not enough memory", true)
-        val json = JSONObject(String(answer))
+        val answer = try {
+            AleoProverLibrary.call(engine, message.toString().toByteArray())
+        } catch (_: OutOfMemoryError) {
+            null
+        } ?: throw AleoProverException("There is not enough memory", true)
+        val json = try {
+            JSONObject(String(answer))
+        } catch (_: OutOfMemoryError) {
+            throw AleoProverException("There is not enough memory", true)
+        }
         if (json.has("error")) throw AleoProverException(json.getString("error"), json.optBoolean("fatal"))
         return json.get("result")
     }
 
-    fun missing(exponent: Int): List<SetupFile> {
+    override fun missing(exponent: Int): List<SetupFile> {
         val files = call(JSONObject().put("call", "missing").put("setupExponent", exponent)) as JSONArray
         return List(files.length()) { files.getJSONObject(it) }.map { SetupFile(it.getString("name"), it.getLong("size")) }
     }
 
     /** Checks a file and loads it. One that is wrong is deleted. */
-    fun add(file: SetupFile) {
+    override fun add(file: SetupFile) {
         call(JSONObject().put("call", "add").put("name", file.name))
     }
 
     @Synchronized
-    fun interrupt() {
+    override fun interrupt() {
         if (!closed) AleoProverLibrary.interrupt(engine)
     }
 
     @Synchronized
-    fun close() {
+    override fun close() {
         if (!closed) AleoProverLibrary.close(engine)
         closed = true
     }
