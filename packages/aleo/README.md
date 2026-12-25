@@ -88,11 +88,12 @@ multiple records, `executeUsdcxTransfer` and `wallet.transferUsdcx` throw `AleoE
   `{ records, joinCount, rounds, maxBatchSize, steps }`. Single-record coverage returns `joinCount: 0` (smallest
   covering record). Multi-record selection picks the minimal record count and tightens the final record to minimize
   change, capped at `maxJoinRecords` (default `16`).
-- **Hybrid batching.** Local proving defaults to `maxBatchSize: 2` (bare `usdcx_stablecoin.aleo/join`, ~740 MiB peak
-  WASM RAM so iOS Safari stays within its 1 GiB limit). Provable delegated proving defaults to `maxBatchSize: 10`
+- **Hybrid batching.** Local proving defaults to `maxBatchSize: 5` (bare `usdcx_stablecoin.aleo/join` for 2 records,
+  pinned `aj_usdcx_stablecoin_2_10.aleo/join_3..join_5` for 3–5 records — all setup exponent ≤ 18 and `< 900 MiB` peak
+  RAM so iOS Safari and mobile devices stay within 1 GiB). Provable delegated proving defaults to `maxBatchSize: 10`
   (`aj_usdcx_stablecoin_2_10.aleo/join_3..join_10`, bare `join` for 2 records) so up to 10 records combine in one
-  transaction. Passing `maxBatchSize > 2` with `local: true` is rejected unless the autojoin program and its required
-  `join_N` functions are explicitly pinned in `local.programs`.
+  transaction. Passing `maxBatchSize > 5` with `local: true` is rejected unless the required `join_N` functions are
+  explicitly pinned in `local.programs`.
 - **No scanner lag between rounds.** Each confirmed join transaction is fetched via `rpc.getConfirmedTransaction(txId)`
   and its output `Token` record is decrypted directly with `decryptJoinedUsdcxRecord` / `waitForUsdcxJoinOutput`
   (verifying owner and sum of inputs, and waiting with bounded backoff for `rpc.getStatePaths` when proving locally).

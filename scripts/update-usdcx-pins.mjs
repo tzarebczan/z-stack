@@ -15,7 +15,12 @@ import { fileURLToPath } from "node:url";
 
 const API = process.env.ALEO_API || "https://api.provable.com/v2/mainnet";
 const USDCX = "usdcx_stablecoin.aleo";
-const FUNCTIONS = ["transfer_public", "transfer_public_to_private", "transfer_private", "transfer_private_to_public", "join"];
+const AUTOJOIN = "aj_usdcx_stablecoin_2_10.aleo";
+const PINNED_FUNCTIONS = {
+  [USDCX]: ["transfer_public", "transfer_public_to_private", "transfer_private", "transfer_private_to_public", "join"],
+  // Up to join_5 stays at setupExponent 18 and peaks under 900 MiB on mobile WASM & native ARM64.
+  [AUTOJOIN]: ["join_3", "join_4", "join_5"],
+};
 /** Built into the prover. */
 const BUILT_IN = "credits.aleo";
 
@@ -70,13 +75,20 @@ async function add(id) {
   // An amendment replaces verifying keys, and leaves the source and the edition as they are.
   const { amendment_count: amendments } = await get(`/program/${id}/amendment_count`);
   assert.ok(Number.isInteger(amendments));
-  if (id === USDCX) {
-    // A call into another program would be proven too, and need its key as well.
-    assert.ok(!/^\s*call\s/m.test(source), `${id} calls other functions now`);
+  if (Object.hasOwn(PINNED_FUNCTIONS, id)) {
+    if (id === USDCX) {
+      // A call into another program would be proven too, and need its key as well.
+      assert.ok(!/^\s*call\s/m.test(source), `${id} calls other functions now`);
+    } else if (id === AUTOJOIN) {
+      // Autojoin may only call `usdcx_stablecoin.aleo/join`.
+      for (const [, target] of source.matchAll(/^\s*call\s+([^\s]+)/gm)) {
+        assert.equal(target, `${USDCX}/join`, `${id} calls unexpected target ${target}`);
+      }
+    }
     const latest = amendments > 0 ? `${id}/${edition}/${amendments - 1}` : id;
     const deployment = await get(`/transaction/${await get(`/find/transactionID/deployment/${latest}`)}`);
     const keys = new Map(deployment.deployment.verifying_keys.map(([name, [key]]) => [name, key]));
-    for (const name of FUNCTIONS) {
+    for (const name of PINNED_FUNCTIONS[id]) {
       const verifyingKey = keys.get(name);
       assert.match(verifyingKey ?? "", /^verifier1[a-z0-9]+$/, `${id}/${name} has no verifying key`);
       functions[name] = { verifyingKey, setupExponent: setupExponent(verifyingKey) };
@@ -87,6 +99,7 @@ async function add(id) {
   pins[id] = { edition, sha256: createHash("sha256").update(source).digest("hex"), functions };
 }
 await add(USDCX);
+await add(AUTOJOIN);
 
 const sorted = Object.fromEntries(Object.entries(pins).sort(([a], [b]) => (a < b ? -1 : 1)));
 const text = `/** Written by \`node scripts/update-usdcx-pins.mjs\`. */
