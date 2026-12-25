@@ -125,10 +125,22 @@ Host: Ryzen 9 5950X (32 logical CPUs), Linux, Chromium 149 headless, 8 WASM thre
 | **Desktop RDNA 4 — WASM Final (`Qaqto6`, 16t)** | **11.60** | **5.29** (load ~50) | **3.02** | **1,151** | **true (241–248w)** | **2.32× cold / 2.16× GPU / 3.51× vs CPU** |
 
 All 4 production WASM variants are under the 25 MiB (`26,214,400` B) cap:
-- `relaxed`: `25,751,081` B
-- `relaxed-single`: `25,406,976` B
-- `simd`: `24,964,755` B
-- `simd-single`: `24,744,709` B
+- `relaxed`: `25,662,244` B
+- `relaxed-single`: `25,389,326` B
+- `simd`: `24,949,293` B
+- `simd-single`: `24,764,375` B
+
+### Peak WASM RAM reduction (well under 1 GiB for iOS Safari / 4–6 GB devices)
+Added a follow-up memory pass targeting the 1 GiB iOS Safari WebAssembly heap ceiling:
+1. **Drop `a_poly`/`b_poly` in `FourthRound` & reconstruct combined `matrix_sumcheck_ab` at opening time** (`fourth.rs`, `ahp.rs`, `matrices.rs`, `varuna.rs`): avoids retaining 12 large matrix polynomials (~144 MiB) across rounds 4–5 and replaces them with a single combined polynomial grouped by domain size (`<= 16 MiB` scratch), computed after `FifthRound` drops `lhs_polynomials`.
+2. **Early `row`/`col` drop in `FourthRound`** + **`LargeJobs` in `FirstRound` & `SecondRound`** (`first.rs`, `second.rs`, `fourth.rs`): eliminates simultaneous peak allocations during round 1–2 and round 4 IFFTs.
+3. **1-slot `BASE_CACHE` + sequential outer window loop + 16-FMA Barrett `fma::fq::load_mont`** (`accel/src/{msm,fma,kernel}.rs`): caps converted SRS cache to 1 array (64 MiB max instead of 128 MiB), keeps per-window bucket/sort scratch to ~5 MiB instead of 18× simultaneously, and cuts `Fma` base conversion cost ~8×.
+4. **`MAXIMUM_PAGES` fallback down to 1 GiB (`16384` pages)** in `packages/aleo/src/prover.worker.ts`.
+
+**Verified under a hard 1 GiB (`maximum: 16384` pages) `WebAssembly.Memory` cap in Chromium:**
+- `relaxed` (7 threads): **peak `806 MiB`** (down from **`1,072 MiB`**, **-266 MiB**; baseline was **`1,137–1,183 MiB`**, **-331 to -377 MiB total!**), verified proof (`id` matches).
+- `simd` (7 threads): **peak `793 MiB`**, verified proof (`id` matches).
+- Also cuts native `low-memory` (Android/iOS) peak RAM by dropping `a_poly`/`b_poly` and avoiding oversized `FFTPrecomputation` tables (`domain.rs`).
 
 ---
 
