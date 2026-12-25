@@ -7,7 +7,6 @@ use core::arch::wasm32::*;
 /// is reduced; anything stored goes through `norm` first.
 pub trait Kernel: Copy + Send + Sync + 'static {
     type V: Copy;
-    const CHOICE: crate::Choice;
     const FROM: [u64; 6];
     const TO: [u64; 6];
     const ONE: [u64; 6];
@@ -34,7 +33,6 @@ pub struct Fma;
 #[cfg(target_feature = "relaxed-simd")]
 impl Kernel for Fma {
     type V = crate::fma::fq::Fe;
-    const CHOICE: crate::Choice = crate::Choice::Fma;
     const FROM: [u64; 6] = crate::FMA_FROM;
     const TO: [u64; 6] = crate::FMA_TO;
     const ONE: [u64; 6] = crate::FMA_ONE;
@@ -99,7 +97,6 @@ impl Kernel for Fma {
 pub struct Int;
 impl Kernel for Int {
     type V = crate::int::fq::Fe;
-    const CHOICE: crate::Choice = crate::Choice::Int;
     const FROM: [u64; 6] = crate::INT_FROM;
     const TO: [u64; 6] = crate::INT_TO;
     const ONE: [u64; 6] = crate::INT_ONE;

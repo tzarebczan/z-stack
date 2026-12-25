@@ -66,7 +66,7 @@ pub fn fused() -> bool {
 const MIN_TERMS: usize = 256;
 
 /// The sum of `scalars[i] * bases[i]`, or `None` if the sum is small or a base is the identity, which the kernels
-/// cannot hold.
+/// cannot hold. Scalars are plain integers below 2^253, like all of the scalar field.
 pub fn msm_g1(bases: &[G1Affine], scalars: &[BigInteger256]) -> Option<G1Projective> {
     if scalars.len() < MIN_TERMS {
         return None;
