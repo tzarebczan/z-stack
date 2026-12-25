@@ -42,6 +42,7 @@ export type {
   AleoProverSetup,
   AleoProverStage,
 } from "./prover-protocol";
+export { DEFAULT_SELF_MAX_FEE_MICROCREDITS } from "./local";
 export type { AleoFeePayer, AleoFeeRequest, AleoFunctionPin, AleoLocalProving, AleoProgramPin } from "./local";
 export { USDCX_PROGRAMS } from "./usdcx-programs";
 

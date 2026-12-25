@@ -8,6 +8,7 @@ import {
   aleoProvingThreads,
   aleoSetupCached,
   ALEO_TESTNET,
+  DEFAULT_SELF_MAX_FEE_MICROCREDITS,
   createAleoLocalProver,
   executeUsdcxTransfer,
   joinUsdcxRecords,
@@ -208,6 +209,64 @@ describe("proving USDCx transfers on this device", () => {
     const poor = network({ "/program/credits.aleo/mapping/account/": () => new Response('"4198u64"') });
     await assert.rejects(send({ sdk: module, rpc: poor.rpc, local }), failsWith("insufficient_fee_balance"));
     assert.equal(proofs.length, 1);
+  });
+
+  it("caps self-paid fees before signing the fee authorization", async () => {
+    const { module, fees } = sdk();
+    const { instance, proofs } = prover();
+    const rich = () => network({ "/program/credits.aleo/mapping/account/": () => new Response('"1000000u64"') }).rpc;
+
+    // 1. Default cap (20_000n microcredits) rejects an unexpected high quote before signing any fee.
+    const highQuote: AleoLocalProver = {
+      ...instance,
+      async quote() {
+        return { executionId: "7field", microcredits: DEFAULT_SELF_MAX_FEE_MICROCREDITS + 1n, commitments: [] };
+      },
+    };
+    await assert.rejects(
+      send({ sdk: module, rpc: rich(), local: { prover: highQuote, feePayer: { kind: "self" }, programs } }),
+      failsWith("fee_exceeds_limit"),
+    );
+    assert.equal(fees.length, 0);
+    assert.equal(proofs.length, 0);
+
+    // 2. Caller-provided maxFeeMicrocredits rejects a quote above the user-approved ceiling before signing.
+    await assert.rejects(
+      send({
+        sdk: module,
+        rpc: rich(),
+        local: { prover: instance, feePayer: { kind: "self", maxFeeMicrocredits: 4198n }, programs },
+      }),
+      failsWith("fee_exceeds_limit"),
+    );
+    assert.equal(fees.length, 0);
+    assert.equal(proofs.length, 0);
+
+    // 3. Exact match with caller-provided maxFeeMicrocredits succeeds (including raising above the default cap for large joins).
+    await send({
+      sdk: module,
+      rpc: rich(),
+      local: {
+        prover: highQuote,
+        feePayer: { kind: "self", maxFeeMicrocredits: DEFAULT_SELF_MAX_FEE_MICROCREDITS + 1n },
+        programs,
+      },
+    });
+    assert.equal(fees.length, 1);
+    assert.equal(proofs.length, 1);
+
+    // 4. Non-positive maxFeeMicrocredits fails early with invalid_configuration before proving.
+    for (const bad of [0n, -1n]) {
+      await assert.rejects(
+        send({
+          sdk: module,
+          rpc: rich(),
+          local: { prover: instance, feePayer: { kind: "self", maxFeeMicrocredits: bad }, programs },
+        }),
+        failsWith("invalid_configuration"),
+      );
+    }
+    assert.equal(fees.length, 1);
   });
 
   it("signs with the prover where it can, without the SDK or a request", async () => {
