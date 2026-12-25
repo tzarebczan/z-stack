@@ -55,6 +55,27 @@ export interface AleoTransactionStatus {
   readonly blockHeight?: number;
 }
 
+export interface AleoTransitionOutput {
+  readonly type: string;
+  readonly id?: string;
+  readonly value?: string;
+}
+
+export interface AleoTransition {
+  readonly id: string;
+  readonly program: string;
+  readonly function: string;
+  readonly inputs?: readonly Record<string, unknown>[];
+  readonly outputs?: readonly AleoTransitionOutput[];
+}
+
+export interface AleoConfirmedTransaction {
+  readonly transactionId: string;
+  readonly status: "confirmed" | "rejected";
+  readonly blockHeight?: number;
+  readonly transitions: readonly AleoTransition[];
+}
+
 /** Parses Aleo typed integer literals such as `"12345u128"`, `"0u64"`, or `"100u128.private"`. */
 export function parseAleoUintLiteral(raw: string | null | undefined): bigint {
   if (!raw) return 0n;
@@ -462,11 +483,11 @@ export class AleoRpcClient {
     );
   }
 
-  /** Checks whether an Aleo transaction ID has been confirmed on-chain. */
-  async getTransactionStatus(
+  /** Fetches a confirmed (accepted or rejected) Aleo transaction, or `null` while pending. */
+  async getConfirmedTransaction(
     transactionId: string,
     signal?: AbortSignal,
-  ): Promise<AleoTransactionStatus> {
+  ): Promise<AleoConfirmedTransaction | null> {
     return aleoOperation(async () => {
       const confirmed = await fetchJsonOrNull<unknown>(
         this.url(`/transaction/confirmed/${encodeURIComponent(transactionId)}`),
@@ -474,25 +495,78 @@ export class AleoRpcClient {
         signal,
       );
       if (!confirmed || typeof confirmed !== "object" || Array.isArray(confirmed)) {
-        return { transactionId, status: "pending" };
+        return null;
       }
       const record = confirmed as Record<string, unknown>;
       const statusStr = String(record.status ?? "").toLowerCase();
-      const transaction = (record.transaction ?? {}) as { id?: unknown; type?: unknown };
+      const transaction = (record.transaction ?? {}) as {
+        id?: unknown;
+        type?: unknown;
+        execution?: { transitions?: unknown };
+      };
       const matches = transaction.id === transactionId;
-      // A rejected transaction leaves only its fee in the block, as a transaction with an ID of its own.
-      if (statusStr === "rejected" && (matches || transaction.type === "fee")) {
-        return { transactionId, status: "rejected" };
-      }
-      // Anything else, such as an answer about another transaction, settles nothing.
-      if (statusStr !== "accepted" || !matches) {
-        return { transactionId, status: "pending" };
-      }
       const heightRaw =
         record.block_height ??
         (record.finalize as Record<string, unknown> | undefined)?.block_height;
       const blockHeight = typeof heightRaw === "number" ? heightRaw : undefined;
-      return { transactionId, status: "confirmed", blockHeight };
+      // A rejected transaction leaves only its fee in the block, as a transaction with an ID of its own.
+      if (statusStr === "rejected" && (matches || transaction.type === "fee")) {
+        return { transactionId, status: "rejected", blockHeight, transitions: [] };
+      }
+      // Anything else, such as an answer about another transaction, settles nothing.
+      if (statusStr !== "accepted" || !matches) {
+        return null;
+      }
+      const rawTransitions = Array.isArray(transaction.execution?.transitions)
+        ? transaction.execution.transitions
+        : [];
+      const transitions: AleoTransition[] = [];
+      for (const item of rawTransitions) {
+        if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+        const t = item as Record<string, unknown>;
+        if (
+          typeof t.id !== "string" ||
+          typeof t.program !== "string" ||
+          typeof t.function !== "string"
+        ) {
+          continue;
+        }
+        const outputs: AleoTransitionOutput[] = [];
+        if (Array.isArray(t.outputs)) {
+          for (const out of t.outputs) {
+            if (!out || typeof out !== "object" || Array.isArray(out)) continue;
+            const o = out as Record<string, unknown>;
+            if (typeof o.type !== "string") continue;
+            outputs.push({
+              type: o.type,
+              ...(typeof o.id === "string" ? { id: o.id } : {}),
+              ...(typeof o.value === "string" ? { value: o.value } : {}),
+            });
+          }
+        }
+        transitions.push({
+          id: t.id,
+          program: t.program,
+          function: t.function,
+          ...(Array.isArray(t.inputs) ? { inputs: t.inputs as Record<string, unknown>[] } : {}),
+          outputs,
+        });
+      }
+      return { transactionId, status: "confirmed", blockHeight, transitions };
     });
+  }
+
+  /** Checks whether an Aleo transaction ID has been confirmed on-chain. */
+  async getTransactionStatus(
+    transactionId: string,
+    signal?: AbortSignal,
+  ): Promise<AleoTransactionStatus> {
+    const confirmed = await this.getConfirmedTransaction(transactionId, signal);
+    if (!confirmed) return { transactionId, status: "pending" };
+    return {
+      transactionId,
+      status: confirmed.status,
+      ...(confirmed.blockHeight !== undefined ? { blockHeight: confirmed.blockHeight } : {}),
+    };
   }
 }

@@ -3,12 +3,14 @@ import {
   type AleoDerivedAccount,
   type AleoDeriveOptions,
 } from "./account";
+import type { ConsolidateUsdcxResult, UsdcxJoinStepHooks } from "./consolidate";
 import type { AleoLocalProving } from "./local";
 import { ALEO_MAINNET, freezeAleoNetwork, type AleoNetworkConfig } from "./network";
 import { AleoRpcClient, type AleoTransactionStatus, type FetchLike } from "./rpc";
 import { AleoRecordScanner, type AleoScanProgress, type AleoUsdcxTokenRecord } from "./scanner";
 import { loadDefaultProvableSdk, type ProvableSdkLoader, type ProvableSdkModule } from "./sdk";
 import {
+  consolidateUsdcxRecords,
   executeUsdcxTransfer,
   joinUsdcxRecords,
   type UsdcxBalance,
@@ -65,15 +67,23 @@ export interface AleoWallet {
     amount: bigint;
     useFeeMaster?: boolean;
     local?: AleoLocalProving;
+    autoConsolidate?: boolean;
+    maxJoinRecords?: number;
+    maxBatchSize?: number;
     records?: readonly AleoUsdcxTokenRecord[];
     excludeRecordKeys?: readonly string[];
     onRecordSelected?: (recordKey: string) => void;
+    onJoinStep?: UsdcxJoinStepHooks;
     signal?: AbortSignal;
     beforeSubmit?: UsdcxBeforeSubmit;
     /** See {@link executeUsdcxTransfer}. */
     maySubmit?: () => boolean;
     onScannerRegistered?: (uuid: string) => void;
     onProgress?: (progress: UsdcxTransferProgress) => void;
+    confirmPollIntervalMs?: number;
+    confirmTimeoutMs?: number;
+    statePathAttempts?: number;
+    statePathBackoffMs?: number;
   }): Promise<UsdcxTransferResult>;
   /** Convenience helper: shields public USDCx to this wallet's own private Token record. */
   shieldOwnUsdcx(params: {
@@ -98,6 +108,24 @@ export interface AleoWallet {
     maySubmit?: () => boolean;
     onProgress?: (progress: UsdcxTransferProgress) => void;
   }): Promise<{ transactionId: string; combinedAmount: bigint; explorerUrl: string }>;
+  /** Consolidates multiple private Token records (up to `maxRecords`, default 16) down to a single record. */
+  consolidateUsdcxRecords(params?: {
+    records?: readonly AleoUsdcxTokenRecord[];
+    excludeRecordKeys?: readonly string[];
+    maxRecords?: number;
+    maxBatchSize?: number;
+    useFeeMaster?: boolean;
+    local?: AleoLocalProving;
+    signal?: AbortSignal;
+    maySubmit?: () => boolean;
+    onScannerRegistered?: (uuid: string) => void;
+    onJoinStep?: UsdcxJoinStepHooks;
+    onProgress?: (progress: UsdcxTransferProgress) => void;
+    confirmPollIntervalMs?: number;
+    confirmTimeoutMs?: number;
+    statePathAttempts?: number;
+    statePathBackoffMs?: number;
+  }): Promise<ConsolidateUsdcxResult>;
   /** Revokes any active remote scanner registration. */
   revokeScanner(): Promise<void>;
   /** Checks confirmation status of an Aleo transaction ID. */
@@ -259,16 +287,24 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
           amount: params.amount,
           useFeeMaster: params.useFeeMaster,
           local: params.local,
+          autoConsolidate: params.autoConsolidate,
+          maxJoinRecords: params.maxJoinRecords,
+          maxBatchSize: params.maxBatchSize,
           records: params.records,
           scanner: spends && !params.records ? scannerFor(account, sdk, params.onScannerRegistered) : undefined,
           excludeRecordKeys: params.excludeRecordKeys,
           onRecordSelected: params.onRecordSelected,
+          onJoinStep: params.onJoinStep,
           signal: params.signal,
           beforeSubmit: params.beforeSubmit,
           maySubmit: params.maySubmit,
           onScannerRegistered: params.onScannerRegistered,
           proverFetch: options.fetch,
           onProgress: params.onProgress,
+          confirmPollIntervalMs: params.confirmPollIntervalMs,
+          confirmTimeoutMs: params.confirmTimeoutMs,
+          statePathAttempts: params.statePathAttempts,
+          statePathBackoffMs: params.statePathBackoffMs,
         }),
       );
     },
@@ -308,6 +344,33 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
           maySubmit: params.maySubmit,
           proverFetch: options.fetch,
           onProgress: params.onProgress,
+        }),
+      );
+    },
+
+    async consolidateUsdcxRecords(params = {}) {
+      return withDerivedAccount((account, sdk) =>
+        consolidateUsdcxRecords({
+          sdk,
+          rpc,
+          account,
+          records: params.records,
+          scanner: !params.records ? scannerFor(account, sdk, params.onScannerRegistered) : undefined,
+          excludeRecordKeys: params.excludeRecordKeys,
+          maxRecords: params.maxRecords,
+          maxBatchSize: params.maxBatchSize,
+          useFeeMaster: params.useFeeMaster,
+          local: params.local,
+          signal: params.signal,
+          maySubmit: params.maySubmit,
+          onScannerRegistered: params.onScannerRegistered,
+          proverFetch: options.fetch,
+          onJoinStep: params.onJoinStep,
+          onProgress: params.onProgress,
+          confirmPollIntervalMs: params.confirmPollIntervalMs,
+          confirmTimeoutMs: params.confirmTimeoutMs,
+          statePathAttempts: params.statePathAttempts,
+          statePathBackoffMs: params.statePathBackoffMs,
         }),
       );
     },

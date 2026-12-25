@@ -8,7 +8,7 @@ Optional Aleo USDCx ("Private dollars") primitives for `z-stack` integrations.
 
 - **Local SLIP-0010 BLS12-377 HD derivation** (`m/44'/683'/0'/0'`, Shield-compatible) using WebCrypto HMAC-SHA512. Intermediate byte buffers are zeroed after derivation and WASM key handles are freed (JavaScript strings such as the mnemonic or exported private key remain subject to JS GC).
 - **Public & private USDCx balances** for `usdcx_stablecoin.aleo` (ARC-22, 6 decimals), combining `balances` mapping lookups with Record Scanner + local view-key decryption.
-- **ARC-22 USDCx transfers**: `transfer_private`, `transfer_public`, `transfer_public_to_private` (shield), `transfer_private_to_public` (unshield), and `join` (record consolidation).
+- **ARC-22 USDCx transfers & automatic consolidation**: `transfer_private`, `transfer_public`, `transfer_public_to_private` (shield), `transfer_private_to_public` (unshield), `join`, `planUsdcxTransfer`, and `consolidateUsdcxRecords`. Private and unshield transfers automatically consolidate multiple records when no single record covers the amount (`autoConsolidate: true` by default).
 - **Sealance freeze-list compliance proofs**: fetches and locally verifies `[MerkleProof; 2]` non-inclusion proofs against `usdcx_freezelist.aleo`.
 - **Delegated proving + FeeMaster**: builds proving requests locally and submits to `https://edge.provable.com/api/prove` with `useFeeMaster: true` by default so browser users do not need native `ALEO` gas.
 
@@ -75,6 +75,30 @@ await executeUsdcxTransfer({ ...transfer, local: { prover, feePayer: { kind: "se
 - **What the network still learns.** The node that serves state paths sees which record commitment is about to be spent,
   and the node that takes the broadcast sees the IP address it comes from, unless a proxy hides it. The record scanner,
   which finds the records to spend, still holds the view key and sees every record.
+
+## Automatic multi-record consolidation
+
+Private and unshield transfers spend a single `Token` record on Aleo. When a wallet's private USDCx is split across
+multiple records, `executeUsdcxTransfer` and `wallet.transferUsdcx` automatically join the minimal subset of records
+first (`autoConsolidate: true` by default; pass `autoConsolidate: false` to preserve the `record_fragmented` error).
+
+- **Pure planning.** `planUsdcxTransfer(records, amount, { local, maxBatchSize, maxJoinRecords, excludeRecordKeys })`
+  performs zero network or WASM work and returns `{ records, joinCount, rounds, maxBatchSize, steps }`. Single-record
+  coverage returns `joinCount: 0` (smallest covering record). Multi-record selection picks the minimal record count and
+  tightens the final record to minimize change, capped at `maxJoinRecords` (default `16`).
+- **Hybrid batching.** Local proving defaults to `maxBatchSize: 2` (bare `usdcx_stablecoin.aleo/join`, ~740 MiB peak
+  WASM RAM so iOS Safari stays within its 1 GiB limit). Provable delegated proving defaults to `maxBatchSize: 10`
+  (`aj_usdcx_stablecoin_2_10.aleo/join_3..join_10`, bare `join` for 2 records) so up to 10 records combine in one
+  transaction. Callers can override `maxBatchSize` (`2..10`) when targeting larger-RAM runtimes.
+- **No scanner lag between rounds.** Each confirmed join transaction is fetched via `rpc.getConfirmedTransaction(txId)`
+  and its output `Token` record is decrypted directly with `decryptJoinedUsdcxRecord` / `waitForUsdcxJoinOutput`
+  (verifying owner and sum of inputs, and waiting with bounded backoff for `rpc.getStatePaths` when proving locally).
+- **Safe journaling & self-paid fee checks.** When `local.feePayer.kind === "self"`, total estimated public ALEO for
+  all planned joins plus the final transfer is checked before the first join runs. Pass `onJoinStep`
+  (`beforeSubmit`, `onSubmitted`, `onConfirmed`), `signal`, and `maySubmit` to journal each intermediate join and stop
+  cleanly before the recipient transfer if the wallet locks or cancels.
+- **Manual consolidation.** `consolidateUsdcxRecords` / `wallet.consolidateUsdcxRecords` consolidates up to
+  `maxRecords` (default `16`) unspent records down to one using the same engine.
 
 ## Peer Dependency
 
