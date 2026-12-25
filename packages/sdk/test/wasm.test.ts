@@ -586,5 +586,10 @@ test("real WASM knows what a payment spends, shortens its life, and tells unknow
     for (const bad of ["[]", "{", JSON.stringify(["orchard:abab"])])
       assert.throws(() => w.inputsSpent!(bad), (error) => /invalid payment input/.test(String(error)) && !String(error).includes("abab"));
     assert.throws(() => w.paymentInputs!("ab".repeat(32)), /unknown_payment/);
+    // Before scanning any block, receivedAt returns null for our own address and rejects invalid/0.
+    const snap = JSON.parse(w.snapshotJson("")) as { unifiedAddress: string };
+    assert.equal(JSON.parse(w.receivedAt!(snap.unifiedAddress, 1_000)), null);
+    assert.throws(() => w.receivedAt!(snap.unifiedAddress, 0), /positive integer/);
+    assert.throws(() => w.receivedAt!("not-an-address", 1), /invalid wallet address/);
   } finally { w.free?.(); }
 });

@@ -3,7 +3,7 @@ import type { ScanSession } from "./scan-host";
 // New operations are conservatively treated as mutations. These reads must
 // remain side-effect free with respect to the persisted Rust wallet state.
 const READS = new Set<keyof ScanSession>([
-  "snapshotJson", "toSnapshot", "persistenceSnapshot", "history", "historyQuery", "paymentInputs", "inputsSpent", "balanceWithConfirmations", "pendingRawTxs", "pendingSubmissions",
+  "snapshotJson", "toSnapshot", "persistenceSnapshot", "history", "historyQuery", "paymentInputs", "inputsSpent", "receivedAt", "balanceWithConfirmations", "pendingRawTxs", "pendingSubmissions",
   "scannedHeight", "birthday", "nextHeight", "treesReady", "sinsemillaLive",
   "pqCoins", "subtreeRootCounts", "subtreeRootsStart", "transparentAddress",
   "supportsPrivateTransparentCheckpoints", "privateTransparentSnapshot", "supportsTransparentBlocks", "supportsTransparentSend", "supportsTexSend", "memoEnhancementTxids", "warmProvingKey",

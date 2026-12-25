@@ -701,6 +701,7 @@ impl NativeWallet {
                 // A changed overlap still requires an explicit native rewind.
                 super::super::public_scan::scan_in_transaction(
                     wdb,
+                    None,
                     self.network,
                     compact.clone(),
                     true,
@@ -723,6 +724,7 @@ impl NativeWallet {
                 }
                 super::super::public_scan::scan_in_transaction(
                     wdb,
+                    None,
                     self.network,
                     compact,
                     false,
@@ -4102,6 +4104,7 @@ pub(in crate::native::wallet) mod tests {
                 .transactionally_with_extension(|wdb, _| {
                     super::super::super::public_scan::scan_in_transaction(
                         wdb,
+                        None,
                         wallet.network,
                         forged[..boundary].to_vec(),
                         false,

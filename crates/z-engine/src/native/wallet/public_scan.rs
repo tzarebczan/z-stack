@@ -172,6 +172,10 @@ impl NativeWallet {
         }
         let tip = blocks.len() as u32;
         let mut db = self.open_db()?;
+        if let Ok(conn) = rusqlite::Connection::open(&self.paths.data_db) {
+            let _ = conn.busy_timeout(Duration::from_secs(5));
+            let _ = super::inputs::ensure_scanned_txs_schema(&conn);
+        }
         db.transactionally_with_extension(|wdb, ext| -> anyhow::Result<()> {
             // Recheck under the scanner's write transaction so recovery cannot
             // install its marker between the earlier check and these mutations.
@@ -183,7 +187,7 @@ impl NativeWallet {
             if recovery {
                 anyhow::bail!("native_recovery_profile_required");
             }
-            scan_in_transaction(wdb, self.network, blocks, incremental, genesis)
+            scan_in_transaction(wdb, Some(ext), self.network, blocks, incremental, genesis)
         })
         .map_err(EngineError::from)?;
         Ok(tip)
@@ -199,6 +203,7 @@ pub(super) type TransactionDb<'a, 'b, 'c, 'd> = WalletDb<
 
 pub(super) fn scan_in_transaction(
     wdb: &mut TransactionDb<'_, '_, '_, '_>,
+    ext: Option<&zcash_client_sqlite::ExtensionTransaction<'_>>,
     network: ZNetwork,
     blocks: Vec<CompactBlock>,
     incremental: bool,
@@ -307,6 +312,19 @@ pub(super) fn scan_in_transaction(
     };
     let start = u32::from(from_state.block_height()) + 1;
     wdb.update_chain_tip(tip.into())?;
+    let block_txs: Vec<(TxId, u32, [u8; 32])> = blocks
+        .iter()
+        .filter(|b| (b.height as u32) >= start && (b.height as u32) <= tip && b.hash.len() == 32)
+        .flat_map(|b| {
+            let h = b.height as u32;
+            let mut hash = [0u8; 32];
+            hash.copy_from_slice(&b.hash);
+            b.vtx.iter().filter_map(move |tx| {
+                let raw: [u8; 32] = tx.txid.as_slice().try_into().ok()?;
+                Some((TxId::from_bytes(raw), h, hash))
+            })
+        })
+        .collect();
     scan_cached_blocks(
         &network,
         &Blocks(blocks),
@@ -316,6 +334,29 @@ pub(super) fn scan_in_transaction(
         (tip - start + 1) as usize,
     )
     .map_err(|_| anyhow::anyhow!("public_scan_failed"))?;
+    if let Some(ext) = ext {
+        let has_table: bool = ext
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ext_scanned_txs_v1')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if has_table {
+            let present: Vec<_> = block_txs
+                .into_iter()
+                .filter(|(txid, h, _)| {
+                    ext.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM transactions WHERE txid = ?1 AND mined_height = ?2)",
+                        rusqlite::params![txid.as_ref(), h],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .unwrap_or(false)
+                })
+                .collect();
+            super::inputs::record_scanned_txs(ext, &present)?;
+        }
+    }
     Ok(())
 }
 

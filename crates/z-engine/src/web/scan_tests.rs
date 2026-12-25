@@ -1766,6 +1766,7 @@ fn tracked(pool: &str, txid: &str, value: u64) -> super::super::store::TrackedNo
         spent_in: None,
         spent_height: None,
         mined_height: BIRTHDAY + 1,
+        diversifier: None,
     }
 }
 

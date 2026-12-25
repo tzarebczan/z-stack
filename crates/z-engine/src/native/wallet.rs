@@ -1028,6 +1028,10 @@ impl NativeWallet {
         if needs_migrate(&mut db)? {
             init_wallet_db(&mut db, None)
                 .map_err(|e| EngineError::WalletDb(format!("migrate: {e}")))?;
+            if let Ok(conn) = rusqlite::Connection::open(&self.paths.data_db) {
+                let _ = conn.busy_timeout(Duration::from_secs(5));
+                let _ = inputs::ensure_scanned_txs_schema(&conn);
+            }
         }
         Ok(db)
     }
@@ -1416,6 +1420,10 @@ impl NativeWallet {
             Some(SecretVec::new(seed_bytes.expose_secret().clone())),
         )
         .map_err(|e| EngineError::WalletDb(format!("init: {e}")))?;
+        if let Ok(conn) = rusqlite::Connection::open(&paths.data_db) {
+            let _ = conn.busy_timeout(Duration::from_secs(5));
+            let _ = inputs::ensure_scanned_txs_schema(&conn);
+        }
 
         let (_id, usk) = if account_index == 0 {
             db.create_account("primary", &seed_bytes, &birthday, Some("z-stack"))
@@ -1657,6 +1665,10 @@ impl NativeWallet {
             Some(SecretVec::new(seed_bytes.expose_secret().clone())),
         )
         .map_err(|e| EngineError::WalletDb(format!("init: {e}")))?;
+        if let Ok(conn) = rusqlite::Connection::open(&paths.data_db) {
+            let _ = conn.busy_timeout(Duration::from_secs(5));
+            let _ = inputs::ensure_scanned_txs_schema(&conn);
+        }
 
         let (_acct, usk) = db
             .import_account_hd(
@@ -1887,6 +1899,10 @@ impl NativeWallet {
 
         let mut db = open_wallet_db(&paths.data_db, network)?;
         init_wallet_db(&mut db, None).map_err(|e| EngineError::WalletDb(format!("init: {e}")))?;
+        if let Ok(conn) = rusqlite::Connection::open(&paths.data_db) {
+            let _ = conn.busy_timeout(Duration::from_secs(5));
+            let _ = inputs::ensure_scanned_txs_schema(&conn);
+        }
         db.import_account_ufvk(
             "primary",
             &ufvk,
@@ -3200,6 +3216,10 @@ impl NativeWallet {
             let mut db = open_wallet_db(&fresh, self.network)?;
             init_wallet_db(&mut db, None)
                 .map_err(|e| EngineError::WalletDb(format!("init: {e}")))?;
+            if let Ok(conn) = rusqlite::Connection::open(&fresh) {
+                let _ = conn.busy_timeout(Duration::from_secs(5));
+                let _ = inputs::ensure_scanned_txs_schema(&conn);
+            }
             db.import_account_ufvk(
                 "primary",
                 ufvk,
@@ -3487,6 +3507,7 @@ impl NativeWallet {
         let mut labeled = Vec::with_capacity(pending.len());
         let mut blank = Vec::new();
         for (txid, mut entry) in pending {
+            entry.scanned_mined_height = inputs::scanned_mined_height_for(&conn, &txid, scanned);
             let (memos, authenticated_empty) = memos_for_txid(&conn, &txid);
             entry.memos = memos;
             if entry.memos.is_empty() {

@@ -1,5 +1,5 @@
 import { WalletError } from "@z-stack/core";
-import type { InputsSpent } from "./engine";
+import type { InputsSpent, ReceivedAt } from "./engine";
 import type { PaymentInputs } from "./hardware";
 
 /** Life of a payment in blocks, within what the Rust engine allows. */
@@ -36,4 +36,19 @@ export function parseInputsSpent(answer: unknown, asked: number): InputsSpent {
       (spent[i] === true && height(by?.height) && typeof by.txid === "string" && /^[0-9a-f]{64}$/.test(by.txid))))
     throw new Error("invalid answer about payment inputs");
   return { height: value.height, spent, spentBy: spentBy as InputsSpent["spentBy"] };
+}
+
+/** Positive integer confirmations required by `receivedAt`. */
+export function receivedAtConfirmations(value: unknown): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 0xffffffff)
+    throw new WalletError("unknown", "minConfirmations must be a positive integer.");
+  return value;
+}
+
+export function parseReceivedAt(answer: unknown): ReceivedAt | null {
+  if (answer === null) return null;
+  const value = answer as { height?: unknown; receivedZat?: unknown } | null;
+  if (!value || typeof value !== "object" || !height(value.height) || !height(value.receivedZat))
+    throw new Error("invalid answer about received funds");
+  return { height: value.height, receivedZat: value.receivedZat };
 }

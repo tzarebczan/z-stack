@@ -1038,6 +1038,7 @@ impl WebWallet {
                 if involved {
                     let agg = self.track_tx(&txid);
                     agg.mined_height = Some(height);
+                    agg.transparent_scanned_height = Some(height);
                     agg.block_time = Some(block.time);
                     if tx.fee > 0 {
                         agg.fee_zat = Some(tx.fee as u64);

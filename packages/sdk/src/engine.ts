@@ -18,7 +18,7 @@ import {
 import { balanceEvent, createEventBus, type EventBus, type WalletEventHandler, type WalletEventName } from "./events";
 import type { HardwareAccount, HardwareSendOptions } from "./hardware";
 import { minimumConfirmations } from "./confirmation-policy";
-import { parseInputsSpent } from "./payment-inputs";
+import { parseInputsSpent, parseReceivedAt, receivedAtConfirmations } from "./payment-inputs";
 import { explainBridgeAuthError, splitProxyAuth, transportFetchOptions } from "./lwd";
 
 export type { BalanceEvent, SyncEvent, WalletEventHandler, WalletEventMap, WalletEventName } from "./events";
@@ -170,6 +170,20 @@ export type InputsSpent = {
   spentBy: Array<{ txid: string; height: number } | null>;
 };
 
+/** Options for {@link EngineClient.receivedAt}. */
+export type ReceivedAtOptions = {
+  /** Minimum confirmations in scanned blocks (positive integer, e.g. 1_000 for finality). */
+  minConfirmations: number;
+};
+
+/** See {@link EngineClient.receivedAt}. */
+export type ReceivedAt = {
+  /** Every block up to here was read. */
+  height: number;
+  /** Total zatoshis received on the address in scanned blocks at least `minConfirmations` deep (including spent notes). */
+  receivedZat: number;
+};
+
 /** Browser shielding cancellation. Once submission starts, preserve its outcome. */
 export type ShieldOptions = Pick<SendOptions, "signal" | "beforeBroadcast">;
 
@@ -273,9 +287,12 @@ export type EngineClient = {
   /**
    * Newest first. `status` and `txid` are applied before the limit on the native bridge.
    * WASM filters before the 500-row result cap; older WASM without filtered queries rejects.
+   * Each entry's `scannedMinedHeight` is written only by compact block scanning (still in the
+   * wallet's current chain), cleared on rewind/rescan, and never written by coin lists,
+   * private transparent lookups, or native node transaction status.
    */
   history: (limit?: number, query?: HistoryQuery) => Promise<HistoryEntry[]>;
-  /** One row, or null when the wallet has no such txid. */
+  /** One row, or null when the wallet has no such txid. See `scannedMinedHeight` on {@link HistoryEntry} for scanned-block-only inclusion evidence. */
   transaction: (txid: string) => Promise<HistoryEntry | null>;
   /**
    * Remove one expired, unmined payment from activity.
@@ -292,6 +309,14 @@ export type EngineClient = {
    * the wallet lists as mined.
    */
   inputsSpent: (inputs: readonly string[]) => Promise<InputsSpent>;
+  /**
+   * Total zatoshis received on one of this wallet's shielded addresses in scanned blocks at
+   * least `minConfirmations` deep (including spent notes). Local only: asks no server.
+   * Returns `null` during a rescan, while outputs await decryption, or before the wallet has
+   * scanned any block. Rejects any address that does not belong to this wallet or an invalid
+   * `minConfirmations`.
+   */
+  receivedAt: (address: string, opts: ReceivedAtOptions) => Promise<ReceivedAt | null>;
   /** Unmined rows that have not expired (`status=pending`). */
   pending: (limit?: number) => Promise<HistoryEntry[]>;
   tip: () => Promise<ChainTip>;
@@ -565,6 +590,15 @@ export function createEngineClient(baseUrl: string, opts?: EngineClientOpts): En
     },
     inputsSpent: async (inputs) => parseInputsSpent(
       await call<unknown>("/inputs/spent", { method: "POST", body: JSON.stringify({ inputs }) }), inputs.length),
+    receivedAt: async (address, opts) => {
+      const minConfirmations = receivedAtConfirmations(opts?.minConfirmations);
+      return parseReceivedAt(
+        await call<unknown>("/received/at", {
+          method: "POST",
+          body: JSON.stringify({ address, minConfirmations }),
+        }),
+      );
+    },
     abandonExpired: async (txid) => {
       const id = txid.trim();
       if (!/^[0-9a-fA-F]{64}$/.test(id)) {

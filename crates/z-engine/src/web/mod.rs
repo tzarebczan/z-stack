@@ -593,6 +593,7 @@ mod tests {
                     spent_in: Some(txid.clone()),
                     spent_height: None,
                     mined_height: 1,
+                    diversifier: None,
                 });
             }
             let mut block = empty_block(3, b2.hash.clone());

@@ -430,6 +430,9 @@ impl WebWallet {
             if agg.mined_height.is_none() {
                 agg.mined_height = Some(height);
             }
+            if agg.scanned_mined_height.is_none() {
+                agg.scanned_mined_height = Some(height);
+            }
             if time != 0 && agg.block_time.is_none() {
                 agg.block_time = Some(time);
             }
@@ -871,6 +874,7 @@ impl WebWallet {
         self.transparent_pir.projected_transactions.remove(spent_in);
         let agg = self.track_tx(spent_in);
         agg.mined_height = Some(height);
+        agg.scanned_mined_height = Some(height);
         if time != 0 && agg.block_time.is_none() {
             agg.block_time = Some(time);
         }
@@ -912,6 +916,7 @@ impl WebWallet {
             self.transparent_pir.projected_transactions.remove(spent_in);
             let agg = self.track_tx(spent_in);
             agg.mined_height = Some(height);
+            agg.scanned_mined_height = Some(height);
             if time != 0 && agg.block_time.is_none() {
                 agg.block_time = Some(time);
             }
@@ -947,6 +952,7 @@ impl WebWallet {
                 spent_in: None,
                 spent_height: None,
                 mined_height: height,
+                diversifier: Some(to_hex(&o.note().recipient().diversifier().0)),
             });
             n += 1;
         }
@@ -997,6 +1003,7 @@ impl WebWallet {
                 spent_in: None,
                 spent_height: None,
                 mined_height: height,
+                diversifier: Some(to_hex(o.note().0.recipient().diversifier().as_array())),
             });
             n += 1;
         }
@@ -1011,12 +1018,14 @@ impl WebWallet {
         if self.has_tracked_note(&note) {
             let agg = self.track_tx(&note.txid);
             agg.mined_height = Some(note.mined_height);
+            agg.scanned_mined_height = Some(note.mined_height);
             return;
         }
         let agg = self.track_tx(&note.txid);
         // A send/shield we constructed already filled spent/received; only stamp height.
         let preaccounted_receipt = agg.receipt_totals_recorded;
         agg.mined_height = Some(note.mined_height);
+        agg.scanned_mined_height = Some(note.mined_height);
         if !preaccounted_receipt {
             agg.received_zat = agg.received_zat.saturating_add(note.value_zat);
             agg.received_notes = agg.received_notes.saturating_add(1);

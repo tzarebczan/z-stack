@@ -1,6 +1,9 @@
 use super::{to_hex, WebWallet};
 use crate::error::{EngineError, Result};
-use crate::inputs::{Input, InputsSpent, PaymentInputs, Spender};
+use crate::inputs::{
+    confirmations_cutoff, validate_min_confirmations, Input, InputsSpent, OwnedShieldedAddress,
+    PaymentInputs, ReceivedAt, Spender,
+};
 use zcash_protocol::TxId;
 
 impl WebWallet {
@@ -109,6 +112,67 @@ impl WebWallet {
             (read.height == self.scanned_height()).then_some(false),
             None,
         )
+    }
+
+    /// Total zatoshis received on one of this wallet's shielded addresses in scanned blocks at
+    /// least `min_confirmations` deep (including spent notes). Reads nothing new.
+    ///
+    /// Returns `Ok(None)` when the wallet has not scanned any block yet or has deferred outputs
+    /// awaiting trial decryption. Refuses any address that does not belong to this wallet.
+    pub fn received_at(&self, address: &str, min_confirmations: u32) -> Result<Option<ReceivedAt>> {
+        self.ensure_scan_healthy()?;
+        let min_confirmations = validate_min_confirmations(min_confirmations)?;
+        let ufvk = self.decode_ufvk()?;
+        let owned = OwnedShieldedAddress::verify(self.network(), &ufvk, address)?;
+        let height = self.scanned_height();
+        if height < self.birthday() || !self.deferred.is_empty() {
+            return Ok(None);
+        }
+        let Some(cutoff) = confirmations_cutoff(height, min_confirmations) else {
+            return Ok(Some(ReceivedAt {
+                height,
+                received_zat: 0,
+            }));
+        };
+        let orchard_div = owned.orchard_diversifier.map(|d| to_hex(&d));
+        let sapling_div = owned.sapling_diversifier.map(|d| to_hex(&d));
+        let mut received_zat = 0u64;
+        for note in self.notes() {
+            if note.is_change || note.mined_height == 0 || note.mined_height > cutoff {
+                continue;
+            }
+            let expected = match note.pool.as_str() {
+                "orchard" | "ironwood" => orchard_div.as_deref(),
+                "sapling" => sapling_div.as_deref(),
+                _ => None,
+            };
+            let Some(expected) = expected else {
+                continue;
+            };
+            if let Some(div) = note.diversifier.as_deref() {
+                if div == expected {
+                    received_zat = received_zat.saturating_add(note.value_zat);
+                }
+            } else if note.pool == "orchard" || note.pool == "ironwood" {
+                // Legacy snapshot before `TrackedNote.diversifier`: `StoredNote.recipient`
+                // begins with the 11-byte diversifier (22 hex chars), and `scope == 0` is external.
+                let matched = self.spend_notes.iter().any(|s| {
+                    s.pool == note.pool
+                        && s.txid == note.txid
+                        && u32::from(s.output_index) == note.output_index
+                        && s.scope == 0
+                        && s.recipient.len() >= 22
+                        && &s.recipient[..22] == expected
+                });
+                if matched {
+                    received_zat = received_zat.saturating_add(note.value_zat);
+                }
+            }
+        }
+        Ok(Some(ReceivedAt {
+            height,
+            received_zat,
+        }))
     }
 
     /// Whether this is a transaction of the wallet that nobody says was mined.

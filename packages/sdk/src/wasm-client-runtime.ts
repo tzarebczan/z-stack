@@ -244,6 +244,7 @@ export type WasmWalletHandle = {
   abandonExpired?: (txid: string) => boolean;
   paymentInputs?: (txid: string) => string;
   inputsSpent?: (namesJson: string) => string;
+  receivedAt?: (address: string, minConfirmations: number) => string;
   applyMinedTx?: (hex: string, time: number) => string;
   attachSeed?: (mnemonic: string) => void;
   recomputePools?: () => void;

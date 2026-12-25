@@ -54,7 +54,8 @@ export {
 export type { WasmProgress } from "./wasm-client";
 export type {
   BalanceEvent, BirthdayInput, ChainTip, ConfirmationOptions, FeeEstimate, MaxSend, SpendResult,
-  SendOptions, ShieldOptions, SyncEvent, WaitOpts, WalletEventHandler, WalletEventMap, WalletEventName,
+  InputsSpent, ReceivedAt, ReceivedAtOptions, SendOptions, ShieldOptions, SyncEvent, WaitOpts,
+  WalletEventHandler, WalletEventMap, WalletEventName,
 } from "./engine";
 
 export {

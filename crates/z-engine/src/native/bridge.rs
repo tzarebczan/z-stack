@@ -46,6 +46,15 @@ struct InputsBody {
     inputs: Vec<String>,
 }
 
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ReceivedAtBody {
+    #[serde(default)]
+    address: String,
+    #[serde(default)]
+    min_confirmations: u32,
+}
+
 #[derive(Debug, Deserialize, Default)]
 struct TxidBody {
     txid: Option<String>,
@@ -581,6 +590,17 @@ impl Bridge {
                 self.locked(async move {
                     let w = NativeWallet::open(&dir)?;
                     Ok(serde_json::to_value(w.inputs_spent(&body.inputs)?)?)
+                })
+                .await
+            }
+            ("POST", "/received/at") => {
+                let body: ReceivedAtBody = serde_json::from_slice(&req.body).unwrap_or_default();
+                let dir = self.wallet.clone();
+                self.locked(async move {
+                    let w = NativeWallet::open(&dir)?;
+                    Ok(serde_json::to_value(
+                        w.received_at(&body.address, body.min_confirmations)?,
+                    )?)
                 })
                 .await
             }

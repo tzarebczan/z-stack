@@ -87,6 +87,9 @@ pub struct TrackedNote {
     pub spent_in: Option<String>,
     pub spent_height: Option<u32>,
     pub mined_height: u32,
+    /// 11-byte recipient diversifier as lowercase hex (22 chars), written by block scanning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diversifier: Option<String>,
 }
 
 /// Full orchard/ironwood note needed to spend. Not shown in history.
@@ -422,6 +425,12 @@ where
 #[serde(rename_all = "camelCase")]
 pub struct TxAgg {
     pub mined_height: Option<u32>,
+    /// Block height established by shielded compact block scanning; cleared on rewind/rescan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scanned_mined_height: Option<u32>,
+    /// Block height established by compact transparent scanning; cleared on rewind/rescan/coin list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transparent_scanned_height: Option<u32>,
     pub received_zat: u64,
     pub spent_zat: u64,
     pub received_notes: u32,
@@ -2247,10 +2256,19 @@ impl WebWallet {
         status: Option<crate::HistoryStatusFilter>,
         txid: Option<&str>,
     ) -> Vec<HistoryEntry> {
+        let transparent_scanned = self
+            .transparent_scan
+            .as_ref()
+            .filter(|scan| {
+                scan.height <= self.scanned_height
+                    && self.hash_at(scan.height) == Some(scan.hash.as_str())
+            })
+            .map(|scan| scan.height);
         history::entries(
             &self.txs,
             limit,
             self.scanned_height,
+            transparent_scanned,
             status,
             txid,
             self.legacy_history_keys,
@@ -3743,6 +3761,10 @@ impl WebWallet {
                 agg.mined_height = None;
                 agg.block_time = None;
             }
+        }
+        for agg in self.txs.values_mut() {
+            agg.scanned_mined_height.take_if(|h| *h > keep);
+            agg.transparent_scanned_height.take_if(|h| *h > keep);
         }
         self.txs
             .retain(|_, agg| agg.mined_height.map(|h| h <= keep).unwrap_or(true));
@@ -5575,6 +5597,9 @@ impl WebWallet {
         }
         // Explicit compatibility address lookup replaces compact coverage. A
         // future switch back must replay spends missed in this mode.
+        for agg in self.txs.values_mut() {
+            agg.transparent_scanned_height = None;
+        }
         self.transparent_scan_required = false;
         self.transparent_scan = None;
         self.recompute_pool_fields();
@@ -6889,6 +6914,7 @@ mod tests {
             spent_in: spent_height.map(|h| format!("{h:064x}")),
             spent_height,
             mined_height: mined,
+            diversifier: None,
         };
         w.notes = vec![
             note(10, Some(15)),
@@ -6999,6 +7025,7 @@ mod tests {
                 spent_in: None,
                 spent_height: None,
                 mined_height: height,
+                diversifier: None,
             });
         }
         let mature = w.balance_with_confirmations(6).unwrap();
@@ -7041,6 +7068,7 @@ mod tests {
             spent_in: None,
             spent_height: None,
             mined_height: 3_424_719,
+            diversifier: None,
         });
         w.recompute_pool_fields();
         assert_eq!(w.balance().orchard_available, 701_929);
@@ -7110,6 +7138,7 @@ mod tests {
             spent_in: None,
             spent_height: None,
             mined_height: 10,
+            diversifier: None,
         });
         w.scanned_height = 20;
         let mut msgs = Vec::new();

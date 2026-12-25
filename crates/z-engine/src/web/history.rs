@@ -14,6 +14,7 @@ pub fn entries(
     aggs: &BTreeMap<String, TxAgg>,
     limit: usize,
     scanned_height: u32,
+    transparent_scanned: Option<u32>,
     status: Option<HistoryStatusFilter>,
     txid: Option<&str>,
     legacy_keys: bool,
@@ -35,7 +36,7 @@ pub fn entries(
         return TxId::from_hex(id)
             .and_then(|id| aggs.get_key_value(&super::to_hex(id.as_ref())))
             .filter(|(_, agg)| matches_status(agg))
-            .map(|(id, agg)| entry(id, agg, scanned_height))
+            .map(|(id, agg)| entry(id, agg, scanned_height, transparent_scanned))
             .into_iter()
             .collect();
     }
@@ -72,11 +73,16 @@ pub fn entries(
     selected.sort_unstable_by(order);
     selected
         .into_iter()
-        .map(|(id, agg)| entry(id, agg, scanned_height))
+        .map(|(id, agg)| entry(id, agg, scanned_height, transparent_scanned))
         .collect()
 }
 
-fn entry(txid: &str, agg: &TxAgg, scanned_height: u32) -> HistoryEntry {
+fn entry(
+    txid: &str,
+    agg: &TxAgg,
+    scanned_height: u32,
+    transparent_scanned: Option<u32>,
+) -> HistoryEntry {
     #[cfg(feature = "transparent-pir")]
     let (spent_zat, sent_note_count) = (
         agg.spent_zat.saturating_add(agg.pir_spent_zat),
@@ -113,6 +119,13 @@ fn entry(txid: &str, agg: &TxAgg, scanned_height: u32) -> HistoryEntry {
     HistoryEntry {
         txid: WebWallet::display_txid(txid),
         mined_height: agg.mined_height,
+        scanned_mined_height: agg
+            .scanned_mined_height
+            .filter(|&h| h > 0 && h <= scanned_height)
+            .or_else(|| {
+                agg.transparent_scanned_height
+                    .filter(|&h| h > 0 && transparent_scanned.is_some_and(|cov| h <= cov))
+            }),
         expiry_height: agg.expiry_height,
         account_delta_zat,
         spent_zat,
@@ -195,18 +208,27 @@ mod tests {
         ]);
         let query = format!(" {} ", WebWallet::display_txid(&low).to_ascii_uppercase());
         assert_eq!(
-            entries(&aggs, 1, 10, Some(Expired), Some(&query), false)[0].txid,
+            entries(&aggs, 1, 10, None, Some(Expired), Some(&query), false)[0].txid,
             WebWallet::display_txid(&low)
         );
-        assert!(entries(&aggs, 1, 10, Some(Pending), Some(&query), false).is_empty());
-        assert!(entries(&aggs, 0, 10, None, Some(&query), false).is_empty());
-        assert!(entries(&aggs, 1, 10, Some(Mined), Some(&"cc".repeat(32)), false).is_empty());
+        assert!(entries(&aggs, 1, 10, None, Some(Pending), Some(&query), false).is_empty());
+        assert!(entries(&aggs, 0, 10, None, None, Some(&query), false).is_empty());
+        assert!(entries(
+            &aggs,
+            1,
+            10,
+            None,
+            Some(Mined),
+            Some(&"cc".repeat(32)),
+            false
+        )
+        .is_empty());
         assert_eq!(
-            entries(&aggs, 1, 10, None, None, false)[0].txid,
+            entries(&aggs, 1, 10, None, None, None, false)[0].txid,
             WebWallet::display_txid(&high)
         );
         assert_eq!(
-            entries(&aggs, 1, 10, Some(Mined), None, false)[0].mined_height,
+            entries(&aggs, 1, 10, None, Some(Mined), None, false)[0].mined_height,
             Some(9)
         );
     }
@@ -231,11 +253,11 @@ mod tests {
         );
         aggs.insert("legacy-id".into(), TxAgg::default());
         assert_eq!(
-            entries(&aggs, 1, 10, None, Some(&id), true)[0].received_zat,
+            entries(&aggs, 1, 10, None, None, Some(&id), true)[0].received_zat,
             1
         );
         assert_eq!(
-            entries(&aggs, 1, 10, None, Some("LEGACY-ID"), true)[0].txid,
+            entries(&aggs, 1, 10, None, None, Some("LEGACY-ID"), true)[0].txid,
             "legacy-id"
         );
     }
@@ -262,6 +284,7 @@ mod tests {
             10,
             None,
             None,
+            None,
             false,
         )
         .remove(0);
@@ -284,7 +307,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let row = entries(&aggs, 1, 100, None, None, false).remove(0);
+        let row = entries(&aggs, 1, 100, None, None, None, false).remove(0);
         assert_eq!(row.account_delta_zat, -10_000);
         assert_eq!(row.received_zat, 0);
         assert_eq!(row.fee_zat, Some(10_000));

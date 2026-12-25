@@ -5,7 +5,10 @@
 //! recognize the payment on the chain: never log them or put them into an error or a URL.
 
 use crate::error::{EngineError, Result};
+use crate::Network;
 use serde::Serialize;
+use zcash_keys::address::Address;
+use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::TxId;
 
 /// Shortest and longest life that a caller may ask for. A wallet may be 10 blocks behind
@@ -48,6 +51,119 @@ pub struct Spender {
     /// Display order.
     pub txid: String,
     pub height: u32,
+}
+
+/// Total zatoshis received on one of this wallet's shielded addresses in scanned blocks at
+/// least `min_confirmations` deep (including spent notes).
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceivedAt {
+    /// Every block up to here was read.
+    pub height: u32,
+    pub received_zat: u64,
+}
+
+impl std::fmt::Debug for ReceivedAt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ReceivedAt(at {})", self.height)
+    }
+}
+
+/// A shielded address verified to belong to this wallet's external incoming viewing key.
+pub(crate) struct OwnedShieldedAddress {
+    /// 11-byte Orchard/Ironwood diversifier, if the address has an Orchard receiver.
+    pub orchard_diversifier: Option<[u8; 11]>,
+    /// 11-byte Sapling diversifier, if the address has a Sapling receiver.
+    pub sapling_diversifier: Option<[u8; 11]>,
+}
+
+impl OwnedShieldedAddress {
+    /// Decode `address` on `network` and verify that it is a shielded-only address belonging
+    /// to `ufvk`'s external incoming viewing key. Never quotes `address` in errors.
+    pub(crate) fn verify(
+        network: Network,
+        ufvk: &UnifiedFullViewingKey,
+        address: &str,
+    ) -> Result<Self> {
+        let invalid = || EngineError::Message("invalid wallet address".into());
+        let not_ours = || EngineError::Message("address does not belong to this wallet".into());
+        let trimmed = address.trim();
+        if trimmed.is_empty() {
+            return Err(invalid());
+        }
+        let decoded = Address::decode(&network, trimmed).ok_or_else(invalid)?;
+        let uivk = ufvk.to_unified_incoming_viewing_key();
+        match decoded {
+            Address::Sapling(sap) => {
+                let ivk = uivk.sapling().as_ref().ok_or_else(not_ours)?;
+                let _j = ivk.decrypt_diversifier(&sap).ok_or_else(not_ours)?;
+                if ivk.address(*sap.diversifier()) != Some(*sap) {
+                    return Err(not_ours());
+                }
+                Ok(Self {
+                    orchard_diversifier: None,
+                    sapling_diversifier: Some(sap.diversifier().0),
+                })
+            }
+            Address::Unified(ua) => {
+                if ua.transparent().is_some() || (ua.orchard().is_none() && ua.sapling().is_none())
+                {
+                    return Err(EngineError::Message(
+                        "receivedAt requires a shielded-only address of this wallet".into(),
+                    ));
+                }
+                let mut index = None;
+                let orchard_diversifier = if let Some(orch) = ua.orchard() {
+                    let ivk = uivk.orchard().as_ref().ok_or_else(not_ours)?;
+                    let j = ivk.diversifier_index(orch).ok_or_else(not_ours)?;
+                    if ivk.address_at(j) != *orch {
+                        return Err(not_ours());
+                    }
+                    index = Some(j);
+                    Some(*orch.diversifier().as_array())
+                } else {
+                    None
+                };
+                let sapling_diversifier = if let Some(sap) = ua.sapling() {
+                    let ivk = uivk.sapling().as_ref().ok_or_else(not_ours)?;
+                    let j = ivk.decrypt_diversifier(sap).ok_or_else(not_ours)?;
+                    if ivk.address(*sap.diversifier()) != Some(*sap) {
+                        return Err(not_ours());
+                    }
+                    if index.is_some_and(|prev| prev != j) {
+                        return Err(not_ours());
+                    }
+                    Some(sap.diversifier().0)
+                } else {
+                    None
+                };
+                Ok(Self {
+                    orchard_diversifier,
+                    sapling_diversifier,
+                })
+            }
+            Address::Transparent(_) | Address::Tex(_) => Err(EngineError::Message(
+                "receivedAt requires a shielded-only address of this wallet".into(),
+            )),
+        }
+    }
+}
+
+pub(crate) fn validate_min_confirmations(min_confirmations: u32) -> Result<u32> {
+    if min_confirmations == 0 {
+        return Err(EngineError::Message(
+            "minConfirmations must be a positive integer".into(),
+        ));
+    }
+    Ok(min_confirmations)
+}
+
+/// Highest block height that has at least `min_confirmations` at `scanned_height`, or `None`
+/// if no positive block height reaches that depth yet.
+pub(crate) fn confirmations_cutoff(scanned_height: u32, min_confirmations: u32) -> Option<u32> {
+    let top = u64::from(scanned_height) + 1;
+    let need = u64::from(min_confirmations);
+    (top > need).then(|| (top - need) as u32)
 }
 
 impl InputsSpent {

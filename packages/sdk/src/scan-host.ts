@@ -143,6 +143,8 @@ export type ScanSession = PrivateEnhanceHost & PrivateTransparentHost & {
   paymentInputs?: (txid: string) => Promise<string>;
   /** JSON of whether scanned blocks spend these inputs. */
   inputsSpent?: (namesJson: string) => Promise<string>;
+  /** JSON of scanned-block receipts on one of this wallet's shielded addresses. */
+  receivedAt?: (address: string, minConfirmations: number) => Promise<string>;
   /** Raw hex of unmined, unexpired sends, for an idempotent rebroadcast. */
   pendingRawTxs: () => Promise<string[]>;
   pendingSubmissions: () => Promise<PendingSubmission[]>;
@@ -260,6 +262,7 @@ type WalletHandle = HardwareWalletHandle & {
   abandonExpired?: (txid: string) => boolean;
   paymentInputs?: (txid: string) => string;
   inputsSpent?: (namesJson: string) => string;
+  receivedAt?: (address: string, minConfirmations: number) => string;
   pendingRawTxs?: () => string;
   pendingSubmissions?: () => string;
   scannedHeight: () => number;
@@ -616,6 +619,11 @@ export function localScanSession(
       const cur = w();
       if (typeof cur.inputsSpent !== "function") throw new Error(NO_INPUTS);
       return cur.inputsSpent(namesJson);
+    },
+    receivedAt: async (address, minConfirmations) => {
+      const cur = w();
+      if (typeof cur.receivedAt !== "function") throw new Error(NO_INPUTS);
+      return cur.receivedAt(address, minConfirmations);
     },
     pendingRawTxs: async () => parseRawTxs(w().pendingRawTxs?.()),
     pendingSubmissions: async () => parsePendingSubmissions(w().pendingSubmissions?.()),
@@ -1318,6 +1326,8 @@ export function workerScanSession(): ScanSession | null {
     },
     paymentInputs: async (txid) => String((await sessionRpc("paymentInputs", { txid })).json),
     inputsSpent: async (json) => String((await sessionRpc("inputsSpent", { json })).json),
+    receivedAt: async (address, minConfirmations) =>
+      String((await sessionRpc("receivedAt", { address, minConfirmations })).json),
     scannedHeight: async () => {
       const data = await sessionRpc("meta");
       return Number(data.scanned) || 0;

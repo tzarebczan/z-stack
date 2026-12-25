@@ -76,6 +76,7 @@ declare module "./generated/z_wasm.js" {
     abandonExpired(txid: string): boolean;
     paymentInputs(txid: string): string;
     inputsSpent(namesJson: string): string;
+    receivedAt(address: string, minConfirmations: number): string;
     applyMinedTx(hex: string, time: number): string;
     toSnapshot(): Uint8Array;
     applyCompactBlock(bytes: Uint8Array): string;
@@ -170,6 +171,7 @@ declare module "./generated-mt/z_wasm.js" {
     abandonExpired(txid: string): boolean;
     paymentInputs(txid: string): string;
     inputsSpent(namesJson: string): string;
+    receivedAt(address: string, minConfirmations: number): string;
     applyMinedTx(hex: string, time: number): string;
     toSnapshot(): Uint8Array;
     applyCompactBlock(bytes: Uint8Array): string;

@@ -12,7 +12,7 @@ import {
 } from "@z-stack/core";
 import type { BirthdayInput, ChainTip, CreationResult, EngineHealth, WaitOpts } from "./engine";
 import { confirmationBalance, minimumConfirmations } from "./confirmation-policy";
-import { expiryBlocks, parseInputsSpent } from "./payment-inputs";
+import { expiryBlocks, parseInputsSpent, parseReceivedAt, receivedAtConfirmations } from "./payment-inputs";
 import { balanceEvent, createEventBus } from "./events";
 import { observeWasmRuntime, wasmRuntime } from "./runtime";
 import type { WalletEventHandler } from "./events";
@@ -1468,6 +1468,17 @@ export function createWasmClient(
       assertSource(operation, source);
       if (json === undefined) throw new Error("this wasm build cannot tell what a payment spends");
       return parseInputsSpent(JSON.parse(json), inputs.length);
+    },
+    receivedAt: async (address, opts) => {
+      const minConfirmations = receivedAtConfirmations(opts?.minConfirmations);
+      if (rescanning) return null;
+      if (!currentSession() && !(await loadIfNeeded())) return null;
+      const operation = sessionOperation!;
+      const source = session!;
+      const json = await source.receivedAt?.(address, minConfirmations);
+      assertSource(operation, source);
+      if (json === undefined) throw new Error("this wasm build cannot read received funds by address");
+      return parseReceivedAt(JSON.parse(json));
     },
     pending: (limit = 50) => loadHistory(limit, { status: "pending" }),
     tip: async () => {

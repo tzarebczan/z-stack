@@ -599,6 +599,10 @@ pub enum MemoStatus {
 pub struct HistoryEntry {
     pub txid: String,
     pub mined_height: Option<u32>,
+    /// Height from a block that this wallet scanned and that is still in its current chain.
+    /// Never set by coin lists, private transparent lookups, or node transaction status.
+    #[serde(default)]
+    pub scanned_mined_height: Option<u32>,
     pub expiry_height: Option<u32>,
     /// Signed zatoshis: received − spent for this account (fee included in spent).
     pub account_delta_zat: i64,
@@ -695,6 +699,7 @@ impl HistoryEntry {
             "txid": self.txid,
             "status": self.status(),
             "minedHeight": self.mined_height,
+            "scannedMinedHeight": self.scanned_mined_height,
             "expiryHeight": self.expiry_height,
             "accountDeltaZat": self.account_delta_zat,
             "spentZat": self.spent_zat,

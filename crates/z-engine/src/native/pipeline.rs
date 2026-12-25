@@ -86,6 +86,10 @@ pub(super) async fn run(
     let skip_ironwood =
         !provided && super::wallet::NativeWallet::skip_ironwood_subtrees(network, light_url);
     super::wallet::validate_empty_walk_scan(db_path)?;
+    if let Ok(conn) = rusqlite::Connection::open(db_path) {
+        let _ = conn.busy_timeout(Duration::from_secs(5));
+        let _ = super::wallet::inputs::ensure_scanned_txs_schema(&conn);
+    }
     if let Some(height) = reconcile_chain_checkpoint(client, network, db, db_path, tip).await? {
         cache
             .truncate(BlockHeight::from_u32(height))
@@ -2054,6 +2058,49 @@ async fn scan_inserted(
             Ok(Step::Rewind)
         }
         Ok(summary) => {
+            let start_h = u32::from(summary.scanned_range().start);
+            let end_excl = u32::from(summary.scanned_range().end);
+            let scanned_txs: Vec<(zcash_protocol::TxId, u32, [u8; 32])> = blocks
+                .iter()
+                .filter(|b| {
+                    let h = b.height as u32;
+                    h >= start_h && h < end_excl && b.hash.len() == 32
+                })
+                .flat_map(|b| {
+                    let h = b.height as u32;
+                    let mut hash = [0u8; 32];
+                    hash.copy_from_slice(&b.hash);
+                    b.vtx.iter().filter_map(move |tx| {
+                        let raw: [u8; 32] = tx.txid.as_slice().try_into().ok()?;
+                        Some((zcash_protocol::TxId::from_bytes(raw), h, hash))
+                    })
+                })
+                .collect();
+            if !scanned_txs.is_empty() {
+                let _ = db.transactionally_with_extension(|_wdb, ext| -> std::result::Result<(), rusqlite::Error> {
+                    let has_table: bool = ext.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ext_scanned_txs_v1')",
+                        [],
+                        |r| r.get(0),
+                    )?;
+                    if !has_table {
+                        return Ok(());
+                    }
+                    let present: Vec<_> = scanned_txs
+                        .iter()
+                        .copied()
+                        .filter(|(txid, h, _)| {
+                            ext.query_row(
+                                "SELECT EXISTS(SELECT 1 FROM transactions WHERE txid = ?1 AND mined_height = ?2)",
+                                rusqlite::params![txid.as_ref(), h],
+                                |r| r.get::<_, bool>(0),
+                            )
+                            .unwrap_or(false)
+                        })
+                        .collect();
+                    super::wallet::inputs::record_scanned_txs(ext, &present)
+                });
+            }
             let last = u32::from(summary.scanned_range().end).saturating_sub(1);
             let want_last = u32::from(range.block_range().end).saturating_sub(1);
             if last < want_last {
