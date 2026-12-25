@@ -23,7 +23,7 @@ use zcash_client_backend::{
     zip321::{Payment, TransactionRequest},
 };
 use zcash_keys::keys::UnifiedSpendingKey;
-use zcash_protocol::{memo::MemoBytes, value::Zatoshis, ShieldedPool};
+use zcash_protocol::{consensus::BlockHeight, memo::MemoBytes, value::Zatoshis, ShieldedPool};
 use zip32::AccountId as Zip32AccountId;
 
 pub const SHIELD_NOT_READY: &str =
@@ -154,6 +154,18 @@ pub(super) fn orchard_spend_policy() -> SpendPolicy {
     SpendPolicy::shielded_pools([ShieldedPool::Orchard, ShieldedPool::Ironwood])
 }
 
+/// Limits of one payment, enforced on what is signed.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SendLimits {
+    pub max_fee_zat: Option<u64>,
+    /// Omitted uses the wallet's own policy.
+    pub confirmations: Option<u32>,
+    /// It may be mined in at most this many blocks after the scanned height. Omitted uses
+    /// the network's default. Refused for a canonical ZIP 318 crossing (one Orchard note
+    /// to an Ironwood receiver, with a canonical amount), whose expiry is shared.
+    pub expiry_blocks: Option<u32>,
+}
+
 impl WebWallet {
     pub fn prove_shield(&mut self, mnemonic: &str, threshold_zat: u64) -> Result<Vec<u8>> {
         #[cfg(not(feature = "transparent-inputs"))]
@@ -275,8 +287,7 @@ impl WebWallet {
             mnemonic,
             request,
             None,
-            None,
-            crate::confirmations_policy(self.network()),
+            SendLimits::default(),
             Self::transparent_spend_policy(),
         )
     }
@@ -470,14 +481,49 @@ impl WebWallet {
         max_fee_zat: Option<u64>,
         confirmations: u32,
     ) -> Result<Vec<u8>> {
-        let policy = super::explicit_confirmations_policy(confirmations)?;
+        super::explicit_confirmations_policy(confirmations)?;
         if to.trim().to_ascii_lowercase().starts_with("zcash:") {
             return Err(EngineError::Message(
                 "explicit confirmations require one plain shielded address".into(),
             ));
         }
         let request = self.send_request(to, amount_zec, memo)?;
-        self.finish_prove_send_policy(mnemonic, request, Some(to), max_fee_zat, policy)
+        let limits = SendLimits {
+            max_fee_zat,
+            confirmations: Some(confirmations),
+            ..Default::default()
+        };
+        self.finish_prove_send_funded(mnemonic, request, Some(to), limits, orchard_spend_policy())
+    }
+
+    /// One plain shielded recipient, within `limits`.
+    pub fn prove_send_limited(
+        &mut self,
+        mnemonic: &str,
+        to: &str,
+        amount_zec: &str,
+        memo: Option<&str>,
+        limits: SendLimits,
+    ) -> Result<Vec<u8>> {
+        if to.trim().to_ascii_lowercase().starts_with("zcash:") {
+            return Err(EngineError::Message(
+                "limited sends require one plain shielded address".into(),
+            ));
+        }
+        let request = self.send_request(to, amount_zec, memo)?;
+        self.finish_prove_send_funded(mnemonic, request, Some(to), limits, orchard_spend_policy())
+    }
+
+    /// [`Self::prove_transparent_send`], within `limits`.
+    pub fn prove_transparent_send_limited(
+        &mut self,
+        mnemonic: &str,
+        to: &str,
+        amount_zec: &str,
+        limits: SendLimits,
+    ) -> Result<Vec<u8>> {
+        let request = self.transparent_send_request(to, amount_zec)?;
+        self.finish_prove_send_funded(mnemonic, request, Some(to), limits, orchard_spend_policy())
     }
 
     /// Fee for exactly one bare P2PKH/P2SH output, with shielded change.
@@ -587,46 +633,36 @@ impl WebWallet {
         record_to: Option<&str>,
         max_fee_zat: Option<u64>,
     ) -> Result<Vec<u8>> {
-        self.finish_prove_send_policy(
-            mnemonic,
-            request,
-            record_to,
+        let limits = SendLimits {
             max_fee_zat,
-            crate::confirmations_policy(self.network()),
-        )
+            ..Default::default()
+        };
+        self.finish_prove_send_funded(mnemonic, request, record_to, limits, orchard_spend_policy())
     }
 
-    fn finish_prove_send_policy(
-        &mut self,
-        mnemonic: &str,
-        request: TransactionRequest,
-        record_to: Option<&str>,
-        max_fee_zat: Option<u64>,
-        policy: ConfirmationsPolicy,
-    ) -> Result<Vec<u8>> {
-        self.finish_prove_send_funded(
-            mnemonic,
-            request,
-            record_to,
-            max_fee_zat,
-            policy,
-            orchard_spend_policy(),
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn finish_prove_send_funded(
         &mut self,
         mnemonic: &str,
         request: TransactionRequest,
         record_to: Option<&str>,
-        max_fee_zat: Option<u64>,
-        policy: ConfirmationsPolicy,
+        limits: SendLimits,
         spend_policy: SpendPolicy,
     ) -> Result<Vec<u8>> {
+        let policy = match limits.confirmations {
+            Some(confirmations) => super::explicit_confirmations_policy(confirmations)?,
+            None => crate::confirmations_policy(self.network()),
+        };
+        let expiry = limits
+            .expiry_blocks
+            .map(|blocks| crate::inputs::expiry_height(self.scanned_height(), blocks))
+            .transpose()?
+            .map(BlockHeight::from_u32);
         let usk = usk_from_mnemonic(self, mnemonic)?;
         let proposal = self.propose_send_policy_funded(request, None, policy, spend_policy)?;
-        if max_fee_zat.is_some_and(|limit| crate::proposal_fee_zat(&proposal) > limit) {
+        if limits
+            .max_fee_zat
+            .is_some_and(|limit| crate::proposal_fee_zat(&proposal) > limit)
+        {
             return Err(EngineError::Message(
                 "swap transaction fee exceeds the approved maximum".into(),
             ));
@@ -641,9 +677,12 @@ impl WebWallet {
             &SpendingKeys::from_unified_spending_key(usk),
             OvkPolicy::Sender,
             &proposal,
-            None,
+            expiry,
         )
-        .map_err(|e| map_funds(format!("create send tx: {e}")))?;
+        .map_err(|e| match crate::inputs::is_expiry_conflict(&e) {
+            true => EngineError::ExpiryConflict,
+            false => map_funds(format!("create send tx: {e}")),
+        })?;
 
         let txid = *txids.first();
         let raw = self

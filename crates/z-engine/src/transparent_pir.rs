@@ -333,6 +333,24 @@ impl ProjectionState {
         self.durable = false;
     }
 
+    /// Whether a private lookup knows this coin (wire-order hex id) but has not read all of
+    /// its history up to `scanned`. The scan may have passed a block that spends the coin
+    /// before the lookup added it, so only a complete lookup shows that it is unspent.
+    /// Checking the block that created it proves nothing about later ones.
+    pub fn may_miss_a_spend(&self, txid: &str, index: u32, scanned: u32) -> bool {
+        let key = format!("r:{txid}:{index}");
+        let known = self.records.contains_key(&key)
+            || self.projected_outputs.contains(&key)
+            || self
+                .unverified_outputs
+                .as_ref()
+                .is_some_and(|outputs| outputs.contains(&key));
+        let read = self.complete
+            && !self.projection_invalidated
+            && self.covered_through >= u64::from(scanned);
+        known && !read
+    }
+
     pub fn status(&self) -> serde_json::Value {
         serde_json::json!({ "trust":"publisher-provided-confirmed-history", "spendingEnabled":false,
             "completion":if self.complete && !self.projection_invalidated && self.durable { "complete-for-enrolled-scope" } else if self.complete && !self.projection_invalidated { "checkpoint-pending" } else { "incomplete" },

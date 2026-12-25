@@ -63,6 +63,7 @@ test("built SDK exports immutable strict-transport capability evidence", () => {
     assert.equal(SDK_TRANSPORT_CAPABILITIES.enhanceV9, true);
     assert.equal(SDK_TRANSPORT_CAPABILITIES.submitContext, true);
     assert.equal(SDK_TRANSPORT_CAPABILITIES.transparentSendBeforeSubmit, true);
+    assert.equal(SDK_TRANSPORT_CAPABILITIES.paymentInputs, true);
     assert.equal(Object.isFrozen(SDK_TRANSPORT_CAPABILITIES), true);
   `], {cwd:join(root,"sdk"),env:{PATH:process.env.PATH??""},stdio:"pipe"});
 });

@@ -376,6 +376,7 @@ test("a pending broadcast's txid is a typed WalletError field; another tab's sav
 
 test("WalletError maps known engine strings and leaves unknown intact", () => {
   assert.equal(classifyWalletError("insufficient funds"), "insufficient_funds");
+  assert.equal(classifyWalletError("expiry_conflict: this payment shares its expiry with other wallets"), "expiry_conflict");
   assert.equal(classifyWalletError("propose_transfer: Insufficient funds"), "insufficient_funds");
   assert.equal(classifyWalletError("sync required before this operation"), "sync_required");
   assert.equal(classifyWalletError("propose_transfer: Must scan blocks first"), "sync_required");

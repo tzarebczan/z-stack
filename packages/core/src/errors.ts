@@ -15,6 +15,7 @@ export type WalletErrorCode =
   | "no_account"
   | "sync_required"
   | "insufficient_funds"
+  | "expiry_conflict"
   | "missing_params"
   | "seed_mismatch"
   | "seed_locked"
@@ -68,6 +69,7 @@ export const WALLET_ERROR_MESSAGES: Record<WalletErrorCode, string> = {
   no_account: "This wallet has no account yet.",
   sync_required: "Sync the wallet before sending.",
   insufficient_funds: "Not enough shielded funds for this send (including the fee).",
+  expiry_conflict: "This payment cannot use a shorter expiry at this block. Nothing was sent. Try again at the next block.",
   missing_params: "Required proving parameters are unavailable. Check the wallet setup.",
   seed_mismatch: "This recovery phrase does not match your wallet.",
   seed_locked: "Unlock spending to send or shield funds.",
@@ -169,6 +171,7 @@ export function classifyWalletError(message: string): WalletErrorCode {
   const lower = m.toLowerCase();
 
   if (lower === "sync cancelled") return "cancelled";
+  if (lower.includes("expiry_conflict:")) return "expiry_conflict";
   if (lower.startsWith("invalid diversifier index")) return "invalid_diversifier_index";
 
   if (lower.includes("invalid recovery phrase:") || lower.includes("invalid mnemonic:")) return "invalid_recovery_phrase";

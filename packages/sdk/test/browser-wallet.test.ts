@@ -852,6 +852,21 @@ for (const unlockPolicy of ["each-spend", "session"] as const) for (const { sign
   });
 }
 
+test("a hardware payment whose inputs cannot be read is not sent when the caller needs them", async t => {
+  const f = fixture(t);
+  let submissions = 0, hooks = 0;
+  const wallet = await f.open({ server: { kind: "fixture", label: "offline", tip: async () => 10,
+    blocks: async () => new Uint8Array(), submit: async () => { submissions++; return txid; } } });
+  await wallet.create({ birthday: 1 });
+  const signer = keystoneSigner(async bytes => bytes);
+  const beforeSubmit = async () => { hooks++; };
+  await assert.rejects(wallet.send("fixture", "0.00005", undefined, { signer, beforeSubmit, requirePayment: true }), /nothing was broadcast/);
+  assert.deepEqual([submissions, hooks], [0, 0]);
+  assert.equal((await wallet.getWallet()).balance?.totalAvailable, 10);
+  await wallet.send("fixture", "0.00005", undefined, { signer, beforeSubmit });
+  assert.deepEqual([submissions, hooks], [1, 1]);
+});
+
 test("load hydrates another tab's saved generation and drops the old spending seed", async t => {
   const f=fixture(t), wallet=await f.open({unlockPolicy:"session"});
   const created=await wallet.create({birthday:1});await wallet.unlock(words);

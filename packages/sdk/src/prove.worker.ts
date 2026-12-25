@@ -1,5 +1,6 @@
 /// ST wasm prove worker — keeps the UI thread free during orchard proving / keygen.
 
+import { expiryArgument } from "./payment-inputs";
 import { minimumConfirmations } from "./confirmation-policy";
 import { allowMissingBuiltWasm, verifyWasmAt } from "./integrity";
 
@@ -24,6 +25,7 @@ type Req = {
   amountZec?: string;
   maxFeeZat?: string;
   minConfirmations?: number;
+  expiryBlocks?: number;
   memo?: string;
   thresholdZat?: number;
 };
@@ -90,6 +92,7 @@ async function handle(msg: Req): Promise<void> {
     try {
       const minConfirmations = minimumConfirmations(msg.minConfirmations);
       if (minConfirmations !== undefined && (msg.kind !== "send" || typeof w.balanceWithConfirmations !== "function")) throw new Error("this wasm build cannot enforce confirmation policies for this payment");
+      const expiry = expiryArgument(msg.expiryBlocks);
       if (msg.kind === "sendTex") {
         const proveTex = (w as unknown as { proveTexSend?: (m: string, to: string, amt: string, maxFee?: string) => string }).proveTexSend;
         if (typeof proveTex !== "function") throw new Error("this wasm build cannot prove ZIP-320 TEX sends");
@@ -103,9 +106,9 @@ async function handle(msg: Req): Promise<void> {
       }
       const out: { hex?: string; txid?: string } = JSON.parse(
         msg.kind === "send"
-          ? w.proveSend(msg.mnemonic ?? "", msg.to ?? "", msg.amountZec ?? "0", msg.memo, msg.maxFeeZat, minConfirmations)
+          ? w.proveSend(msg.mnemonic ?? "", msg.to ?? "", msg.amountZec ?? "0", msg.memo, msg.maxFeeZat, minConfirmations, ...expiry)
           : msg.kind === "sendTransparent"
-            ? w.proveTransparentSend(msg.mnemonic ?? "", msg.to ?? "", msg.amountZec ?? "0", msg.maxFeeZat)
+            ? w.proveTransparentSend(msg.mnemonic ?? "", msg.to ?? "", msg.amountZec ?? "0", msg.maxFeeZat, ...expiry)
           : msg.kind === "sendTransparentFunded"
             ? w.proveSendTransparentFunded(msg.mnemonic ?? "", msg.to ?? "", msg.amountZec ?? "0", msg.memo)
           : w.proveShield(msg.mnemonic ?? "", msg.thresholdZat ?? 100_000),

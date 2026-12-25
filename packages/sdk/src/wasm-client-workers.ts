@@ -162,6 +162,7 @@ export function proveInWorker(req: Omit<ProveResult, "hex" | "txid" | "steps" | 
   amountZec?: string;
   maxFeeZat?: string;
   minConfirmations?: number;
+  expiryBlocks?: number;
   memo?: string;
   thresholdZat?: number;
 }): Promise<ProveResult> {

@@ -81,7 +81,33 @@ export type HardwareSendOptions = {
    * Browser only: await a durable receipt after reservation and before submission.
    * Reject before an atomic commit; resolve after it, even if cancellation raced it.
    */
-  beforeSubmit?: (receipt: { txid: string; txids?: string[] }, signal: AbortSignal) => Promise<void>;
+  beforeSubmit?: (receipt: SubmitReceipt, signal: AbortSignal) => Promise<void>;
+  /**
+   * Browser only: `beforeSubmit` needs `receipt.payment`. If the engine cannot read it, or the
+   * payment takes two transactions, nothing is sent and the inputs are free again.
+   */
+  requirePayment?: boolean;
+};
+
+/** What `beforeSubmit` may save before the payment is sent. */
+export type SubmitReceipt = {
+  txid: string;
+  txids?: string[];
+  /** Absent for a two-step send, and if the engine cannot tell. See `requirePayment`. */
+  payment?: PaymentInputs;
+};
+
+/** Of a signed payment, as it was built. */
+export type PaymentInputs = {
+  /** Integer zatoshis. */
+  feeZat: string;
+  /** The last block that may contain it. */
+  expiryHeight: number;
+  /**
+   * Names of the notes and coins that it spends, for `wallet.inputsSpent`. They identify the
+   * payment on the chain: store them only on this device, never log them.
+   */
+  inputs: string[];
 };
 
 /** The error a signer rejects with when the user cancels (code `hardware_cancelled`). */

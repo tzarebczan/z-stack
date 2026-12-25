@@ -30,6 +30,8 @@ export const SDK_TRANSPORT_CAPABILITIES = Object.freeze({
   pendingSubmissionRetry: true,
   /** Transparent outputs await the same durable application receipt as shielded sends. */
   transparentSendBeforeSubmit: true,
+  /** `beforeSubmit` names what the payment spends, `inputsSpent` looks it up, and `expiryBlocks` shortens its life. */
+  paymentInputs: true,
   /** PQ coins are found through `pqBlocks`; no address is ever sent. */
   pqBlocks: true,
 });

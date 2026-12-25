@@ -12,6 +12,7 @@ import {
 } from "@z-stack/core";
 import type { BirthdayInput, ChainTip, CreationResult, EngineHealth, WaitOpts } from "./engine";
 import { confirmationBalance, minimumConfirmations } from "./confirmation-policy";
+import { expiryBlocks, parseInputsSpent } from "./payment-inputs";
 import { balanceEvent, createEventBus } from "./events";
 import { observeWasmRuntime, wasmRuntime } from "./runtime";
 import type { WalletEventHandler } from "./events";
@@ -745,6 +746,7 @@ export function createWasmClient(
     },
     send: async (to, amountZec, memo, sendOpts) => {
       const minConfirmations = minimumConfirmations(sendOpts?.minConfirmations);
+      const blocks = expiryBlocks(sendOpts?.expiryBlocks);
       if (!currentSession() && !(await loadIfNeeded())) throw new Error("no wasm wallet");
       const operation = sessionOperation!;
       const source = session!;
@@ -755,6 +757,8 @@ export function createWasmClient(
       const maxFeeZat = sendOpts?.maxFeeZat;
       if (maxFeeZat !== undefined && (!/^(0|[1-9]\d{0,15})$/.test(maxFeeZat) || BigInt(maxFeeZat) > 2_100_000_000_000_000n)) throw new Error("invalid maximum fee in zatoshis");
       if (maxFeeZat !== undefined && (sendOpts?.signer || (await snap()).hardware)) throw new Error("fee-capped sends currently require a software wallet");
+      if (blocks !== undefined && (sendOpts?.signer || (await snap()).hardware))
+        throw new WalletError("hardware_unsupported", "A shorter expiry currently requires a software wallet.");
       if (minConfirmations !== undefined) {
         if (sendOpts?.signer || (await snap()).hardware) throw new WalletError("hardware_unsupported", "Confirmation policies currently require a software wallet.");
         await source.balanceWithConfirmations(minConfirmations);
@@ -767,8 +771,8 @@ export function createWasmClient(
         if ((await snap()).hardware) {
           throw new Error("this wallet signs on its hardware wallet: pass { signer } to send");
         }
-        txid = await proveAndSubmit("send", requireSeed("send"), { to: dest, amountZec, memo, maxFeeZat, minConfirmations },
-          () => !sendOpts?.signal?.aborted && (sendOpts?.beforeBroadcast?.() ?? true), sendOpts?.beforeSubmit);
+        txid = await proveAndSubmit("send", requireSeed("send"), { to: dest, amountZec, memo, maxFeeZat, minConfirmations, ...(blocks === undefined ? {} : { expiryBlocks: blocks }) },
+          () => !sendOpts?.signal?.aborted && (sendOpts?.beforeBroadcast?.() ?? true), sendOpts?.beforeSubmit, sendOpts?.requirePayment);
       }
       return finishSpend(txid, operation, source);
     },
@@ -777,6 +781,7 @@ export function createWasmClient(
     sendTransparent: async (to, amountZec, options) => {
       const maxFeeZat = options?.maxFeeZat;
       const beforeBroadcast = options?.beforeBroadcast;
+      const blocks = expiryBlocks(options?.expiryBlocks);
       if (maxFeeZat !== undefined && (!/^(0|[1-9]\d{0,15})$/.test(maxFeeZat) || BigInt(maxFeeZat) > 2_100_000_000_000_000n)) {
         throw new Error("invalid maximum fee in zatoshis");
       }
@@ -787,7 +792,7 @@ export function createWasmClient(
       const seed = requireSeed("send a transparent swap deposit");
       const txid = await runtime.withOriginSpendLock(() => {
         assertSource(operation, source);
-        return proveAndSubmitHere("sendTransparent", seed, { to: to.trim(), amountZec, maxFeeZat }, beforeBroadcast, options?.beforeSubmit);
+        return proveAndSubmitHere("sendTransparent", seed, { to: to.trim(), amountZec, maxFeeZat, ...(blocks === undefined ? {} : { expiryBlocks: blocks }) }, beforeBroadcast, options?.beforeSubmit, options?.requirePayment);
       });
       return finishSpend(txid, operation, source);
     },
@@ -1453,6 +1458,16 @@ export function createWasmClient(
       const removed = await session!.abandon(id);
       if (removed) await persist();
       return removed;
+    },
+    inputsSpent: async (inputs) => {
+      if (rescanning) throw new WalletError("busy", "rescan is in progress");
+      if (!currentSession() && !(await loadIfNeeded())) throw new WalletError("not_found", "no wasm wallet");
+      const operation = sessionOperation!;
+      const source = session!;
+      const json = await source.inputsSpent?.(JSON.stringify(inputs));
+      assertSource(operation, source);
+      if (json === undefined) throw new Error("this wasm build cannot tell what a payment spends");
+      return parseInputsSpent(JSON.parse(json), inputs.length);
     },
     pending: (limit = 50) => loadHistory(limit, { status: "pending" }),
     tip: async () => {

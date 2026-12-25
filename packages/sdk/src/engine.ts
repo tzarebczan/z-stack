@@ -18,6 +18,7 @@ import {
 import { balanceEvent, createEventBus, type EventBus, type WalletEventHandler, type WalletEventName } from "./events";
 import type { HardwareAccount, HardwareSendOptions } from "./hardware";
 import { minimumConfirmations } from "./confirmation-policy";
+import { parseInputsSpent } from "./payment-inputs";
 import { explainBridgeAuthError, splitProxyAuth, transportFetchOptions } from "./lwd";
 
 export type { BalanceEvent, SyncEvent, WalletEventHandler, WalletEventMap, WalletEventName } from "./events";
@@ -138,6 +139,35 @@ export type SendOptions = Partial<HardwareSendOptions> & {
   maxFeeZat?: string;
   /** Browser software wallets only. Integer 1..4294967295; omitted uses the engine default. */
   minConfirmations?: number;
+  /** Browser software wallets only, for `send` to one plain address and `sendTransparent`. It may be mined in
+   * at most this many blocks after the scanned height: an integer from 20 to 120. Omitted uses the network's
+   * default, 120. Rejects with `expiry_conflict` for a canonical ZIP 318 pool crossing, whose expiry is shared
+   * by all wallets: nothing was reserved or sent, and one block later the same payment works. */
+  expiryBlocks?: number;
+};
+
+/** See {@link EngineClient.inputsSpent}. */
+export type InputsSpent = {
+  /** Every block up to here was read. */
+  height: number;
+  /**
+   * In the order asked. `true`: a block that this wallet read, and that is still in its chain,
+   * spends it. `null`: this wallet cannot tell, also if only a server says that it was spent.
+   * Never treat that as unspent.
+   *
+   * Native wallets never answer `true`, return `null` for every transparent coin, and return
+   * `null` for a shielded note while any stored spending transaction of it exists (mined or
+   * unmined, including a refused payment until it is no longer stored). Do not wait on native
+   * for `true` or for `false` while a spending payment is stored, and do not delete stored
+   * payments to force `false`.
+   */
+  spent: Array<boolean | null>;
+  /**
+   * In the order asked: the transaction (display-order ID) in that block. `null` where `spent`
+   * is not `true` (always `null` on native wallets). The block can still be undone: compare
+   * its height with `height`.
+   */
+  spentBy: Array<{ txid: string; height: number } | null>;
 };
 
 /** Browser shielding cancellation. Once submission starts, preserve its outcome. */
@@ -181,7 +211,7 @@ export type EngineClient = {
   /** Explicit reviewed swap output. Bare network-correct P2PKH/P2SH only, shielded inputs.
    * No URI/memo/multipay; WASM software wallets only. Exposes recipient and amount. */
   /** Explicit public swap output from shielded notes. Optional maximum fee is an exact integer zatoshi string. */
-  sendTransparent: (to: string, amountZec: string, options?: Pick<SendOptions, "maxFeeZat" | "beforeBroadcast" | "beforeSubmit">) => Promise<SpendResult>;
+  sendTransparent: (to: string, amountZec: string, options?: Pick<SendOptions, "maxFeeZat" | "expiryBlocks" | "beforeBroadcast" | "beforeSubmit" | "requirePayment">) => Promise<SpendResult>;
   estimateTransparentFee: (to: string, amountZec: string) => Promise<FeeEstimate>;
   /** Runtime support only; spending still requires the matching seed and spendable notes. */
   supportsTransparentSend: () => Promise<boolean>;
@@ -253,6 +283,15 @@ export type EngineClient = {
    * Returns false when the wallet has no such transaction.
    */
   abandonExpired: (txid: string) => Promise<boolean>;
+  /**
+   * Whether a scanned block spends each of these inputs, named by `beforeSubmit`'s receipt. Asks no
+   * server. For a payment that this wallet no longer lists, because the network refused it or
+   * the user removed it: it was not mined if every input is `false` at least 1,000 blocks past
+   * its expiry, or if a transaction at least that deep, other than the payment, spends one. A
+   * server that leaves out spends also leads to `false`: never use it against a payment that
+   * the wallet lists as mined.
+   */
+  inputsSpent: (inputs: readonly string[]) => Promise<InputsSpent>;
   /** Unmined rows that have not expired (`status=pending`). */
   pending: (limit?: number) => Promise<HistoryEntry[]>;
   tip: () => Promise<ChainTip>;
@@ -370,7 +409,7 @@ export function createEngineClient(baseUrl: string, opts?: EngineClientOpts): En
       if (sendOpts?.signer) {
         return Promise.reject(new WalletError("hardware_unsupported", "hardware wallets need the browser engine (createWallet)"));
       }
-      if (sendOpts?.signal || sendOpts?.beforeBroadcast || sendOpts?.beforeSubmit || sendOpts?.onStage || sendOpts?.maxFeeZat !== undefined) {
+      if (sendOpts?.signal || sendOpts?.beforeBroadcast || sendOpts?.beforeSubmit || sendOpts?.onStage || sendOpts?.maxFeeZat !== undefined || sendOpts?.expiryBlocks !== undefined || sendOpts?.requirePayment) {
         return Promise.reject(new WalletError("unknown", "Send review and cancellation hooks require the browser engine."));
       }
       const dest = to.trim();
@@ -524,6 +563,8 @@ export function createEngineClient(baseUrl: string, opts?: EngineClientOpts): En
         throw err;
       }
     },
+    inputsSpent: async (inputs) => parseInputsSpent(
+      await call<unknown>("/inputs/spent", { method: "POST", body: JSON.stringify({ inputs }) }), inputs.length),
     abandonExpired: async (txid) => {
       const id = txid.trim();
       if (!/^[0-9a-fA-F]{64}$/.test(id)) {

@@ -1102,6 +1102,7 @@ impl WebWallet {
                     address: enc,
                     spent: false,
                     spent_in: None,
+                    scanned_spend: None,
                 });
                 self.credit_transparent_receipt(&txid, idx, u64::from(out.value()), Some(0), false);
                 found += 1;

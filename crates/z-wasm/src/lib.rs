@@ -6,6 +6,7 @@
 
 use wasm_bindgen::prelude::*;
 use z_engine::keys::{self, AccountKeys};
+use z_engine::web::{parse_input_names, SendLimits};
 use z_engine::{crypto_smoke, LightServer, Network};
 
 /// Rayon thread pool for trial-decrypt / proving. Requires the `multicore` feature
@@ -780,6 +781,7 @@ impl WasmWallet {
         to: &str,
         amount_zec: &str,
         max_fee_zat: Option<String>,
+        expiry_blocks: Option<u32>,
     ) -> Result<String, JsValue> {
         let max_fee = max_fee_zat
             .as_deref()
@@ -799,7 +801,16 @@ impl WasmWallet {
             .transpose()?;
         let raw = self
             .inner
-            .prove_transparent_send(mnemonic, to, amount_zec, max_fee)
+            .prove_transparent_send_limited(
+                mnemonic,
+                to,
+                amount_zec,
+                SendLimits {
+                    max_fee_zat: max_fee,
+                    expiry_blocks,
+                    ..Default::default()
+                },
+            )
             .map_err(js_err)?;
         let txid = self.inner.raw_txid(&raw).map_err(js_err)?;
         Ok(serde_json::json!({ "txid": txid, "hex": z_engine::web::to_hex(&raw) }).to_string())
@@ -887,6 +898,7 @@ impl WasmWallet {
         memo: Option<String>,
         max_fee_zat: Option<String>,
         min_confirmations: Option<u32>,
+        expiry_blocks: Option<u32>,
     ) -> Result<String, JsValue> {
         let max_fee = max_fee_zat
             .as_deref()
@@ -896,7 +908,16 @@ impl WasmWallet {
                     .map_err(|_| js_err("invalid maximum fee"))
             })
             .transpose()?;
+        let limits = SendLimits {
+            max_fee_zat: max_fee,
+            confirmations: min_confirmations,
+            expiry_blocks,
+        };
         let raw = match min_confirmations {
+            _ if expiry_blocks.is_some() => {
+                self.inner
+                    .prove_send_limited(mnemonic, to, amount_zec, memo.as_deref(), limits)
+            }
             Some(min) => self.inner.prove_send_with_confirmations(
                 mnemonic,
                 to,
@@ -1086,6 +1107,23 @@ impl WasmWallet {
     #[wasm_bindgen(js_name = pendingSubmissions)]
     pub fn pending_submissions(&self) -> Result<String, JsValue> {
         serde_json::to_string(&self.inner.pending_submissions()).map_err(js_err)
+    }
+
+    /// `{ feeZat, expiryHeight, inputs }` of a signed, unmined payment. `inputs` names the
+    /// notes and outpoints it spends: keep them out of logs and URLs.
+    #[wasm_bindgen(js_name = paymentInputs)]
+    pub fn payment_inputs(&self, txid: &str) -> Result<String, JsValue> {
+        let inputs = self.inner.payment_inputs(txid).map_err(js_err)?;
+        serde_json::to_string(&inputs).map_err(js_err)
+    }
+
+    /// Whether a scanned block spends each of these inputs (a JSON array of names from
+    /// `paymentInputs`). Returns `{ height, spent }`; null means that this wallet cannot tell.
+    #[wasm_bindgen(js_name = inputsSpent)]
+    pub fn inputs_spent(&self, names_json: &str) -> Result<String, JsValue> {
+        let names = parse_input_names(names_json).map_err(js_err)?;
+        let answer = self.inner.inputs_spent(&names).map_err(js_err)?;
+        serde_json::to_string(&answer).map_err(js_err)
     }
 
     #[wasm_bindgen(js_name = abandon)]

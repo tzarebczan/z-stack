@@ -573,3 +573,18 @@ test("strict cold scan downloads blocks while optional subtree roots are still p
     await Promise.race([blockReady, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("optional roots delayed first block request")), 500))]);
   } finally { releaseRoots(); await syncing; }
 });
+
+test("real WASM knows what a payment spends, shortens its life, and tells unknown from unspent", async () => {
+  assert.ok(existsSync(gen), "build the production WASM engine before this test");
+  await initialize({ wasmModule: readFileSync(gen), prewarmProvingKey: false, prewarmProveWorker: false });
+  const { requireBindings } = await import("../src/wasm-client-runtime.ts");
+  const Wallet = requireBindings().WasmWallet;
+  const w = Wallet.create("regtest", REGTEST_FAUCET_MNEMONIC, 1, 0);
+  try {
+    const unknown = [`orchard:${"ab".repeat(32)}`, `transparent:${"ab".repeat(32)}:0`];
+    assert.deepEqual(JSON.parse(w.inputsSpent!(JSON.stringify(unknown))).spent, [null, null]);
+    for (const bad of ["[]", "{", JSON.stringify(["orchard:abab"])])
+      assert.throws(() => w.inputsSpent!(bad), (error) => /invalid payment input/.test(String(error)) && !String(error).includes("abab"));
+    assert.throws(() => w.paymentInputs!("ab".repeat(32)), /unknown_payment/);
+  } finally { w.free?.(); }
+});

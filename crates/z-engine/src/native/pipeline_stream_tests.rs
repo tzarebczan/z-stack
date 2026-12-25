@@ -861,3 +861,142 @@ fn paged_bridge_ranges_align_after_clipping_and_cover_the_exact_span() {
         }
     }
 }
+
+/// Real scanner and real rewind. The note is received at 1; spenders have no change.
+/// Native answers unspent only when no stored spender exists for the note, so neither an
+/// unmined expiry=0 spender nor a node-ahead status + rewind can produce a wrong false.
+#[test]
+fn native_scan_with_stored_spender_never_reports_unspent() {
+    use crate::inputs::InputPool;
+    use selective_scan::tests::{compact_at, empty_state, pay_orchard, test_ufvk};
+    use zcash_client_backend::data_api::{AccountBirthday, TransactionStatus, WalletWrite};
+
+    for case in [
+        "no stored spender",
+        "ordinary refused payment still stored",
+        "Q expiry 0, reorg, refused P mined instead",
+        "node says Q at 14, P read at 9, rewind to 12",
+    ] {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("cache.sqlite");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        rusqlite::vtab::array::load_module(&conn).unwrap();
+        let mut db = zcash_client_sqlite::WalletDb::from_connection(
+            conn,
+            ZNetwork::Regtest,
+            zcash_client_sqlite::util::SystemClock,
+            rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        )
+        .with_transparent_ledger_mode(
+            zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public,
+        );
+        zcash_client_sqlite::wallet::init::init_wallet_db(&mut db, None).unwrap();
+        db.create_account(
+            "r",
+            &secrecy::SecretVec::new(vec![7; 32]),
+            &AccountBirthday::from_parts(empty_state(0), None),
+            None,
+        )
+        .unwrap();
+        db.update_chain_tip(40.into()).unwrap();
+
+        let mut receive: Vec<_> = (1..=8).map(compact_at).collect();
+        pay_orchard(&mut receive[0], &test_ufvk(7));
+        crate::scan::ensure_compact_chain_metadata(&mut receive, 0, 0, 0);
+        let mut off = NativeOffload::new(0, 0, 0);
+        let (_, state) = selective_scan::scan_batch(
+            ZNetwork::Regtest,
+            &mut db,
+            &empty_state(0),
+            1.into(),
+            &receive,
+            &mut off,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        selective_scan::flush_remaining(&mut db, &mut off).unwrap();
+
+        let sql = rusqlite::Connection::open(&path).unwrap();
+        let nf: [u8; 32] = sql
+            .query_row("SELECT nf FROM orchard_received_notes", [], |r| r.get(0))
+            .unwrap();
+        let block_with = |id: u8| {
+            let mut b: Vec<_> = (9..=16).map(compact_at).collect();
+            pay_orchard(&mut b[0], &test_ufvk(8));
+            b[0].vtx[0].actions[0].nullifier = nf.to_vec();
+            b[0].vtx[0].txid = vec![id; 32];
+            b
+        };
+        let scan = |db: &mut super::super::wallet::SyncDb, blocks: &[CompactBlock]| {
+            let mut off = NativeOffload::new(0, 0, 0);
+            let r = selective_scan::scan_batch(
+                ZNetwork::Regtest,
+                db,
+                &state,
+                9.into(),
+                blocks,
+                &mut off,
+                None,
+            )
+            .unwrap();
+            assert!(r.is_ok());
+            selective_scan::flush_remaining(db, &mut off).unwrap();
+        };
+        let pending = |id: u8, expiry: u32| {
+            sql.execute(
+                "INSERT INTO transactions (txid,created,raw,expiry_height,min_observed_height)
+                 VALUES (?1,'2026-12-24',x'00',?2,1)",
+                rusqlite::params![[id; 32].as_slice(), expiry],
+            )
+            .unwrap();
+            sql.execute(
+                "INSERT INTO orchard_received_note_spends (orchard_received_note_id,transaction_id)
+                 SELECT n.id,t.id_tx FROM orchard_received_notes n, transactions t WHERE t.txid=?1",
+                [[id; 32].as_slice()],
+            )
+            .unwrap();
+        };
+        let unspent = |at: u32| {
+            super::super::wallet::inputs::note_unspent(&sql, InputPool::Orchard, &nf, at).unwrap()
+        };
+
+        match case {
+            "no stored spender" => {
+                assert!(unspent(8), "{case}");
+            }
+            "ordinary refused payment still stored" => {
+                pending(8, 40);
+                assert!(!unspent(8), "{case}");
+            }
+            "Q expiry 0, reorg, refused P mined instead" => {
+                scan(&mut db, &block_with(9));
+                // What enhancement stores from a full transaction with expiry_height = 0.
+                sql.execute(
+                    "UPDATE transactions SET expiry_height=0 WHERE txid=?1",
+                    [[9u8; 32].as_slice()],
+                )
+                .unwrap();
+                db.truncate_to_height(8.into()).unwrap();
+                pending(8, 40);
+                assert!(!unspent(8), "{case} after reorg");
+                scan(&mut db, &block_with(8));
+                assert!(!unspent(16), "{case} after P mined at 9");
+            }
+            "node says Q at 14, P read at 9, rewind to 12" => {
+                pending(8, 40);
+                pending(9, 40);
+                db.set_transaction_status(
+                    zcash_protocol::TxId::from_bytes([9; 32]),
+                    TransactionStatus::Mined(14.into()),
+                )
+                .unwrap();
+                scan(&mut db, &block_with(8));
+                assert!(!unspent(16), "{case} after P read at 9");
+                db.truncate_to_height(12.into()).unwrap();
+                assert!(!unspent(12), "{case} after rewind to 12");
+            }
+            _ => unreachable!(),
+        }
+    }
+}
