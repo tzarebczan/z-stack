@@ -574,6 +574,70 @@ impl<F: FftField> EvaluationDomain<F> {
     ) -> Result<DensePolynomial<F>> {
         let n = self.size();
         let doubled = Self::new(2 * n).ok_or_else(|| anyhow!("The field has no domain of size {}", 2 * n))?;
+
+        // [z-stack] Zero-bit-reversal fused coset product + IFFT eliminates 3 bit-reversals, 2 pack/unpack passes,
+        // and 3 separate scaling passes per call.
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        if super::wasm32::is_vectorized::<F, F>(n) {
+            let mut a_evals = a.into_owned().coeffs;
+            a_evals.resize(n, F::zero());
+
+            let b_buf: Vec<F>;
+            let b_slice: &[F] = if b.coeffs.len() == n {
+                &b.coeffs
+            } else {
+                let mut v = b.into_owned().coeffs;
+                v.resize(n, F::zero());
+                b_buf = v;
+                &b_buf
+            };
+
+            let half_scale = F::half() * scale;
+            super::wasm32::coset_product_ifft(
+                &mut a_evals,
+                b_slice,
+                self.group_gen,
+                doubled.group_gen,
+                doubled.group_gen_inv,
+                self.size_inv * half_scale,
+            );
+            super::wasm32::sub_scaled(&mut a_evals, &c.coeffs, half_scale);
+            ensure!(a_evals[n - 1].is_zero(), "The product does not agree with `c` on the domain");
+            return Ok(DensePolynomial::from_coefficients_vec(a_evals));
+        }
+
+        // [z-stack] Zero-bit-reversal fused coset product + IFFT for native Fr (cache-blocked radix-4).
+        #[cfg(not(target_arch = "wasm32"))]
+        if super::fast_ntt::is_fast_fr::<F, F>(n) {
+            let mut a_evals = a.into_owned().coeffs;
+            a_evals.resize(n, F::zero());
+
+            let b_buf: Vec<F>;
+            let b_slice: &[F] = if b.coeffs.len() == n {
+                &b.coeffs
+            } else {
+                let mut v = b.into_owned().coeffs;
+                v.resize(n, F::zero());
+                b_buf = v;
+                &b_buf
+            };
+
+            let half_scale = F::half() * scale;
+            super::fast_ntt::coset_product_ifft(
+                &mut a_evals,
+                b_slice,
+                self.group_gen,
+                doubled.group_gen,
+                doubled.group_gen_inv,
+                self.size_inv * half_scale,
+            );
+            cfg_iter_mut!(a_evals, 1_000)
+                .enumerate()
+                .for_each(|(i, x)| *x = c.coeffs.get(i).copied().unwrap_or_default() * half_scale - *x);
+            ensure!(a_evals[n - 1].is_zero(), "The product does not agree with `c` on the domain");
+            return Ok(DensePolynomial::from_coefficients_vec(a_evals));
+        }
+
         let twisted_evals = |poly: Cow<'_, DensePolynomial<F>>| {
             let mut evals = poly.into_owned().coeffs;
             evals.resize(n, F::zero());
@@ -679,6 +743,10 @@ impl<F: FftField> EvaluationDomain<F> {
         if is_vectorized::<T, F>(x_s.len()) {
             return super::wasm32::transform(x_s, self.group_gen, None);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if (ord == FFTOrder::II || ord == FFTOrder::IO) && super::fast_ntt::is_fast_fr::<T, F>(x_s.len()) {
+            return super::fast_ntt::fft_fr(x_s, self.group_gen, ord == FFTOrder::II);
+        }
 
         use FFTOrder::*;
         let pc = pre_comp.precomputation_for_subdomain(self).unwrap();
@@ -709,6 +777,10 @@ impl<F: FftField> EvaluationDomain<F> {
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         if is_vectorized::<T, F>(x_s.len()) {
             return super::wasm32::transform(x_s, self.group_gen, Some(self.size_inv));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if (ord == FFTOrder::II || ord == FFTOrder::OI) && super::fast_ntt::is_fast_fr::<T, F>(x_s.len()) {
+            return super::fast_ntt::ifft_fr(x_s, self.group_gen, self.size_inv, ord == FFTOrder::II);
         }
         self.ifft_helper_in_place_with_pc(x_s, ord, pre_comp);
         cfg_iter_mut!(x_s, 1_000).for_each(|val| *val *= self.size_inv);

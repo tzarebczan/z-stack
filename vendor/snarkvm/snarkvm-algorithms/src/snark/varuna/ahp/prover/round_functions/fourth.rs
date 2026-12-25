@@ -94,21 +94,31 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
             let k_domains = [state_i.non_zero_a_domain, state_i.non_zero_b_domain, state_i.non_zero_c_domain];
             let ariths = [&circuit.a_arith, &circuit.b_arith, &circuit.c_arith];
             let id = circuit.id;
+            // [z-stack] Compute row/column domain element tables once per circuit instead of three times.
+            let shared_domains = if ariths.iter().any(|a| a.row.evaluations.is_empty()) {
+                Some(std::sync::Arc::new((
+                    crate::snark::varuna::matrices::domain_elements_in_parallel(&state_i.constraint_domain),
+                    crate::snark::varuna::matrices::domain_elements_in_parallel(&state_i.variable_domain),
+                )))
+            } else {
+                None
+            };
 
             for (matrix, (matrix_label, non_zero_domain, arith)) in
                 itertools::izip!(matrix_labels, k_domains, ariths).enumerate()
             {
+                let shared_domains = shared_domains.clone();
                 pool.add_job(move || {
-                    // [z-stack] Evaluations that the circuit does not hold live as long as their job.
-                    let own;
+                    // [z-stack] Evaluations that the circuit does not hold live as long as their job and are owned
+                    // so `row_col_val` can be transformed in place without an 8 MB clone per matrix.
                     let arith = if arith.row.evaluations.is_empty() {
-                        own = match circuit.compute_matrix_evals(matrix) {
-                            Ok(evals) => evals,
+                        let (rows, columns) = shared_domains.as_deref().unwrap();
+                        match circuit.compute_matrix_evals_with_domains(matrix, rows, columns) {
+                            Ok(evals) => Cow::Owned(evals),
                             Err(error) => return (circuit, Err(error)),
-                        };
-                        &own
+                        }
                     } else {
-                        arith
+                        Cow::Borrowed(arith)
                     };
                     let result = Self::calculate_matrix_sumcheck_witness(
                         matrix_label,
@@ -165,7 +175,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         constraint_domain: EvaluationDomain<F>,
         variable_domain: EvaluationDomain<F>,
         non_zero_domain: EvaluationDomain<F>,
-        arithmetization: &MatrixEvals<F>,
+        arithmetization: Cow<'_, MatrixEvals<F>>,
         alpha: F,
         beta: F,
         v_R_i_alpha_v_C_i_beta: F,
@@ -173,64 +183,159 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         fft_precomputation: &FFTPrecomputation<F>,
         ifft_precomputation: &IFFTPrecomputation<F>,
     ) -> Result<(Sum<F>, Lhs<F>, Gpoly<F>, Apoly<F>, Bpoly<F>)> {
-        let (row_on_K, col_on_K, row_col_val) =
-            (&arithmetization.row, &arithmetization.col, &arithmetization.row_col_val);
         let R_size_C_size = constraint_domain.size_as_field_element * variable_domain.size_as_field_element;
-
-        // Precompute (alpha - row[i]) * (beta - col[i]) once and reuse for both b_poly
-        // evals and f inverses, saving K redundant field multiplications per
-        // matrix.
-        let cross_products: Vec<F> = row_on_K
-            .evaluations
-            .par_iter()
-            .zip_eq(&col_on_K.evaluations)
-            .map(|(&r, &c)| (alpha - r) * (beta - c))
-            .collect();
-
-        let mut job_pool = snarkvm_utilities::ExecutionPool::with_capacity(2);
-        job_pool.add_job(|| {
-            let a_poly_time = timing_span!("Computing a poly", %label).entered();
-            let a_poly = {
-                let evals = row_col_val.evaluations.par_iter().map(|v| v_R_i_alpha_v_C_i_beta * v).collect();
-                EvaluationsOnDomain::from_vec_and_domain(evals, non_zero_domain)
-                    .interpolate_with_pc(ifft_precomputation)
-            };
-            drop(a_poly_time);
-            a_poly
-        });
-
-        job_pool.add_job(|| {
-            let b_poly_time = timing_span!("Computing b poly", %label).entered();
-            let b_poly = {
-                let evals: Vec<F> = cross_products.par_iter().map(|&cp| R_size_C_size * cp).collect();
-                EvaluationsOnDomain::from_vec_and_domain(evals, non_zero_domain)
-                    .interpolate_with_pc(ifft_precomputation)
-            };
-            drop(b_poly_time);
-            b_poly
-        });
-        let [a_poly, b_poly]: [_; 2] = job_pool.execute_all().try_into().unwrap();
-
-        let f_evals_time = timing_span!("Computing f evals on K", %label).entered();
-        // Move cross_products directly into inverses - no second pass over row/col
-        // needed.
-        let mut inverses = cross_products;
-
         let matrix_sumcheck_constants = v_R_i_alpha_v_C_i_beta * constraint_domain.size_inv * variable_domain.size_inv;
-        batch_inversion_and_mul(&mut inverses, &matrix_sumcheck_constants);
 
-        inverses.par_iter_mut().zip_eq(&row_col_val.evaluations).for_each(|(inv, v)| *inv *= v);
-        let f_evals_on_K = inverses;
+        // [z-stack] Vectorized Fr ops + fused scaled IFFTs + in-place `row_col_val` IFFT (saves 48 MB cloning).
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        let (a_poly, b_poly, f) = if crate::fft::wasm32::is_vectorized::<F, F>(non_zero_domain.size()) {
+            let (mut cross_products, cp_inv_c) = crate::fft::wasm32::cross_products_unscaled(
+                alpha,
+                beta,
+                &arithmetization.row.evaluations,
+                &arithmetization.col.evaluations,
+            );
+            let b_poly = {
+                let _b_poly_time = timing_span!("Computing b poly", %label).entered();
+                let mut coeffs = cross_products.clone();
+                crate::fft::wasm32::transform_coset(
+                    &mut coeffs,
+                    non_zero_domain.group_gen,
+                    None,
+                    Some((non_zero_domain.size_inv * R_size_C_size * cp_inv_c, None)),
+                );
+                DensePolynomial::from_coefficients_vec(coeffs)
+            };
+            let inv_c2 = {
+                let _f_evals_time = timing_span!("Computing f evals on K", %label).entered();
+                let coeff = matrix_sumcheck_constants * cp_inv_c.inverse().unwrap();
+                crate::fft::wasm32::batch_inversion_and_mul(&mut cross_products, coeff);
+                crate::fft::wasm32::mul_assign_unscaled(&mut cross_products, &arithmetization.row_col_val.evaluations)
+            };
+            let f = {
+                let _f_poly_time = timing_span!("Computing f poly", %label).entered();
+                crate::fft::wasm32::transform_coset(
+                    &mut cross_products,
+                    non_zero_domain.group_gen,
+                    None,
+                    Some((non_zero_domain.size_inv * inv_c2, None)),
+                );
+                DensePolynomial::from_coefficients_vec(cross_products)
+            };
+            let a_poly = {
+                let _a_poly_time = timing_span!("Computing a poly", %label).entered();
+                let mut coeffs = match arithmetization {
+                    Cow::Owned(evals) => evals.row_col_val.evaluations,
+                    Cow::Borrowed(evals) => evals.row_col_val.evaluations.clone(),
+                };
+                crate::fft::wasm32::transform_coset(
+                    &mut coeffs,
+                    non_zero_domain.group_gen,
+                    None,
+                    Some((non_zero_domain.size_inv * v_R_i_alpha_v_C_i_beta, None)),
+                );
+                DensePolynomial::from_coefficients_vec(coeffs)
+            };
+            (a_poly, b_poly, f)
+        } else {
+            let (row_on_K, col_on_K, row_col_val) =
+                (&arithmetization.row, &arithmetization.col, &arithmetization.row_col_val);
+            let cross_products: Vec<F> = row_on_K
+                .evaluations
+                .par_iter()
+                .zip_eq(&col_on_K.evaluations)
+                .map(|(&r, &c)| (alpha - r) * (beta - c))
+                .collect();
 
-        drop(f_evals_time);
+            let mut job_pool = snarkvm_utilities::ExecutionPool::with_capacity(2);
+            job_pool.add_job(|| {
+                let a_poly_time = timing_span!("Computing a poly", %label).entered();
+                let a_poly = {
+                    let evals = row_col_val.evaluations.par_iter().map(|v| v_R_i_alpha_v_C_i_beta * v).collect();
+                    EvaluationsOnDomain::from_vec_and_domain(evals, non_zero_domain)
+                        .interpolate_with_pc(ifft_precomputation)
+                };
+                drop(a_poly_time);
+                a_poly
+            });
 
-        let f_poly_time = timing_span!("Computing f poly", %label).entered();
-        // we define f as the rational equation for which we're running the sumcheck
-        // protocol
-        let f = EvaluationsOnDomain::from_vec_and_domain(f_evals_on_K, non_zero_domain)
-            .interpolate_with_pc(ifft_precomputation);
+            job_pool.add_job(|| {
+                let b_poly_time = timing_span!("Computing b poly", %label).entered();
+                let b_poly = {
+                    let evals: Vec<F> = cross_products.par_iter().map(|&cp| R_size_C_size * cp).collect();
+                    EvaluationsOnDomain::from_vec_and_domain(evals, non_zero_domain)
+                        .interpolate_with_pc(ifft_precomputation)
+                };
+                drop(b_poly_time);
+                b_poly
+            });
+            let [a_poly, b_poly]: [_; 2] = job_pool.execute_all().try_into().unwrap();
 
-        drop(f_poly_time);
+            let f_evals_time = timing_span!("Computing f evals on K", %label).entered();
+            let mut inverses = cross_products;
+            batch_inversion_and_mul(&mut inverses, &matrix_sumcheck_constants);
+            inverses.par_iter_mut().zip_eq(&row_col_val.evaluations).for_each(|(inv, v)| *inv *= v);
+            let f_evals_on_K = inverses;
+            drop(f_evals_time);
+
+            let f_poly_time = timing_span!("Computing f poly", %label).entered();
+            let f = EvaluationsOnDomain::from_vec_and_domain(f_evals_on_K, non_zero_domain)
+                .interpolate_with_pc(ifft_precomputation);
+            drop(f_poly_time);
+            (a_poly, b_poly, f)
+        };
+
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        let (a_poly, b_poly, f) = {
+            let (row_on_K, col_on_K, row_col_val) =
+                (&arithmetization.row, &arithmetization.col, &arithmetization.row_col_val);
+            // Precompute (alpha - row[i]) * (beta - col[i]) once and reuse for both b_poly
+            // evals and f inverses, saving K redundant field multiplications per
+            // matrix.
+            let cross_products: Vec<F> = row_on_K
+                .evaluations
+                .par_iter()
+                .zip_eq(&col_on_K.evaluations)
+                .map(|(&r, &c)| (alpha - r) * (beta - c))
+                .collect();
+
+            let mut job_pool = snarkvm_utilities::ExecutionPool::with_capacity(2);
+            job_pool.add_job(|| {
+                let a_poly_time = timing_span!("Computing a poly", %label).entered();
+                let a_poly = {
+                    let evals = row_col_val.evaluations.par_iter().map(|v| v_R_i_alpha_v_C_i_beta * v).collect();
+                    EvaluationsOnDomain::from_vec_and_domain(evals, non_zero_domain)
+                        .interpolate_with_pc(ifft_precomputation)
+                };
+                drop(a_poly_time);
+                a_poly
+            });
+
+            job_pool.add_job(|| {
+                let b_poly_time = timing_span!("Computing b poly", %label).entered();
+                let b_poly = {
+                    let evals: Vec<F> = cross_products.par_iter().map(|&cp| R_size_C_size * cp).collect();
+                    EvaluationsOnDomain::from_vec_and_domain(evals, non_zero_domain)
+                        .interpolate_with_pc(ifft_precomputation)
+                };
+                drop(b_poly_time);
+                b_poly
+            });
+            let [a_poly, b_poly]: [_; 2] = job_pool.execute_all().try_into().unwrap();
+
+            let f_evals_time = timing_span!("Computing f evals on K", %label).entered();
+            let mut inverses = cross_products;
+            batch_inversion_and_mul(&mut inverses, &matrix_sumcheck_constants);
+            inverses.par_iter_mut().zip_eq(&row_col_val.evaluations).for_each(|(inv, v)| *inv *= v);
+            let f_evals_on_K = inverses;
+            drop(f_evals_time);
+
+            let f_poly_time = timing_span!("Computing f poly", %label).entered();
+            let f = EvaluationsOnDomain::from_vec_and_domain(f_evals_on_K, non_zero_domain)
+                .interpolate_with_pc(ifft_precomputation);
+            drop(f_poly_time);
+            (a_poly, b_poly, f)
+        };
         let g = DensePolynomial::from_coefficients_slice(&f.coeffs[1..]);
         let f_at_zero = f.coeffs[0];
         // `b * f = a` on the domain for any `alpha` and `beta`: where

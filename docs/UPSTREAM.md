@@ -169,31 +169,35 @@ vendored tree without updating its reproducible patch.
 
 ## Aleo prover
 
-`crates/aleo-prover` is a workspace of its own on snarkVM **5.1.0**. Two of its crates are patched under
+`crates/aleo-prover` is a workspace of its own on snarkVM **5.1.0**. Four of its crates are patched under
 `vendor/snarkvm/`, with diffs and baseline hashes under `patches/snarkvm/`; `pnpm check:patches` covers them like the
 Zakura crates. Baseline: published 5.1.0 archives from `ProvableHQ/snarkVM` at
 `bb9b59b564ab7da133800a279868e0a9f9529650`.
 
 | Package | Changed code | Purpose |
 | --- | --- | --- |
-| `snarkvm-fields` | `fp_256.rs`, `fp_384.rs`, `wasm32.rs`, `lib.rs` | wasm32 Montgomery multiplication with 64-bit products |
-| `snarkvm-algorithms` | `msm/variable_base`, `fft/{domain,mod,wasm32}.rs` | hands large multi-scalar multiplications and transforms to `aleo-accel` on wasm32 |
-| `snarkvm-algorithms` | `fft/{domain,polynomial/multiplier}.rs`, `ahp/{matrices,indexer,prover}` | scales inverse transforms, multiplies pointwise and evaluates matrices in parallel, and skips assignments that only the first Varuna version needs |
-| `snarkvm-algorithms` | `ahp/prover/{state,round_functions/{first,prepare_third,third}}.rs`, `snark/varuna/varuna.rs` | sums the three matrices of the third round directly and combines them before multiplying, with fewer transforms and the same proofs, and accepts zero polynomials there, which only occur without hiding |
+| `snarkvm-fields` | `fp_256.rs`, `fp_384.rs`, `wasm32.rs`, `aarch64/{mod,fp384}.rs`, `lib.rs` | wasm32 Montgomery multiplication with 64-bit products and fast `to_bigint()`; hand-tuned AArch64 inline-assembly 384-bit CIOS `mul`/`square`/`sub`/`neg`/`affine_add_step` for native ARM64 proving |
+| `snarkvm-algorithms` | `msm/variable_base/{mod,fast_g1}.rs`, `fft/{domain,mod,wasm32,fast_ntt}.rs` | hands large multi-scalar multiplications and transforms to `aleo-accel` on wasm32 (including fused coset NTTs and vectorized `Fr` ops), and provides native affine-batch Pippenger MSM (`fast_g1.rs`) and cache-blocked radix-4/8 NTT (`fast_ntt.rs`) |
+| `snarkvm-algorithms` | `fft/{domain,polynomial/{dense,multiplier}}.rs`, `polycommit/kzg10/mod.rs`, `ahp/{matrices,indexer/circuit,prover}` | scales inverse transforms, multiplies pointwise, evaluates polynomials (chunked Horner), divides by monic linears, converts KZG bigints and evaluates matrices in parallel; buffers `Circuit::hash` writes and pre-reindexes matrix columns without division |
+| `snarkvm-algorithms` | `ahp/prover/{state,round_functions/{first,prepare_third,third,fourth}}.rs`, `snark/varuna/varuna.rs` | sums the three matrices of the third round directly and combines them before multiplying, with fewer transforms and the same proofs; avoids cloning owned `FourthRound` matrix evaluations (`Cow`), uses vectorized `Fr` batch ops on wasm32, and accepts zero polynomials where no hiding is used |
 | `snarkvm-algorithms` | `snark/varuna/{known_keys,varuna,mod}.rs`, `ahp/indexer/circuit_info.rs` | derives a proving key from the setup and a known verifying key, which it checks the circuit against; without the matrix evaluations that only the missing key's commitments need |
 | `snarkvm-algorithms` | `large_jobs.rs`, `polycommit/sonic_pc`, `ahp/{matrices,indexer,prover}` | computes large polynomials when needed and runs large jobs in turn on wasm32 and with the `low-memory` feature, which the library for phones turns on |
 | `snarkvm-algorithms` | `interrupt.rs`, `msm/variable_base`, `fft/domain.rs` | ends a proof that was cancelled, in apps |
+| `snarkvm-console-algorithms` | `src/bhp/hasher/mod.rs` | reduces `BHP_NUM_COMBINED_CHUNKS` from `4` to `2` (same lookup semantics, 64× smaller BHP precomputation table: cuts ~180 MiB linear memory and seconds of key-prep cold start) |
+| `snarkvm-circuit-algorithms` | `src/bhp/hasher/mod.rs`, `src/pedersen/mod.rs` | skips redundant runtime `div_by_cofactor()` scalar multiplications on pre-validated constant BHP/Pedersen generator bases during circuit synthesis |
 
-Changes that affect results only through speed or memory are gated on wasm32 where a native build has no use for them.
+Changes that affect results only through speed or memory are gated on wasm32 or native aarch64 where appropriate.
 None alters the transcript, the randomness that hides a witness, or verification. `accel/check` compares the arithmetic
-with snarkVM's own; `tests/transfer.rs` and `pnpm test:aleo-prover` prove and verify a transfer natively and in Chromium.
+with snarkVM's own; `tests/transfer.rs`, `aleo-prover-native` tests, and `pnpm test:aleo-prover` prove and verify a
+transfer natively and in Chromium.
 The `varuna` tests of the patched `snarkvm-algorithms` pass, with the proofs of its snapshots unchanged. Only the size and
 bytes of proving keys differ from what they expect, since those hold fewer powers. They are not in CI: they run on a copy
 of the crate with a `[workspace]` table and `snarkvm-fields` patched like in `crates/aleo-prover/Cargo.toml`.
 
-Remove `snarkvm-fields` once upstream has a competitive wasm32 multiplication, and `snarkvm-algorithms` once it can take
-an external arithmetic backend and build keys without the published ones. A snarkVM update has to come with a new
-baseline, since proofs follow the network's consensus version.
+Remove `snarkvm-fields` once upstream has competitive wasm32 and AArch64 field arithmetic, `snarkvm-algorithms` once it
+can take an external arithmetic backend and build keys without the published ones, and `snarkvm-console-algorithms` /
+`snarkvm-circuit-algorithms` once upstream avoids oversized BHP lookup tables and redundant constant-base cofactor
+divisions. A snarkVM update has to come with a new baseline, since proofs follow the network's consensus version.
 
 ## Known gaps (workarounds in z-engine)
 

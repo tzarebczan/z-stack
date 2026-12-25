@@ -116,10 +116,28 @@ impl<F: Field> DensePolynomial<F> {
             return self.coeffs[0];
         }
 
-        // Horner's rule. It never calls `degree()`, so unlike the powers form it
-        // replaced it tolerates trailing zero coefficients, which reach it
-        // because `coeffs` is public. `evaluate_tolerates_trailing_zeros` pins
-        // that.
+        // [z-stack] Parallel chunked Horner's rule for large polynomials (tolerates trailing zeros).
+        const CHUNK: usize = 4_096;
+        if self.coeffs.len() >= 2 * CHUNK {
+            let chunk_vals: Vec<(F, usize)> = self
+                .coeffs
+                .par_chunks(CHUNK)
+                .map(|chunk| {
+                    let mut acc = F::zero();
+                    for coeff in chunk.iter().rev() {
+                        acc = acc * point + *coeff;
+                    }
+                    (acc, chunk.len())
+                })
+                .collect();
+            let step = point.pow([CHUNK as u64]);
+            let mut acc = F::zero();
+            for &(val, len) in chunk_vals.iter().rev() {
+                let factor = if len == CHUNK { step } else { point.pow([len as u64]) };
+                acc = acc * factor + val;
+            }
+            return acc;
+        }
         let mut acc = F::zero();
         for coeff in self.coeffs.iter().rev() {
             acc = acc * point + *coeff;
@@ -199,6 +217,51 @@ impl<F: PrimeField> DensePolynomial<F> {
             0 => (Self::zero(), F::zero()),
             1 => (Self::zero(), self.coeffs[0]),
             n => {
+                // [z-stack] 2-pass parallel chunked Horner division for large polynomials.
+                const CHUNK: usize = 4_096;
+                if n >= 2 * CHUNK + 1 {
+                    let q_len = n - 1;
+                    let mut quotient = vec![F::zero(); q_len];
+                    let coeffs_hi = &self.coeffs[1..];
+                    // Pass 1: local top-down Horner from 0 within each chunk, recording the lowest entry (chunk carry-out).
+                    let locals: Vec<(F, usize)> = quotient
+                        .par_chunks_mut(CHUNK)
+                        .zip(coeffs_hi.par_chunks(CHUNK))
+                        .map(|(qc, cc)| {
+                            let len = qc.len();
+                            let mut acc = cc[len - 1];
+                            qc[len - 1] = acc;
+                            for i in (0..len - 1).rev() {
+                                acc = cc[i] + z * acc;
+                                qc[i] = acc;
+                            }
+                            (acc, len)
+                        })
+                        .collect();
+                    // Compute carry-in (top-down) for every chunk.
+                    let num_chunks = locals.len();
+                    let mut carry_in = vec![F::zero(); num_chunks];
+                    let mut running = F::zero();
+                    let z_chunk = z.pow([CHUNK as u64]);
+                    for k in (0..num_chunks).rev() {
+                        carry_in[k] = running;
+                        let (local_out, len) = locals[k];
+                        let factor = if len == CHUNK { z_chunk } else { z.pow([len as u64]) };
+                        running = local_out + factor * running;
+                    }
+                    // Pass 2: propagate carry_in * z^{len - i} into every chunk in parallel.
+                    quotient.par_chunks_mut(CHUNK).zip(carry_in.par_iter()).for_each(|(qc, &cin)| {
+                        if !cin.is_zero() {
+                            let mut term = cin * z;
+                            for slot in qc.iter_mut().rev() {
+                                *slot += term;
+                                term *= z;
+                            }
+                        }
+                    });
+                    let remainder = self.coeffs[0] + z * quotient[0];
+                    return (Self::from_coefficients_vec(quotient), remainder);
+                }
                 let mut quotient = vec![F::zero(); n - 1];
                 quotient[n - 2] = self.coeffs[n - 1];
                 for i in (1..n - 1).rev() {
@@ -353,8 +416,8 @@ impl<'a, F: Field> AddAssign<(F, &'a DensePolynomial<F>)> for DensePolynomial<F>
             // being zero does not mean it is empty -- a polynomial whose
             // coefficients are all zero reaches here too, and its allocation is
             // worth keeping.
-            self.coeffs.clear();
-            self.coeffs.extend(other.coeffs.iter().map(|c| *c * f));
+            // [z-stack] Parallelize initial scaled copy.
+            self.coeffs = crate::cfg_iter!(other.coeffs, 1_000).map(|c| *c * f).collect();
         } else if other.is_zero() {
             // return
         } else if self.degree() >= other.degree() {

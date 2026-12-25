@@ -14,6 +14,8 @@
 // limitations under the License.
 
 pub mod batched;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod fast_g1;
 pub mod standard;
 
 #[cfg(target_arch = "x86_64")]
@@ -175,6 +177,25 @@ impl VariableBase {
         // For BLS12-377, we perform variable base MSM using a batched addition
         // technique.
         if TypeId::of::<G>() == TypeId::of::<G1Affine>() {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                use core::mem::{size_of_val, transmute_copy};
+                use snarkvm_curves::bls12_377::Fr;
+                type Scalar = <Fr as PrimeField>::BigInteger;
+                if scalars.len() <= bases.len() && size_of_val(scalars) == scalars.len() * size_of::<Scalar>() {
+                    // SAFETY: `G` is `G1Affine`, so the slices already have these types.
+                    let (g1_bases, g1_scalars) = unsafe {
+                        (
+                            core::slice::from_raw_parts(bases.as_ptr().cast::<G1Affine>(), scalars.len()),
+                            core::slice::from_raw_parts(scalars.as_ptr().cast::<Scalar>(), scalars.len()),
+                        )
+                    };
+                    if let Some(sum) = fast_g1::msm(g1_bases, g1_scalars) {
+                        // SAFETY: `G::Projective` is `G1Projective`.
+                        return unsafe { transmute_copy::<_, G::Projective>(&sum) };
+                    }
+                }
+            }
             batched::msm(bases, scalars)
         }
         // For all other curves, we perform variable base MSM using Pippenger's algorithm.

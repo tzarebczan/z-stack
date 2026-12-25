@@ -24,6 +24,10 @@ pub trait Kernel: Copy + Send + Sync + 'static {
         Self::mul(&Self::unpack(a, b), &Self::unpack(&Self::FROM, &Self::FROM))
     }
     fn pack(a: &Self::V) -> [[u64; 6]; 2];
+    #[inline(always)]
+    fn pack_mont(a: &Self::V) -> [[u64; 6]; 2] {
+        Self::pack(&Self::mul(a, &Self::unpack(&Self::TO, &Self::TO)))
+    }
     fn load(a: &[u64; 8], b: &[u64; 8]) -> Self::V;
     fn store(v: &Self::V, a: &mut [u64; 8], b: &mut [u64; 8]);
 }
@@ -194,6 +198,7 @@ pub trait FrKernel: Copy + Send + Sync + Sized + 'static {
     /// The first lane of `a` and the second of `b`.
     fn blend(a: &Self::V, b: &Self::V) -> Self::V;
     fn tables() -> &'static crate::ntt::Tables<Self>;
+    fn work_pool() -> &'static std::sync::Mutex<Option<Vec<Self::V>>>;
 }
 
 #[cfg(target_feature = "relaxed-simd")]
@@ -269,6 +274,10 @@ impl FrKernel for Fma {
         static TABLES: crate::ntt::Tables<Fma> = std::sync::RwLock::new(Vec::new());
         &TABLES
     }
+    fn work_pool() -> &'static std::sync::Mutex<Option<Vec<Self::V>>> {
+        static POOL: std::sync::Mutex<Option<Vec<crate::fma::fr::Fe>>> = std::sync::Mutex::new(None);
+        &POOL
+    }
 }
 
 impl FrKernel for Int {
@@ -335,5 +344,9 @@ impl FrKernel for Int {
     fn tables() -> &'static crate::ntt::Tables<Self> {
         static TABLES: crate::ntt::Tables<Int> = std::sync::RwLock::new(Vec::new());
         &TABLES
+    }
+    fn work_pool() -> &'static std::sync::Mutex<Option<Vec<Self::V>>> {
+        static POOL: std::sync::Mutex<Option<Vec<crate::int::fr::Fe>>> = std::sync::Mutex::new(None);
+        &POOL
     }
 }

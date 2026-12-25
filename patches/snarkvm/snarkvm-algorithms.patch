@@ -21,7 +21,7 @@ index 87ec2c5..c9d8578 100644
  version = "1.3.3"
  
 diff --git a/snarkvm-algorithms/src/fft/domain.rs b/snarkvm-algorithms/src/fft/domain.rs
-index c097198..e66656a 100644
+index c097198..18487db 100644
 --- a/snarkvm-algorithms/src/fft/domain.rs
 +++ b/snarkvm-algorithms/src/fft/domain.rs
 @@ -221,6 +221,12 @@ impl<F: FftField> EvaluationDomain<F> {
@@ -96,7 +96,78 @@ index c097198..e66656a 100644
          self.ifft_helper_in_place_with_pc(x_s, FFTOrder::II, &pc);
          let coset_shift = self.generator_inv;
          Self::distribute_powers_and_mul_by_const(x_s, coset_shift, self.size_inv);
-@@ -615,8 +635,7 @@ impl<F: FftField> EvaluationDomain<F> {
+@@ -554,6 +574,70 @@ impl<F: FftField> EvaluationDomain<F> {
+     ) -> Result<DensePolynomial<F>> {
+         let n = self.size();
+         let doubled = Self::new(2 * n).ok_or_else(|| anyhow!("The field has no domain of size {}", 2 * n))?;
++
++        // [z-stack] Zero-bit-reversal fused coset product + IFFT eliminates 3 bit-reversals, 2 pack/unpack passes,
++        // and 3 separate scaling passes per call.
++        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++        if super::wasm32::is_vectorized::<F, F>(n) {
++            let mut a_evals = a.into_owned().coeffs;
++            a_evals.resize(n, F::zero());
++
++            let b_buf: Vec<F>;
++            let b_slice: &[F] = if b.coeffs.len() == n {
++                &b.coeffs
++            } else {
++                let mut v = b.into_owned().coeffs;
++                v.resize(n, F::zero());
++                b_buf = v;
++                &b_buf
++            };
++
++            let half_scale = F::half() * scale;
++            super::wasm32::coset_product_ifft(
++                &mut a_evals,
++                b_slice,
++                self.group_gen,
++                doubled.group_gen,
++                doubled.group_gen_inv,
++                self.size_inv * half_scale,
++            );
++            super::wasm32::sub_scaled(&mut a_evals, &c.coeffs, half_scale);
++            ensure!(a_evals[n - 1].is_zero(), "The product does not agree with `c` on the domain");
++            return Ok(DensePolynomial::from_coefficients_vec(a_evals));
++        }
++
++        // [z-stack] Zero-bit-reversal fused coset product + IFFT for native Fr (cache-blocked radix-4).
++        #[cfg(not(target_arch = "wasm32"))]
++        if super::fast_ntt::is_fast_fr::<F, F>(n) {
++            let mut a_evals = a.into_owned().coeffs;
++            a_evals.resize(n, F::zero());
++
++            let b_buf: Vec<F>;
++            let b_slice: &[F] = if b.coeffs.len() == n {
++                &b.coeffs
++            } else {
++                let mut v = b.into_owned().coeffs;
++                v.resize(n, F::zero());
++                b_buf = v;
++                &b_buf
++            };
++
++            let half_scale = F::half() * scale;
++            super::fast_ntt::coset_product_ifft(
++                &mut a_evals,
++                b_slice,
++                self.group_gen,
++                doubled.group_gen,
++                doubled.group_gen_inv,
++                self.size_inv * half_scale,
++            );
++            cfg_iter_mut!(a_evals, 1_000)
++                .enumerate()
++                .for_each(|(i, x)| *x = c.coeffs.get(i).copied().unwrap_or_default() * half_scale - *x);
++            ensure!(a_evals[n - 1].is_zero(), "The product does not agree with `c` on the domain");
++            return Ok(DensePolynomial::from_coefficients_vec(a_evals));
++        }
++
+         let twisted_evals = |poly: Cow<'_, DensePolynomial<F>>| {
+             let mut evals = poly.into_owned().coeffs;
+             evals.resize(n, F::zero());
+@@ -615,8 +699,7 @@ impl<F: FftField> EvaluationDomain<F> {
          x_s: &mut [T],
          pre_comp: &IFFTPrecomputation<F>,
      ) {
@@ -106,7 +177,7 @@ index c097198..e66656a 100644
      }
  
      pub(crate) fn out_order_ifft_in_place_with_pc<T: DomainCoeff<F>>(
-@@ -624,8 +643,7 @@ impl<F: FftField> EvaluationDomain<F> {
+@@ -624,8 +707,7 @@ impl<F: FftField> EvaluationDomain<F> {
          x_s: &mut [T],
          pre_comp: &IFFTPrecomputation<F>,
      ) {
@@ -116,7 +187,7 @@ index c097198..e66656a 100644
      }
  
      #[allow(unused)]
-@@ -654,6 +672,14 @@ impl<F: FftField> EvaluationDomain<F> {
+@@ -654,6 +736,18 @@ impl<F: FftField> EvaluationDomain<F> {
          ord: FFTOrder,
          pre_comp: &FFTPrecomputation<F>,
      ) {
@@ -127,11 +198,15 @@ index c097198..e66656a 100644
 +        if is_vectorized::<T, F>(x_s.len()) {
 +            return super::wasm32::transform(x_s, self.group_gen, None);
 +        }
++        #[cfg(not(target_arch = "wasm32"))]
++        if (ord == FFTOrder::II || ord == FFTOrder::IO) && super::fast_ntt::is_fast_fr::<T, F>(x_s.len()) {
++            return super::fast_ntt::fft_fr(x_s, self.group_gen, ord == FFTOrder::II);
++        }
 +
          use FFTOrder::*;
          let pc = pre_comp.precomputation_for_subdomain(self).unwrap();
  
-@@ -673,12 +699,35 @@ impl<F: FftField> EvaluationDomain<F> {
+@@ -673,12 +767,39 @@ impl<F: FftField> EvaluationDomain<F> {
      // Handles doing an IFFT with handling of being in order and out of order.
      // The results here must all be divided by |x_s|,
      // which is left up to the caller to do.
@@ -145,6 +220,10 @@ index c097198..e66656a 100644
 +        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 +        if is_vectorized::<T, F>(x_s.len()) {
 +            return super::wasm32::transform(x_s, self.group_gen, Some(self.size_inv));
++        }
++        #[cfg(not(target_arch = "wasm32"))]
++        if (ord == FFTOrder::II || ord == FFTOrder::OI) && super::fast_ntt::is_fast_fr::<T, F>(x_s.len()) {
++            return super::fast_ntt::ifft_fr(x_s, self.group_gen, self.size_inv, ord == FFTOrder::II);
 +        }
 +        self.ifft_helper_in_place_with_pc(x_s, ord, pre_comp);
 +        cfg_iter_mut!(x_s, 1_000).for_each(|val| *val *= self.size_inv);
@@ -167,7 +246,7 @@ index c097198..e66656a 100644
          use FFTOrder::*;
          let pc = pre_comp.precomputation_for_subdomain(self).unwrap();
  
-@@ -887,7 +936,16 @@ pub(super) fn bitrev(a: u64, log_len: u32) -> u64 {
+@@ -887,7 +1008,16 @@ pub(super) fn bitrev(a: u64, log_len: u32) -> u64 {
      a.reverse_bits() >> (64 - log_len)
  }
  
@@ -185,7 +264,7 @@ index c097198..e66656a 100644
      derange_helper(xi, log2(xi.len()))
  }
  
-@@ -983,6 +1041,11 @@ pub struct FFTPrecomputation<F: FftField> {
+@@ -983,6 +1113,11 @@ pub struct FFTPrecomputation<F: FftField> {
  }
  
  impl<F: FftField> FFTPrecomputation<F> {
@@ -197,7 +276,7 @@ index c097198..e66656a 100644
      pub fn to_ifft_precomputation(&self) -> IFFTPrecomputation<F> {
          let mut inverse_roots = self.roots.clone();
          snarkvm_fields::batch_inversion(&mut inverse_roots);
-@@ -1013,6 +1076,11 @@ pub struct IFFTPrecomputation<F: FftField> {
+@@ -1013,6 +1148,11 @@ pub struct IFFTPrecomputation<F: FftField> {
  }
  
  impl<F: FftField> IFFTPrecomputation<F> {
@@ -209,21 +288,662 @@ index c097198..e66656a 100644
      pub fn precomputation_for_subdomain<'a>(&'a self, domain: &EvaluationDomain<F>) -> Option<Cow<'a, Self>> {
          if domain.size() == 1 {
              return Some(Cow::Owned(Self { inverse_roots: vec![], domain: *domain }));
+diff --git b/snarkvm-algorithms/src/fft/fast_ntt.rs b/snarkvm-algorithms/src/fft/fast_ntt.rs
+new file mode 100644
+index 0000000..ef24876
+--- /dev/null
++++ b/snarkvm-algorithms/src/fft/fast_ntt.rs
+@@ -0,0 +1,533 @@
++#![allow(unsafe_code)]
++//! [z-stack] Cache-blocked radix-4 NTT and zero-bit-reversal fused coset polynomial multiplication for native CPUs.
++//!
++//! Replaces snarkVM's 18-pass radix-2 memory-bound FFTs and separate `distribute_powers`/`size_inv` passes with
++//! L1/L2 cache-blocked radix-4 butterflies (`BLOCK = 2048` elements = 64 KiB) and fused coset/inverse scaling.
++
++use core::any::TypeId;
++use rayon::prelude::*;
++use snarkvm_curves::bls12_377::Fr;
++use snarkvm_fields::{FftField, Field, One};
++use std::sync::{Arc, RwLock};
++
++
++/// Minimum domain size to use cache-blocked radix-4 NTT.
++pub(crate) const MIN_FAST_NTT: usize = 1 << 10;
++/// Sub-transform size fitting comfortably in L1/L2 cache (2048 * 32 B = 64 KiB).
++const BLOCK: usize = 1 << 11;
++/// Parallel chunk size for top-level butterflies.
++const PIECE: usize = 1 << 10;
++
++type Layer = Vec<Fr>;
++static TABLES: RwLock<Vec<(Fr, Arc<Vec<Layer>>)>> = RwLock::new(Vec::new());
++
++/// Returns forward twiddle layers `layers[k]` (length `2^(k-1)`) for root `r` of order `2^log`.
++fn layers(log: usize, root: Fr) -> Arc<Vec<Layer>> {
++    {
++        let guard = TABLES.read().unwrap();
++        if let Some((_, existing)) = guard.iter().find(|(r, t)| *r == root && t.len() > log) {
++            return Arc::clone(existing);
++        }
++    }
++    let mut guard = TABLES.write().unwrap();
++    if let Some((_, existing)) = guard.iter().find(|(r, t)| *r == root && t.len() > log) {
++        return Arc::clone(existing);
++    }
++    let mut out: Vec<Layer> = vec![Vec::new(); log + 1];
++    let mut r = root;
++    for k in (1..=log).rev() {
++        let half = 1usize << (k - 1);
++        let mut tw = vec![Fr::one(); half];
++        if half >= PIECE {
++            tw.par_chunks_mut(PIECE).enumerate().for_each(|(chunk, dst)| {
++                let mut cur = r.pow([(chunk * PIECE) as u64]);
++                for slot in dst {
++                    *slot = cur;
++                    cur *= r;
++                }
++            });
++        } else {
++            let mut cur = Fr::one();
++            for slot in &mut tw {
++                *slot = cur;
++                cur *= r;
++            }
++        }
++        out[k] = tw;
++        r.square_in_place();
++    }
++    let arc = Arc::new(out);
++    guard.push((root, Arc::clone(&arc)));
++    arc
++}
++
++/// Top-down radix-4 DIF butterflies (input natural order -> output bit-reversed order).
++fn dif_layer(x: &mut [Fr], layers: &[Layer]) {
++    if x.len() <= BLOCK {
++        return dif_block(x, layers);
++    }
++    let log = x.len().trailing_zeros() as usize;
++    let quarter = x.len() / 4;
++    let (outer, inner) = (&layers[log], &layers[log - 1]);
++    let (a, rest) = x.split_at_mut(quarter);
++    let (b, rest) = rest.split_at_mut(quarter);
++    let (c, d) = rest.split_at_mut(quarter);
++    a.par_chunks_mut(PIECE)
++        .zip_eq(b.par_chunks_mut(PIECE))
++        .zip_eq(c.par_chunks_mut(PIECE))
++        .zip_eq(d.par_chunks_mut(PIECE))
++        .enumerate()
++        .for_each(|(i, (((a, b), c), d))| {
++            let start = i * PIECE;
++            dif_butterflies(
++                a,
++                b,
++                c,
++                d,
++                &outer[start..start + a.len()],
++                &outer[quarter + start..quarter + start + a.len()],
++                &inner[start..start + a.len()],
++            );
++        });
++    x.par_chunks_mut(quarter).for_each(|chunk| dif_layer(chunk, layers));
++}
++
++/// Fused coset-scaling (`x[k] *= coset^k`) + first radix-4 DIF layer in a SINGLE DRAM pass!
++fn dif_coset_in_place(x: &mut [Fr], coset: Fr, layers: &[Layer]) {
++    let n = x.len();
++    if n <= BLOCK {
++        let mut p = Fr::one();
++        for slot in x.iter_mut() {
++            *slot *= p;
++            p *= coset;
++        }
++        return dif_block(x, layers);
++    }
++    let log = n.trailing_zeros() as usize;
++    let quarter = n / 4;
++    let (outer, inner) = (&layers[log], &layers[log - 1]);
++    let g_q = coset.pow([quarter as u64]);
++    let g_2q = g_q.square();
++    let g_3q = g_2q * g_q;
++    let (a, rest) = x.split_at_mut(quarter);
++    let (b, rest) = rest.split_at_mut(quarter);
++    let (c, d) = rest.split_at_mut(quarter);
++    a.par_chunks_mut(PIECE)
++        .zip_eq(b.par_chunks_mut(PIECE))
++        .zip_eq(c.par_chunks_mut(PIECE))
++        .zip_eq(d.par_chunks_mut(PIECE))
++        .enumerate()
++        .for_each(|(i, (((a, b), c), d))| {
++            let start = i * PIECE;
++            let o0 = &outer[start..start + a.len()];
++            let o1 = &outer[quarter + start..quarter + start + a.len()];
++            let inn = &inner[start..start + a.len()];
++            let mut p0 = coset.pow([start as u64]);
++            let mut p1 = p0 * g_q;
++            let mut p2 = p0 * g_2q;
++            let mut p3 = p0 * g_3q;
++            for j in 0..a.len() {
++                let va = a[j] * p0;
++                let vb = b[j] * p1;
++                let vc = c[j] * p2;
++                let vd = d[j] * p3;
++                p0 *= coset;
++                p1 *= coset;
++                p2 *= coset;
++                p3 *= coset;
++                let u0 = va + vc;
++                let u2 = (va - vc) * o0[j];
++                let u1 = vb + vd;
++                let u3 = (vb - vd) * o1[j];
++                a[j] = u0 + u1;
++                b[j] = (u0 - u1) * inn[j];
++                c[j] = u2 + u3;
++                d[j] = (u2 - u3) * inn[j];
++            }
++        });
++    x.par_chunks_mut(quarter).for_each(|chunk| dif_layer(chunk, layers));
++}
++
++/// Fused copy + coset-scaling + first radix-4 DIF layer reading from `src` into `dst` (ZERO separate memcpy!).
++fn dif_coset_from_slice(src: &[Fr], dst: &mut [Fr], coset: Fr, layers: &[Layer]) {
++    let n = dst.len();
++    debug_assert_eq!(src.len(), n);
++    if n <= BLOCK {
++        let mut p = Fr::one();
++        for (d, s) in dst.iter_mut().zip(src.iter()) {
++            *d = *s * p;
++            p *= coset;
++        }
++        return dif_block(dst, layers);
++    }
++    let log = n.trailing_zeros() as usize;
++    let quarter = n / 4;
++    let (outer, inner) = (&layers[log], &layers[log - 1]);
++    let g_q = coset.pow([quarter as u64]);
++    let g_2q = g_q.square();
++    let g_3q = g_2q * g_q;
++    let (sa, srest) = src.split_at(quarter);
++    let (sb, srest) = srest.split_at(quarter);
++    let (sc, sd) = srest.split_at(quarter);
++    let (da, drest) = dst.split_at_mut(quarter);
++    let (db, drest) = drest.split_at_mut(quarter);
++    let (dc, dd) = drest.split_at_mut(quarter);
++    da.par_chunks_mut(PIECE)
++        .zip_eq(db.par_chunks_mut(PIECE))
++        .zip_eq(dc.par_chunks_mut(PIECE))
++        .zip_eq(dd.par_chunks_mut(PIECE))
++        .enumerate()
++        .for_each(|(i, (((da, db), dc), dd))| {
++            let start = i * PIECE;
++            let len = da.len();
++            let (sa, sb, sc, sd) = (
++                &sa[start..start + len],
++                &sb[start..start + len],
++                &sc[start..start + len],
++                &sd[start..start + len],
++            );
++            let o0 = &outer[start..start + len];
++            let o1 = &outer[quarter + start..quarter + start + len];
++            let inn = &inner[start..start + len];
++            let mut p0 = coset.pow([start as u64]);
++            let mut p1 = p0 * g_q;
++            let mut p2 = p0 * g_2q;
++            let mut p3 = p0 * g_3q;
++            for j in 0..len {
++                let va = sa[j] * p0;
++                let vb = sb[j] * p1;
++                let vc = sc[j] * p2;
++                let vd = sd[j] * p3;
++                p0 *= coset;
++                p1 *= coset;
++                p2 *= coset;
++                p3 *= coset;
++                let u0 = va + vc;
++                let u2 = (va - vc) * o0[j];
++                let u1 = vb + vd;
++                let u3 = (vb - vd) * o1[j];
++                da[j] = u0 + u1;
++                db[j] = (u0 - u1) * inn[j];
++                dc[j] = u2 + u3;
++                dd[j] = (u2 - u3) * inn[j];
++            }
++        });
++    dst.par_chunks_mut(quarter).for_each(|chunk| dif_layer(chunk, layers));
++}
++
++fn dif_block(x: &mut [Fr], layers: &[Layer]) {
++    let mut size = x.len();
++    while size >= 4 {
++        let quarter = size / 4;
++        let log = size.trailing_zeros() as usize;
++        let (outer, inner) = (&layers[log], &layers[log - 1]);
++        let (o0, o1) = outer.split_at(quarter);
++        for chunk in x.chunks_exact_mut(size) {
++            let (a, rest) = chunk.split_at_mut(quarter);
++            let (b, rest) = rest.split_at_mut(quarter);
++            let (c, d) = rest.split_at_mut(quarter);
++            dif_butterflies(a, b, c, d, o0, o1, inner);
++        }
++        size /= 4;
++    }
++    if size == 2 {
++        for pair in x.chunks_exact_mut(2) {
++            let (a, b) = (pair[0], pair[1]);
++            pair[0] = a + b;
++            pair[1] = a - b;
++        }
++    }
++}
++
++#[inline(always)]
++fn dif_butterflies(a: &mut [Fr], b: &mut [Fr], c: &mut [Fr], d: &mut [Fr], o0: &[Fr], o1: &[Fr], inner: &[Fr]) {
++    for j in 0..a.len() {
++        let (va, vb, vc, vd) = (a[j], b[j], c[j], d[j]);
++        let u0 = va + vc;
++        let u2 = (va - vc) * o0[j];
++        let u1 = vb + vd;
++        let u3 = (vb - vd) * o1[j];
++        a[j] = u0 + u1;
++        b[j] = (u0 - u1) * inner[j];
++        c[j] = u2 + u3;
++        d[j] = (u2 - u3) * inner[j];
++    }
++}
++
++/// Bottom-up radix-4 DIT inverse butterflies (bit-reversed -> natural order).
++fn dit_layer(x: &mut [Fr], layers: &[Layer]) {
++    if x.len() <= BLOCK {
++        return dit_block(x, layers);
++    }
++    let quarter = x.len() / 4;
++    x.par_chunks_mut(quarter).for_each(|chunk| dit_layer(chunk, layers));
++    let log = x.len().trailing_zeros() as usize;
++    let (outer, inner) = (&layers[log], &layers[log - 1]);
++    let (a, rest) = x.split_at_mut(quarter);
++    let (b, rest) = rest.split_at_mut(quarter);
++    let (c, d) = rest.split_at_mut(quarter);
++    a.par_chunks_mut(PIECE)
++        .zip_eq(b.par_chunks_mut(PIECE))
++        .zip_eq(c.par_chunks_mut(PIECE))
++        .zip_eq(d.par_chunks_mut(PIECE))
++        .enumerate()
++        .for_each(|(i, (((a, b), c), d))| {
++            dit_butterflies(a, b, c, d, i * PIECE, quarter, outer, inner);
++        });
++}
++
++/// Bottom-up radix-4 DIT inverse fused with final `scale` (and optional `coset_inv^k`) in the LAST layer!
++fn dit_scaled(x: &mut [Fr], layers: &[Layer], scale: Fr, coset_inv: Option<Fr>) {
++    let n = x.len();
++    if n <= BLOCK {
++        dit_block(x, layers);
++        if let Some(g) = coset_inv {
++            let mut p = scale;
++            for slot in x.iter_mut() {
++                *slot *= p;
++                p *= g;
++            }
++        } else if !scale.is_one() {
++            for slot in x.iter_mut() {
++                *slot *= scale;
++            }
++        }
++        return;
++    }
++    let quarter = n / 4;
++    x.par_chunks_mut(quarter).for_each(|chunk| dit_layer(chunk, layers));
++    let log = n.trailing_zeros() as usize;
++    let (outer, inner) = (&layers[log], &layers[log - 1]);
++    let (a, rest) = x.split_at_mut(quarter);
++    let (b, rest) = rest.split_at_mut(quarter);
++    let (c, d) = rest.split_at_mut(quarter);
++    match coset_inv {
++        Some(g) => {
++            let g_q = g.pow([quarter as u64]);
++            let g_2q = g_q.square();
++            let g_3q = g_2q * g_q;
++            a.par_chunks_mut(PIECE)
++                .zip_eq(b.par_chunks_mut(PIECE))
++                .zip_eq(c.par_chunks_mut(PIECE))
++                .zip_eq(d.par_chunks_mut(PIECE))
++                .enumerate()
++                .for_each(|(i, (((a, b), c), d))| {
++                    let start = i * PIECE;
++                    dit_butterflies(a, b, c, d, start, quarter, outer, inner);
++                    let mut p0 = g.pow([start as u64]) * scale;
++                    let mut p1 = p0 * g_q;
++                    let mut p2 = p0 * g_2q;
++                    let mut p3 = p0 * g_3q;
++                    for j in 0..a.len() {
++                        a[j] *= p0;
++                        b[j] *= p1;
++                        c[j] *= p2;
++                        d[j] *= p3;
++                        p0 *= g;
++                        p1 *= g;
++                        p2 *= g;
++                        p3 *= g;
++                    }
++                });
++        }
++        None => {
++            let do_scale = !scale.is_one();
++            a.par_chunks_mut(PIECE)
++                .zip_eq(b.par_chunks_mut(PIECE))
++                .zip_eq(c.par_chunks_mut(PIECE))
++                .zip_eq(d.par_chunks_mut(PIECE))
++                .enumerate()
++                .for_each(|(i, (((a, b), c), d))| {
++                    dit_butterflies(a, b, c, d, i * PIECE, quarter, outer, inner);
++                    if do_scale {
++                        for j in 0..a.len() {
++                            a[j] *= scale;
++                            b[j] *= scale;
++                            c[j] *= scale;
++                            d[j] *= scale;
++                        }
++                    }
++                });
++        }
++    }
++}
++
++fn dit_block(x: &mut [Fr], layers: &[Layer]) {
++    let total = x.len();
++    let mut size = if total.trailing_zeros() % 2 == 1 {
++        for pair in x.chunks_exact_mut(2) {
++            let (a, b) = (pair[0], pair[1]);
++            pair[0] = a + b;
++            pair[1] = a - b;
++        }
++        8
++    } else {
++        4
++    };
++    while size <= total {
++        let quarter = size / 4;
++        let log = size.trailing_zeros() as usize;
++        let (outer, inner) = (&layers[log], &layers[log - 1]);
++        for chunk in x.chunks_exact_mut(size) {
++            let (a, rest) = chunk.split_at_mut(quarter);
++            let (b, rest) = rest.split_at_mut(quarter);
++            let (c, d) = rest.split_at_mut(quarter);
++            dit_butterflies(a, b, c, d, 0, quarter, outer, inner);
++        }
++        size *= 4;
++    }
++}
++
++#[inline(always)]
++fn dit_butterflies(
++    a: &mut [Fr],
++    b: &mut [Fr],
++    c: &mut [Fr],
++    d: &mut [Fr],
++    start: usize,
++    quarter: usize,
++    outer: &[Fr],
++    inner: &[Fr],
++) {
++    let n = a.len();
++    let m = 2 * quarter;
++    let mut j = 0;
++    if start == 0 && n > 0 {
++        let (va, vb, vc, vd) = (a[0], b[0], c[0], d[0]);
++        let (u0, u1) = (va + vb, va - vb);
++        let (u2, u3) = (vc + vd, vc - vd);
++        let w1 = u3 * outer[quarter];
++        a[0] = u0 + u2;
++        c[0] = u0 - u2;
++        b[0] = u1 - w1;
++        d[0] = u1 + w1;
++        j = 1;
++    }
++    while j < n {
++        let idx = start + j;
++        let (va, vb, vc, vd) = (a[j], b[j], c[j], d[j]);
++        let wi = inner[quarter - idx];
++        let vb_w = vb * wi;
++        let vd_w = vd * wi;
++        let (u0, u1) = (va - vb_w, va + vb_w);
++        let (u2, u3) = (vc - vd_w, vc + vd_w);
++        let w0 = u2 * outer[m - idx];
++        let w1 = u3 * outer[quarter - idx];
++        a[j] = u0 - w0;
++        c[j] = u0 + w0;
++        b[j] = u1 - w1;
++        d[j] = u1 + w1;
++        j += 1;
++    }
++}
++
++#[inline]
++pub(crate) fn is_fast_fr<T: 'static, F: FftField>(len: usize) -> bool {
++    len >= MIN_FAST_NTT
++        && len.is_power_of_two()
++        && TypeId::of::<T>() == TypeId::of::<Fr>()
++        && TypeId::of::<F>() == TypeId::of::<Fr>()
++}
++
++/// Fused zero-bit-reversal coset polynomial product + inverse coset transform:
++/// `a[k] = IFFT(CosetFFT(a) * CosetFFT(b))[k] * scale * coset_inv^k`.
++pub(crate) fn coset_product_ifft<F: FftField>(
++    a: &mut [F],
++    b: &[F],
++    root: F,
++    coset: F,
++    coset_inv: F,
++    scale: F,
++) {
++    assert!(TypeId::of::<F>() == TypeId::of::<Fr>());
++    // SAFETY: `F` is `Fr`.
++    let a = unsafe { core::slice::from_raw_parts_mut(a.as_mut_ptr().cast::<Fr>(), a.len()) };
++    let b = unsafe { core::slice::from_raw_parts(b.as_ptr().cast::<Fr>(), b.len()) };
++    let (root, coset, coset_inv, scale): (Fr, Fr, Fr, Fr) = unsafe {
++        (
++            core::mem::transmute_copy(&root),
++            core::mem::transmute_copy(&coset),
++            core::mem::transmute_copy(&coset_inv),
++            core::mem::transmute_copy(&scale),
++        )
++    };
++    let n = a.len();
++    let log = n.trailing_zeros() as usize;
++    let layers = layers(log, root);
++
++    // Allocate uninitialized-equivalent buffer for `b` (no upfront copy of `b` — fused into `dif_coset_from_slice`!).
++    let mut b_work = vec![Fr::one(); n];
++    rayon::join(
++        || dif_coset_in_place(a, coset, &layers),
++        || dif_coset_from_slice(b, &mut b_work, coset, &layers),
++    );
++
++    // Pointwise multiply in bit-reversed form.
++    a.par_chunks_mut(PIECE).zip_eq(b_work.par_chunks(PIECE)).for_each(|(ac, bc)| {
++        for (va, vb) in ac.iter_mut().zip(bc) {
++            *va *= *vb;
++        }
++    });
++    drop(b_work);
++
++    // DIT inverse back to natural order fused with `scale * coset_inv^k`!
++    dit_scaled(a, &layers, scale, Some(coset_inv));
++}
++
++/// Parallel bit-reversal permutation in place.
++fn bit_reverse(x: &mut [Fr]) {
++    let n = x.len();
++    let shift = usize::BITS - n.trailing_zeros();
++    if n < 1 << 14 {
++        for i in 0..n {
++            let j = i.reverse_bits() >> shift;
++            if i < j {
++                x.swap(i, j);
++            }
++        }
++        return;
++    }
++    let ptr = x.as_mut_ptr() as usize;
++    (0..n).into_par_iter().chunks(PIECE).for_each(|range| {
++        let p = ptr as *mut Fr;
++        for i in range {
++            let j = i.reverse_bits() >> shift;
++            if i < j {
++                // SAFETY: `i < j` guarantees each pair `(i, j)` is swapped by at most one thread.
++                unsafe { core::ptr::swap(p.add(i), p.add(j)) };
++            }
++        }
++    });
++}
++
++/// Cache-blocked radix-4 forward FFT on `Fr` (`in_order = true` for `II`, `false` for `IO`).
++pub(crate) fn fft_fr<T: 'static, F: FftField>(x: &mut [T], root: F, in_order: bool) {
++    assert!(is_fast_fr::<T, F>(x.len()));
++    // SAFETY: `T` and `F` are `Fr`.
++    let x = unsafe { core::slice::from_raw_parts_mut(x.as_mut_ptr().cast::<Fr>(), x.len()) };
++    let root: Fr = unsafe { core::mem::transmute_copy(&root) };
++    let log = x.len().trailing_zeros() as usize;
++    let layers = layers(log, root);
++    dif_layer(x, &layers);
++    if in_order {
++        bit_reverse(x);
++    }
++}
++
++/// Cache-blocked radix-4 inverse FFT on `Fr` fused with `scale` (`in_order = true` for `II`, `false` for `OI`).
++pub(crate) fn ifft_fr<T: 'static, F: FftField>(x: &mut [T], root: F, scale: F, in_order: bool) {
++    assert!(is_fast_fr::<T, F>(x.len()));
++    // SAFETY: `T` and `F` are `Fr`.
++    let x = unsafe { core::slice::from_raw_parts_mut(x.as_mut_ptr().cast::<Fr>(), x.len()) };
++    let (root, scale): (Fr, Fr) = unsafe { (core::mem::transmute_copy(&root), core::mem::transmute_copy(&scale)) };
++    let log = x.len().trailing_zeros() as usize;
++    let layers = layers(log, root);
++    if in_order {
++        bit_reverse(x);
++    }
++    dit_scaled(x, &layers, scale, None);
++}
++
++pub(crate) fn fft_in_order<T: 'static, F: FftField>(x: &mut [T], root: F) {
++    fft_fr(x, root, true);
++}
 diff --git a/snarkvm-algorithms/src/fft/mod.rs b/snarkvm-algorithms/src/fft/mod.rs
-index c396987..eda9499 100644
+index c396987..64dd7b5 100644
 --- a/snarkvm-algorithms/src/fft/mod.rs
 +++ b/snarkvm-algorithms/src/fft/mod.rs
-@@ -25,6 +25,10 @@ pub use evaluations::Evaluations;
+@@ -25,6 +25,12 @@ pub use evaluations::Evaluations;
  pub mod polynomial;
  pub use polynomial::{DensePolynomial, Polynomial, SparsePolynomial};
  
 +// [z-stack]
 +#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-+mod wasm32;
++pub(crate) mod wasm32;
++#[cfg(not(target_arch = "wasm32"))]
++pub(crate) mod fast_ntt;
 +
  #[cfg(test)]
  mod tests;
  
+diff --git a/snarkvm-algorithms/src/fft/polynomial/dense.rs b/snarkvm-algorithms/src/fft/polynomial/dense.rs
+index 816fcc4..0dbb251 100644
+--- a/snarkvm-algorithms/src/fft/polynomial/dense.rs
++++ b/snarkvm-algorithms/src/fft/polynomial/dense.rs
+@@ -116,10 +116,28 @@ impl<F: Field> DensePolynomial<F> {
+             return self.coeffs[0];
+         }
+ 
+-        // Horner's rule. It never calls `degree()`, so unlike the powers form it
+-        // replaced it tolerates trailing zero coefficients, which reach it
+-        // because `coeffs` is public. `evaluate_tolerates_trailing_zeros` pins
+-        // that.
++        // [z-stack] Parallel chunked Horner's rule for large polynomials (tolerates trailing zeros).
++        const CHUNK: usize = 4_096;
++        if self.coeffs.len() >= 2 * CHUNK {
++            let chunk_vals: Vec<(F, usize)> = self
++                .coeffs
++                .par_chunks(CHUNK)
++                .map(|chunk| {
++                    let mut acc = F::zero();
++                    for coeff in chunk.iter().rev() {
++                        acc = acc * point + *coeff;
++                    }
++                    (acc, chunk.len())
++                })
++                .collect();
++            let step = point.pow([CHUNK as u64]);
++            let mut acc = F::zero();
++            for &(val, len) in chunk_vals.iter().rev() {
++                let factor = if len == CHUNK { step } else { point.pow([len as u64]) };
++                acc = acc * factor + val;
++            }
++            return acc;
++        }
+         let mut acc = F::zero();
+         for coeff in self.coeffs.iter().rev() {
+             acc = acc * point + *coeff;
+@@ -199,6 +217,51 @@ impl<F: PrimeField> DensePolynomial<F> {
+             0 => (Self::zero(), F::zero()),
+             1 => (Self::zero(), self.coeffs[0]),
+             n => {
++                // [z-stack] 2-pass parallel chunked Horner division for large polynomials.
++                const CHUNK: usize = 4_096;
++                if n >= 2 * CHUNK + 1 {
++                    let q_len = n - 1;
++                    let mut quotient = vec![F::zero(); q_len];
++                    let coeffs_hi = &self.coeffs[1..];
++                    // Pass 1: local top-down Horner from 0 within each chunk, recording the lowest entry (chunk carry-out).
++                    let locals: Vec<(F, usize)> = quotient
++                        .par_chunks_mut(CHUNK)
++                        .zip(coeffs_hi.par_chunks(CHUNK))
++                        .map(|(qc, cc)| {
++                            let len = qc.len();
++                            let mut acc = cc[len - 1];
++                            qc[len - 1] = acc;
++                            for i in (0..len - 1).rev() {
++                                acc = cc[i] + z * acc;
++                                qc[i] = acc;
++                            }
++                            (acc, len)
++                        })
++                        .collect();
++                    // Compute carry-in (top-down) for every chunk.
++                    let num_chunks = locals.len();
++                    let mut carry_in = vec![F::zero(); num_chunks];
++                    let mut running = F::zero();
++                    let z_chunk = z.pow([CHUNK as u64]);
++                    for k in (0..num_chunks).rev() {
++                        carry_in[k] = running;
++                        let (local_out, len) = locals[k];
++                        let factor = if len == CHUNK { z_chunk } else { z.pow([len as u64]) };
++                        running = local_out + factor * running;
++                    }
++                    // Pass 2: propagate carry_in * z^{len - i} into every chunk in parallel.
++                    quotient.par_chunks_mut(CHUNK).zip(carry_in.par_iter()).for_each(|(qc, &cin)| {
++                        if !cin.is_zero() {
++                            let mut term = cin * z;
++                            for slot in qc.iter_mut().rev() {
++                                *slot += term;
++                                term *= z;
++                            }
++                        }
++                    });
++                    let remainder = self.coeffs[0] + z * quotient[0];
++                    return (Self::from_coefficients_vec(quotient), remainder);
++                }
+                 let mut quotient = vec![F::zero(); n - 1];
+                 quotient[n - 2] = self.coeffs[n - 1];
+                 for i in (1..n - 1).rev() {
+@@ -353,8 +416,8 @@ impl<'a, F: Field> AddAssign<(F, &'a DensePolynomial<F>)> for DensePolynomial<F>
+             // being zero does not mean it is empty -- a polynomial whose
+             // coefficients are all zero reaches here too, and its allocation is
+             // worth keeping.
+-            self.coeffs.clear();
+-            self.coeffs.extend(other.coeffs.iter().map(|c| *c * f));
++            // [z-stack] Parallelize initial scaled copy.
++            self.coeffs = crate::cfg_iter!(other.coeffs, 1_000).map(|c| *c * f).collect();
+         } else if other.is_zero() {
+             // return
+         } else if self.degree() >= other.degree() {
 diff --git a/snarkvm-algorithms/src/fft/polynomial/multiplier.rs b/snarkvm-algorithms/src/fft/polynomial/multiplier.rs
 index 325add3..4d713ca 100644
 --- a/snarkvm-algorithms/src/fft/polynomial/multiplier.rs
@@ -238,38 +958,125 @@ index 325add3..4d713ca 100644
                      a
                  })
                  .unwrap();
-diff --git a/snarkvm-algorithms/src/fft/wasm32.rs b/snarkvm-algorithms/src/fft/wasm32.rs
+diff --git b/snarkvm-algorithms/src/fft/wasm32.rs b/snarkvm-algorithms/src/fft/wasm32.rs
 new file mode 100644
-index 0000000..c682c4a
+index 0000000..e8afe46
 --- /dev/null
 +++ b/snarkvm-algorithms/src/fft/wasm32.rs
-@@ -0,0 +1,36 @@
-+//! [z-stack] The vectorized transforms of `aleo-accel`.
+@@ -0,0 +1,129 @@
++//! [z-stack] The vectorized transforms and scalar-field operations of `aleo-accel`.
 +
 +use core::any::TypeId;
 +use snarkvm_curves::bls12_377::Fr;
 +use snarkvm_fields::{FftField, Field};
 +
++/// Whether `F` is BLS12-377's scalar field `Fr`.
++pub(crate) fn is_fr<F: 'static>() -> bool {
++    TypeId::of::<F>() == TypeId::of::<Fr>()
++}
++
 +/// Whether transforms of `len` values of type `T` are vectorized.
 +///
 +/// Those keep values in their natural order throughout. What the host path calls "out of order" is only ever an order
 +/// that its forward transform produces and its inverse expects, so there it means the natural order as well.
-+pub(super) fn is_vectorized<T: 'static, F: 'static>(len: usize) -> bool {
++pub(crate) fn is_vectorized<T: 'static, F: 'static>(len: usize) -> bool {
 +    len >= aleo_accel::MIN_TRANSFORM && TypeId::of::<T>() == TypeId::of::<Fr>() && TypeId::of::<F>() == TypeId::of::<Fr>()
 +}
 +
 +/// The forward transform, or the inverse, which multiplies its results by a factor. The one that undoes the forward
 +/// transform is the inverse of the size.
-+pub(super) fn transform<T: 'static, F: FftField>(values: &mut [T], root: F, inverse: Option<F>) {
-+    aleo_accel::transform(scalars(values), scalar(root), inverse.map(scalar));
++pub(crate) fn transform<T: 'static, F: FftField>(values: &mut [T], root: F, inverse: Option<F>) {
++    aleo_accel::transform(scalars_mut(values), scalar(root), inverse.map(scalar));
++}
++
++/// Fused coset transform: optionally scales inputs by `coset_in^k` before FFT, or outputs by `scale * coset_out^k`
++/// during IFFT.
++pub(crate) fn transform_coset<T: 'static, F: FftField>(
++    values: &mut [T],
++    root: F,
++    coset_in: Option<F>,
++    inverse: Option<(F, Option<F>)>,
++) {
++    aleo_accel::transform_coset(
++        scalars_mut(values),
++        scalar(root),
++        coset_in.map(scalar),
++        inverse.map(|(s, c)| (scalar(s), c.map(scalar))),
++    );
++}
++
++/// Zero-bit-reversal fused coset polynomial product + inverse coset transform into `a`.
++pub(crate) fn coset_product_ifft<F: FftField>(
++    a: &mut [F],
++    b: &[F],
++    root: F,
++    coset: F,
++    coset_inv: F,
++    scale: F,
++) {
++    aleo_accel::coset_product_ifft(
++        scalars_mut(a),
++        scalars(b),
++        scalar(root),
++        scalar(coset),
++        scalar(coset_inv),
++        scalar(scale),
++    );
 +}
 +
 +/// Multiplies element `i` by `factor * base^i`.
-+pub(super) fn scale_by_powers<T: 'static, F: FftField>(values: &mut [T], base: F, factor: F) {
-+    aleo_accel::scale_by_powers(scalars(values), scalar(base), scalar(factor));
++pub(crate) fn scale_by_powers<T: 'static, F: FftField>(values: &mut [T], base: F, factor: F) {
++    aleo_accel::scale_by_powers(scalars_mut(values), scalar(base), scalar(factor));
 +}
 +
-+fn scalars<T: 'static>(values: &mut [T]) -> &mut [Fr] {
++/// Multiplies `a[i]` by `b[i] * c` in place and returns `1 / c` to fold into a subsequent IFFT scale.
++pub(crate) fn mul_assign_unscaled<F: Field>(a: &mut [F], b: &[F]) -> F {
++    from_scalar(aleo_accel::fr_mul_assign_unscaled(scalars_mut(a), scalars(b)))
++}
++
++/// Computes `out[i] = (alpha - row[i]) * (beta - col[i]) * c` and returns `(out, 1 / c)`.
++pub(crate) fn cross_products_unscaled<F: Field>(alpha: F, beta: F, row: &[F], col: &[F]) -> (Vec<F>, F) {
++    let (out, inv_c) = aleo_accel::fr_cross_products_unscaled(scalar(alpha), scalar(beta), scalars(row), scalars(col));
++    // SAFETY: `F` is `Fr`, same size and alignment.
++    let out = unsafe {
++        let mut out = core::mem::ManuallyDrop::new(out);
++        Vec::from_raw_parts(out.as_mut_ptr().cast::<F>(), out.len(), out.capacity())
++    };
++    (out, from_scalar(inv_c))
++}
++
++/// Computes `h[i] = c.get(i).unwrap_or(0) * scale - h[i]` in place.
++pub(crate) fn sub_scaled<F: Field>(h: &mut [F], c: &[F], scale: F) {
++    aleo_accel::fr_sub_scaled(scalars_mut(h), scalars(c), scalar(scale));
++}
++
++/// Computes `out[i] = wa * a[i] + wb * b[i] + wc * c[i]`.
++pub(crate) fn lincomb3<F: Field>(a: &[F], b: &[F], c: &[F], wa: F, wb: F, wc: F) -> Vec<F> {
++    let out = aleo_accel::fr_lincomb3(scalars(a), scalars(b), scalars(c), scalar(wa), scalar(wb), scalar(wc));
++    // SAFETY: `F` is `Fr`, same size and alignment.
++    unsafe {
++        let mut out = core::mem::ManuallyDrop::new(out);
++        Vec::from_raw_parts(out.as_mut_ptr().cast::<F>(), out.len(), out.capacity())
++    }
++}
++
++/// Replaces each nonzero `v[i]` with `coeff / v[i]`, leaving zeros as zero.
++/// Computes `val[i] = row[i] * col[i] * val[i]` in place using SIMD `Fr` arithmetic.
++pub(crate) fn mul_row_col_val<F: Field>(row: &[F], col: &[F], val: &mut [F]) {
++    aleo_accel::fr_mul_row_col_val(scalars(row), scalars(col), scalars_mut(val));
++}
++
++pub(crate) fn batch_inversion_and_mul<F: Field>(v: &mut [F], coeff: F) {
++    aleo_accel::fr_batch_inversion_and_mul(scalars_mut(v), scalar(coeff));
++}
++
++fn scalars<T: 'static>(values: &[T]) -> &[Fr] {
++    assert_eq!(TypeId::of::<T>(), TypeId::of::<Fr>());
++    // SAFETY: `T` is `Fr`.
++    unsafe { core::slice::from_raw_parts(values.as_ptr().cast(), values.len()) }
++}
++
++fn scalars_mut<T: 'static>(values: &mut [T]) -> &mut [Fr] {
 +    assert_eq!(TypeId::of::<T>(), TypeId::of::<Fr>());
 +    // SAFETY: `T` is `Fr`.
 +    unsafe { core::slice::from_raw_parts_mut(values.as_mut_ptr().cast(), values.len()) }
@@ -280,7 +1087,13 @@ index 0000000..c682c4a
 +    // SAFETY: `F` is `Fr`.
 +    unsafe { core::mem::transmute_copy(&value) }
 +}
-diff --git a/snarkvm-algorithms/src/interrupt.rs b/snarkvm-algorithms/src/interrupt.rs
++
++fn from_scalar<F: Field>(value: Fr) -> F {
++    assert_eq!(TypeId::of::<F>(), TypeId::of::<Fr>());
++    // SAFETY: `F` is `Fr`.
++    unsafe { core::mem::transmute_copy(&value) }
++}
+diff --git b/snarkvm-algorithms/src/interrupt.rs b/snarkvm-algorithms/src/interrupt.rs
 new file mode 100644
 index 0000000..43fbd24
 --- /dev/null
@@ -317,7 +1130,7 @@ index 0000000..43fbd24
 +        resume_unwind(Box::new(Interrupted));
 +    }
 +}
-diff --git a/snarkvm-algorithms/src/large_jobs.rs b/snarkvm-algorithms/src/large_jobs.rs
+diff --git b/snarkvm-algorithms/src/large_jobs.rs b/snarkvm-algorithms/src/large_jobs.rs
 new file mode 100644
 index 0000000..5fdf1f0
 --- /dev/null
@@ -367,11 +1180,556 @@ index 10c27a6..11144b7 100644
  /// Seals [`EvaluationsProvider`](snark::varuna::EvaluationsProvider). Only this
  /// crate implements it.
  ///
+diff --git b/snarkvm-algorithms/src/msm/variable_base/fast_g1.rs b/snarkvm-algorithms/src/msm/variable_base/fast_g1.rs
+new file mode 100644
+index 0000000..4f7fdda
+--- /dev/null
++++ b/snarkvm-algorithms/src/msm/variable_base/fast_g1.rs
+@@ -0,0 +1,530 @@
++#![allow(unsafe_code)]
++//! [z-stack] Work-stealing, counting-sorted, tree-weighed Pippenger MSM for native BLS12-377 G1.
++//!
++//! Designed for heterogeneous ARM64 mobile CPUs (big.LITTLE) and desktop x86-64 CPUs:
++//! - 2-slot compact 96-byte `Pt` SRS cache (no `infinity` padding, 1.5 cache lines/pt, `is_zero` checked once).
++//! - O(N) counting sort per window with zero intermediate `digits` allocation.
++//! - Fine-grained work-stealing tasks (`TASK = 4096` points) so fast cores steal work from slow cores.
++//! - Fused AArch64 `affine_add_step` (1.7 KB code size, loads modulus once per point add instead of 11x).
++//! - Binary-tree affine `weigh()` (~12 Fq muls per bucket vs ~31 in projective running-sum).
++
++use core::cell::RefCell;
++use rayon::prelude::*;
++use snarkvm_curves::{
++    AffineCurve,
++    ProjectiveCurve,
++    bls12_377::{Fq, G1Affine, G1Projective},
++};
++use snarkvm_fields::{Field, One, Zero};
++use snarkvm_utilities::BigInteger256;
++use std::sync::{Arc, RwLock};
++
++
++/// Compact non-identity affine point (96 bytes = `[u64; 12]`, no `infinity` padding).
++#[repr(C)]
++#[derive(Clone, Copy)]
++struct Pt {
++    x: Fq,
++    y: Fq,
++}
++
++const ZERO_FQ: Fq = snarkvm_fields::Fp384(snarkvm_utilities::BigInteger384([0; 6]), core::marker::PhantomData);
++const EMPTY: Pt = Pt { x: ZERO_FQ, y: ZERO_FQ };
++/// Additions sharing one Montgomery batch inversion: 256 * 96 B = 24 KB fits cleanly in L1D cache.
++const BATCH: usize = 256;
++/// Points per bucket accumulation task; fine enough to balance big.LITTLE phone cores with zero tail stall.
++const TASK: usize = 1 << 12;
++const NEG: u32 = 1 << 31;
++
++#[cfg(target_arch = "aarch64")]
++const FQ_MODULUS: [u64; 7] = {
++    use snarkvm_curves::bls12_377::FqParameters;
++    use snarkvm_fields::FieldParameters;
++    let p = FqParameters::MODULUS.0;
++    [p[0], p[1], p[2], p[3], p[4], p[5], FqParameters::INV]
++};
++
++#[derive(Clone)]
++struct CachedBases {
++    ptr: usize,
++    len: usize,
++    first: G1Affine,
++    last: G1Affine,
++    pts: Arc<Vec<Pt>>,
++}
++
++static BASE_CACHE: RwLock<Vec<CachedBases>> = RwLock::new(Vec::new());
++
++/// Returns compact 96-byte `Pt` array for `bases`, caching the 2 most recent SRS slices (or `None` if any base is zero).
++fn cached_pts(bases: &[G1Affine]) -> Option<Arc<Vec<Pt>>> {
++    let key_ptr = bases.as_ptr() as usize;
++    let key_len = bases.len();
++    let first = bases[0];
++    let last = bases[key_len - 1];
++    {
++        let guard = BASE_CACHE.read().unwrap();
++        if let Some(hit) = guard.iter().find(|e| e.ptr == key_ptr && e.len == key_len && e.first == first && e.last == last) {
++            return Some(Arc::clone(&hit.pts));
++        }
++    }
++    if bases.par_iter().with_min_len(4096).any(|p| p.is_zero()) {
++        return None;
++    }
++    let pts: Arc<Vec<Pt>> = Arc::new(
++        bases
++            .par_iter()
++            .with_min_len(4096)
++            .map(|p| Pt { x: p.to_x_coordinate(), y: p.to_y_coordinate() })
++            .collect(),
++    );
++    let mut guard = BASE_CACHE.write().unwrap();
++    if let Some(hit) = guard.iter().find(|e| e.ptr == key_ptr && e.len == key_len && e.first == first && e.last == last) {
++        return Some(Arc::clone(&hit.pts));
++    }
++    if guard.len() >= 2 {
++        guard.remove(0);
++    }
++    guard.push(CachedBases { ptr: key_ptr, len: key_len, first, last, pts: Arc::clone(&pts) });
++    Some(pts)
++}
++
++#[inline(always)]
++fn prefetch_pt(ptr: *const Pt) {
++    #[cfg(target_arch = "x86_64")]
++    unsafe {
++        core::arch::x86_64::_mm_prefetch(ptr.cast::<i8>(), core::arch::x86_64::_MM_HINT_T0);
++        core::arch::x86_64::_mm_prefetch(ptr.cast::<i8>().add(64), core::arch::x86_64::_MM_HINT_T0);
++    }
++    #[cfg(target_arch = "aarch64")]
++    unsafe {
++        core::arch::asm!(
++            "prfm pldl1keep, [{p}]",
++            "prfm pldl1keep, [{p}, #64]",
++            p = in(reg) ptr,
++            options(nostack, preserves_flags),
++        );
++    }
++    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
++    let _ = ptr;
++}
++
++#[derive(Default)]
++struct Plan {
++    jobs: Vec<(u32, u32, u32)>,
++    lone: Vec<(u32, u32)>,
++}
++
++impl Plan {
++    fn next(&mut self, counts: &mut [u32]) -> usize {
++        self.jobs.clear();
++        self.lone.clear();
++        let (mut from, mut to) = (0u32, 0u32);
++        for c in counts.iter_mut() {
++            let pairs = *c / 2;
++            for _ in 0..pairs {
++                self.jobs.push((from, from + 1, to));
++                from += 2;
++                to += 1;
++            }
++            if *c & 1 != 0 {
++                self.lone.push((from, to));
++                from += 1;
++                to += 1;
++            }
++            *c = c.div_ceil(2);
++        }
++        to as usize
++    }
++}
++
++#[derive(Default)]
++struct Scratch {
++    prefix: Vec<Fq>,
++    delta: Vec<Fq>,
++    layers: [Vec<Pt>; 2],
++    plan: Plan,
++}
++
++thread_local! {
++    static SCRATCH: RefCell<Scratch> = RefCell::new(Scratch::default());
++}
++
++fn with_scratch<R>(f: impl FnOnce(&mut Scratch) -> R) -> R {
++    SCRATCH.with(|s| f(&mut s.borrow_mut()))
++}
++
++#[inline(always)]
++fn at_least(v: &mut Vec<Pt>, n: usize) {
++    if v.len() < n {
++        v.resize(n, EMPTY);
++    }
++}
++
++#[inline(always)]
++fn finish_affine_pair(p1: &Pt, p2: &Pt, prefix_k: &Fq, delta_k: &Fq, inv: &mut Fq, out: &mut Pt, neg_mask: u64) {
++    #[cfg(target_arch = "aarch64")]
++    {
++        let args = snarkvm_fields::aarch64::fp384::AffineAddArgs {
++            p1: (p1 as *const Pt).cast::<[u64; 12]>(),
++            p2: (p2 as *const Pt).cast::<[u64; 12]>(),
++            prefix_k: &(prefix_k.0).0,
++            delta_k: &(delta_k.0).0,
++            inv: &mut (inv.0).0,
++            out: (out as *mut Pt).cast::<[u64; 12]>(),
++            neg_mask,
++        };
++        snarkvm_fields::aarch64::fp384::affine_add_step(&args, &FQ_MODULUS);
++    }
++    #[cfg(not(target_arch = "aarch64"))]
++    {
++        let inv_d = *prefix_k * *inv;
++        *inv *= *delta_k;
++        let y1 = if neg_mask & 1 != 0 { -p1.y } else { p1.y };
++        let y2 = if neg_mask & 2 != 0 { -p2.y } else { p2.y };
++        let l = (y2 - y1) * inv_d;
++        let x3 = l.square() - p1.x - p2.x;
++        let y3 = (p1.x - x3) * l - y1;
++        *out = Pt { x: x3, y: y3 };
++    }
++}
++
++/// First tree round: reads directly from compact 96-byte cached `Pt` SRS with Pass-1 and Pass-2 prefetching.
++fn add_all_bases(
++    bases: &[Pt],
++    index: &[u32],
++    jobs: &[(u32, u32, u32)],
++    out: &mut [Pt],
++    prefix: &mut Vec<Fq>,
++    delta: &mut Vec<Fq>,
++) -> bool {
++    const PREFETCH_DIST: usize = 8;
++    for chunk in jobs.chunks(BATCH) {
++        prefix.clear();
++        delta.clear();
++        let mut acc = Fq::one();
++        for (k, &(i, j, _)) in chunk.iter().enumerate() {
++            if k + PREFETCH_DIST < chunk.len() {
++                let (pi, pj, _) = chunk[k + PREFETCH_DIST];
++                prefetch_pt(bases.as_ptr().wrapping_add((index[pi as usize] & !NEG) as usize));
++                prefetch_pt(bases.as_ptr().wrapping_add((index[pj as usize] & !NEG) as usize));
++            }
++            let x1 = bases[(index[i as usize] & !NEG) as usize].x;
++            let x2 = bases[(index[j as usize] & !NEG) as usize].x;
++            let d = x2 - x1;
++            prefix.push(acc);
++            acc *= d;
++            delta.push(d);
++        }
++        let Some(mut inv) = acc.inverse() else {
++            return false;
++        };
++        for k in (0..chunk.len()).rev() {
++            if k >= PREFETCH_DIST {
++                let (pi, pj, _) = chunk[k - PREFETCH_DIST];
++                prefetch_pt(bases.as_ptr().wrapping_add((index[pi as usize] & !NEG) as usize));
++                prefetch_pt(bases.as_ptr().wrapping_add((index[pj as usize] & !NEG) as usize));
++            }
++            let (i, j, to) = chunk[k];
++            let ai = index[i as usize];
++            let bj = index[j as usize];
++            let p1 = &bases[(ai & !NEG) as usize];
++            let p2 = &bases[(bj & !NEG) as usize];
++            let neg_mask = ((ai >> 31) as u64) | (((bj >> 31) as u64) << 1);
++            finish_affine_pair(p1, p2, &prefix[k], &delta[k], &mut inv, &mut out[to as usize], neg_mask);
++        }
++    }
++    true
++}
++
++/// Inner tree rounds and `weigh`: reads compact `Pt` directly from `src`.
++fn add_all_pts(
++    src: &[Pt],
++    jobs: &[(u32, u32, u32)],
++    out: &mut [Pt],
++    prefix: &mut Vec<Fq>,
++    delta: &mut Vec<Fq>,
++) -> bool {
++    for chunk in jobs.chunks(BATCH) {
++        prefix.clear();
++        delta.clear();
++        let mut acc = Fq::one();
++        for &(i, j, _) in chunk {
++            let d = src[j as usize].x - src[i as usize].x;
++            prefix.push(acc);
++            acc *= d;
++            delta.push(d);
++        }
++        let Some(mut inv) = acc.inverse() else {
++            return false;
++        };
++        for k in (0..chunk.len()).rev() {
++            let (i, j, to) = chunk[k];
++            finish_affine_pair(&src[i as usize], &src[j as usize], &prefix[k], &delta[k], &mut inv, &mut out[to as usize], 0);
++        }
++    }
++    true
++}
++
++fn add_all_pts_par(src: &[Pt], jobs: &[(u32, u32, u32)], out: &mut [Pt]) -> bool {
++    if jobs.len() < 2 * BATCH {
++        return with_scratch(|s| add_all_pts(src, jobs, out, &mut s.prefix, &mut s.delta));
++    }
++    let chunk_size = (jobs.len() / 16).clamp(BATCH, 2048);
++    let out_ptr = out.as_mut_ptr() as usize;
++    let out_len = out.len();
++    jobs.par_chunks(chunk_size)
++        .map(|chunk| {
++            // SAFETY: each job in `jobs` writes to a distinct `to` index in `0..out_len`.
++            let out_slice = unsafe { core::slice::from_raw_parts_mut(out_ptr as *mut Pt, out_len) };
++            with_scratch(|s| add_all_pts(src, chunk, out_slice, &mut s.prefix, &mut s.delta))
++        })
++        .reduce(|| true, |a, b| a && b)
++}
++
++fn sum_buckets(bases: &[Pt], index: &[u32], counts: &[u32], out: &mut [Pt], s: &mut Scratch) -> Option<()> {
++    let Scratch { prefix, delta, layers: [cur, next], plan } = s;
++    let mut counts = counts.to_vec();
++    at_least(cur, plan.next(&mut counts));
++    if !add_all_bases(bases, index, &plan.jobs, cur, prefix, delta) {
++        return None;
++    }
++    for &(from, to) in &plan.lone {
++        let entry = index[from as usize];
++        let p = bases[(entry & !NEG) as usize];
++        cur[to as usize] = Pt { x: p.x, y: if entry & NEG != 0 { -p.y } else { p.y } };
++    }
++    while counts.iter().any(|&c| c > 1) {
++        at_least(next, plan.next(&mut counts));
++        if !add_all_pts(cur, &plan.jobs, next, prefix, delta) {
++            return None;
++        }
++        for &(from, to) in &plan.lone {
++            next[to as usize] = cur[from as usize];
++        }
++        core::mem::swap(cur, next);
++    }
++    let mut from = 0;
++    for (k, &c) in counts.iter().enumerate() {
++        if c == 1 {
++            out[k] = cur[from];
++            from += 1;
++        }
++    }
++    Some(())
++}
++
++/// Binary-tree affine bucket reduction: computes `sum_{k=0..m-1} (k + 1) * buckets[k]` in ~2 affine adds per bucket.
++fn weigh(buckets: Vec<Pt>, full: Vec<bool>) -> Option<G1Projective> {
++    let m = buckets.len();
++    if m == 0 {
++        return Some(G1Projective::zero());
++    }
++    let levels = m.trailing_zeros() as usize;
++    let mut odd: Vec<Vec<Pt>> = vec![vec![]; levels + 1];
++    odd[levels].extend(full[m - 1].then_some(buckets[m - 1]));
++    let mut cur: Vec<Option<u32>> = (0..m).map(|w| (w > 0 && full[w - 1]).then(|| w as u32 - 1)).collect();
++    let mut pts = buckets;
++    for level in 0..levels {
++        let half = cur.len() / 2;
++        let mut out = vec![EMPTY; half];
++        let mut jobs = Vec::with_capacity(half);
++        let mut next = vec![None; half];
++        for w in 0..half {
++            if let Some(i) = cur[2 * w + 1] {
++                odd[level].push(pts[i as usize]);
++            }
++            if w == 0 {
++                continue;
++            }
++            next[w] = match (cur[2 * w], cur[2 * w + 1]) {
++                (None, None) => None,
++                (Some(a), Some(b)) => {
++                    jobs.push((a, b, w as u32));
++                    Some(w as u32)
++                }
++                (Some(a), None) | (None, Some(a)) => {
++                    out[w] = pts[a as usize];
++                    Some(w as u32)
++                }
++            };
++        }
++        if !add_all_pts_par(&pts, &jobs, &mut out) {
++            return None;
++        }
++        pts = out;
++        cur = next;
++    }
++    let mut counts: Vec<u32> = odd.iter().map(|o| o.len() as u32).collect();
++    let mut cur: Vec<Pt> = odd.concat();
++    let mut plan = Plan::default();
++    while counts.iter().any(|&c| c > 1) {
++        let mut next = vec![EMPTY; plan.next(&mut counts)];
++        if !add_all_pts_par(&cur, &plan.jobs, &mut next) {
++            return None;
++        }
++        for &(from, to) in &plan.lone {
++            next[to as usize] = cur[from as usize];
++        }
++        cur = next;
++    }
++    let mut end = cur.len();
++    let mut sum = G1Projective::zero();
++    for &c in counts.iter().rev() {
++        sum.double_in_place();
++        if c == 1 {
++            end -= 1;
++            let p = cur[end];
++            sum.add_assign_mixed(&G1Affine::from_coordinates_unchecked((p.x, p.y, false)));
++        }
++    }
++    Some(sum)
++}
++
++fn window_projective(bases: &[Pt], index: &[u32], counts: &[u32]) -> G1Projective {
++    let mut buckets = vec![G1Projective::zero(); counts.len()];
++    let mut from = 0;
++    for (bucket, &c) in buckets.iter_mut().zip(counts) {
++        for &i in &index[from..from + c as usize] {
++            let p = bases[(i & !NEG) as usize];
++            let aff = G1Affine::from_coordinates_unchecked((p.x, if i & NEG != 0 { -p.y } else { p.y }, false));
++            bucket.add_assign_mixed(&aff);
++        }
++        from += c as usize;
++    }
++    let (mut run, mut sum) = (G1Projective::zero(), G1Projective::zero());
++    for b in buckets.iter().rev() {
++        run += *b;
++        sum += run;
++    }
++    sum
++}
++
++#[inline]
++fn window_bits(n: usize) -> usize {
++    // 6 Fq muls per bucket addition, 12 Fq muls per bucket in binary-tree affine `weigh`.
++    (5..=16).min_by_key(|&c| 254usize.div_ceil(c) * (6 * n + 12 * (1 << (c - 1)))).unwrap()
++}
++
++fn recode(scalars: &[BigInteger256], c: usize) -> Vec<[u64; 4]> {
++    let mut offset = [0u64; 4];
++    for w in 0..254usize.div_ceil(c) - 1 {
++        let b = w * c + c - 1;
++        offset[b / 64] |= 1 << (b % 64);
++    }
++    scalars
++        .par_iter()
++        .with_min_len(1024)
++        .map(|s| {
++            let mut carry = 0u128;
++            core::array::from_fn(|i| {
++                carry += s.0[i] as u128 + offset[i] as u128;
++                let word = carry as u64;
++                carry >>= 64;
++                word
++            })
++        })
++        .collect()
++}
++
++/// O(N) counting sort of window `w` digits into bucket-ordered base indices.
++fn sort_window(scalars: &[[u64; 4]], c: usize, w: usize) -> (Vec<u32>, Vec<u32>) {
++    let half = 1usize << (c - 1);
++    let zero = if w + 1 < 254usize.div_ceil(c) { half as i32 } else { 0 };
++    let (word, bit) = (w * c / 64, w * c % 64);
++    let mask = (1u64 << c) - 1;
++    let digit = |s: &[u64; 4]| -> i16 {
++        let mut v = s[word] >> bit;
++        if bit + c > 64 && word < 3 {
++            v |= s[word + 1] << (64 - bit);
++        }
++        ((v & mask) as i32 - zero) as i16
++    };
++    let mut counts = vec![0u32; half];
++    for s in scalars {
++        let d = digit(s);
++        if d != 0 {
++            counts[d.unsigned_abs() as usize - 1] += 1;
++        }
++    }
++    let last_used = counts.iter().rposition(|&k| k > 0).map_or(0, |i| i + 1);
++    let trimmed = last_used.next_power_of_two().min(half);
++    counts.truncate(trimmed);
++    let mut at = Vec::with_capacity(trimmed);
++    let mut total = 0u32;
++    for &k in &counts {
++        at.push(total);
++        total += k;
++    }
++    let mut index = vec![0u32; total as usize];
++    for (i, s) in scalars.iter().enumerate() {
++        let d = digit(s);
++        if d != 0 {
++            let p = &mut at[d.unsigned_abs() as usize - 1];
++            index[*p as usize] = i as u32 | if d < 0 { NEG } else { 0 };
++            *p += 1;
++        }
++    }
++    (index, counts)
++}
++
++fn window(bases: &[Pt], (index, counts): &(Vec<u32>, Vec<u32>)) -> G1Projective {
++    if counts.is_empty() {
++        return G1Projective::zero();
++    }
++    let mut buckets = vec![EMPTY; counts.len()];
++    let mut tasks = Vec::new();
++    {
++        let (mut out, mut idx, mut cnt) = (&mut buckets[..], &index[..], &counts[..]);
++        while !cnt.is_empty() {
++            let (mut k, mut points) = (0, 0usize);
++            while k < cnt.len() && (points < TASK || k == 0) {
++                points += cnt[k] as usize;
++                k += 1;
++            }
++            let (o, rest) = out.split_at_mut(k);
++            out = rest;
++            tasks.push((&idx[..points], &cnt[..k], o));
++            idx = &idx[points..];
++            cnt = &cnt[k..];
++        }
++    }
++    let ok = tasks
++        .into_par_iter()
++        .map(|(idx, cnt, out)| idx.is_empty() || with_scratch(|s| sum_buckets(bases, idx, cnt, out, s)).is_some())
++        .reduce(|| true, |a, b| a && b);
++    if ok {
++        let full = counts.iter().map(|&k| k > 0).collect();
++        let res = weigh(buckets, full);
++        if let Some(sum) = res {
++            return sum;
++        }
++    }
++    window_projective(bases, index, counts)
++}
++
++/// Computes `sum(bases[i] * scalars[i])`, or returns `None` if `n` is outside the fast path or any base is zero.
++pub(crate) fn msm(bases: &[G1Affine], scalars: &[BigInteger256]) -> Option<G1Projective> {
++    let n = scalars.len();
++    if n < 256 || n >= NEG as usize {
++        return None;
++    }
++    let bases = cached_pts(&bases[..n])?;
++    let c = window_bits(n);
++    let recoded = recode(scalars, c);
++    let count = 254usize.div_ceil(c);
++    let sums: Vec<G1Projective> = (0..count)
++        .into_par_iter()
++        .map(|w| {
++            let sorted = sort_window(&recoded, c, w);
++            window(&bases, &sorted)
++        })
++        .collect();
++    let mut total = G1Projective::zero();
++    for s in sums.iter().rev() {
++        for _ in 0..c {
++            total.double_in_place();
++        }
++        total += *s;
++    }
++    Some(total)
++}
 diff --git a/snarkvm-algorithms/src/msm/variable_base/mod.rs b/snarkvm-algorithms/src/msm/variable_base/mod.rs
-index 414dc65..0af6d01 100644
+index 414dc65..ae0fe71 100644
 --- a/snarkvm-algorithms/src/msm/variable_base/mod.rs
 +++ b/snarkvm-algorithms/src/msm/variable_base/mod.rs
-@@ -120,6 +120,27 @@ impl VariableBase {
+@@ -14,6 +14,8 @@
+ // limitations under the License.
+ 
+ pub mod batched;
++#[cfg(not(target_arch = "wasm32"))]
++pub(crate) mod fast_g1;
+ pub mod standard;
+ 
+ #[cfg(target_arch = "x86_64")]
+@@ -120,6 +122,27 @@ impl VariableBase {
      /// `2^G::ScalarField::size_in_bits()`. See `batched::msm` for bases outside
      /// the prime-order subgroup.
      pub fn msm<G: AffineCurve>(bases: &[G], scalars: &[<G::ScalarField as PrimeField>::BigInteger]) -> G::Projective {
@@ -399,6 +1757,54 @@ index 414dc65..0af6d01 100644
          Self::msm_with_cuda_min_bases(bases, scalars, Self::cuda_min_bases().0)
      }
  
+@@ -154,6 +177,25 @@ impl VariableBase {
+         // For BLS12-377, we perform variable base MSM using a batched addition
+         // technique.
+         if TypeId::of::<G>() == TypeId::of::<G1Affine>() {
++            #[cfg(not(target_arch = "wasm32"))]
++            {
++                use core::mem::{size_of_val, transmute_copy};
++                use snarkvm_curves::bls12_377::Fr;
++                type Scalar = <Fr as PrimeField>::BigInteger;
++                if scalars.len() <= bases.len() && size_of_val(scalars) == scalars.len() * size_of::<Scalar>() {
++                    // SAFETY: `G` is `G1Affine`, so the slices already have these types.
++                    let (g1_bases, g1_scalars) = unsafe {
++                        (
++                            core::slice::from_raw_parts(bases.as_ptr().cast::<G1Affine>(), scalars.len()),
++                            core::slice::from_raw_parts(scalars.as_ptr().cast::<Scalar>(), scalars.len()),
++                        )
++                    };
++                    if let Some(sum) = fast_g1::msm(g1_bases, g1_scalars) {
++                        // SAFETY: `G::Projective` is `G1Projective`.
++                        return unsafe { transmute_copy::<_, G::Projective>(&sum) };
++                    }
++                }
++            }
+             batched::msm(bases, scalars)
+         }
+         // For all other curves, we perform variable base MSM using Pippenger's algorithm.
+diff --git a/snarkvm-algorithms/src/polycommit/kzg10/mod.rs b/snarkvm-algorithms/src/polycommit/kzg10/mod.rs
+index 1cdbe47..4414ba5 100644
+--- a/snarkvm-algorithms/src/polycommit/kzg10/mod.rs
++++ b/snarkvm-algorithms/src/polycommit/kzg10/mod.rs
+@@ -21,6 +21,7 @@
+ //! This construction achieves extractability in the algebraic group model
+ //! (AGM).
+ 
++use rayon::prelude::*;
+ use crate::{
+     fft::{DensePolynomial, Polynomial},
+     msm::VariableBase,
+@@ -390,7 +391,8 @@ fn skip_leading_zeros_and_convert_to_bigints<F: PrimeField>(p: &DensePolynomial<
+ 
+ fn convert_to_bigints<F: PrimeField>(p: &[F]) -> Vec<F::BigInteger> {
+     let to_bigint_time = timing_span!("Converting polynomial coeffs to bigints").entered();
+-    let coeffs = p.iter().map(|s| s.to_bigint()).collect::<Vec<_>>();
++    // [z-stack] Parallelize Montgomery-to-bigint conversion across all threads.
++    let coeffs = crate::cfg_iter!(p, 1_024).map(|s| s.to_bigint()).collect::<Vec<_>>();
+     drop(to_bigint_time);
+     coeffs
+ }
 diff --git a/snarkvm-algorithms/src/polycommit/sonic_pc/mod.rs b/snarkvm-algorithms/src/polycommit/sonic_pc/mod.rs
 index 118264a..680beab 100644
 --- a/snarkvm-algorithms/src/polycommit/sonic_pc/mod.rs
@@ -413,7 +1819,7 @@ index 118264a..680beab 100644
              let seed = rng.as_mut().map(|r| {
                  let mut seed = [0u8; 32];
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/indexer/circuit.rs b/snarkvm-algorithms/src/snark/varuna/ahp/indexer/circuit.rs
-index 332556b..0898214 100644
+index 332556b..b847e3c 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/indexer/circuit.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/ahp/indexer/circuit.rs
 @@ -27,7 +27,7 @@ use crate::{
@@ -425,7 +1831,27 @@ index 332556b..0898214 100644
      },
  };
  use anyhow::{Result, anyhow};
-@@ -144,7 +144,16 @@ impl<F: PrimeField, SM: SNARKMode> Circuit<F, SM> {
+@@ -114,10 +114,15 @@ impl<F: PrimeField, SM: SNARKMode> Circuit<F, SM> {
+     ) -> Result<CircuitId, SerializationError> {
+         // Unkeyed BLAKE2s-256.
+         let mut hasher = blake2s_simd::Params::new().hash_length(32).to_state();
+-        index_info.serialize_uncompressed(&mut hasher)?;
+-        a.serialize_uncompressed(&mut hasher)?;
+-        b.serialize_uncompressed(&mut hasher)?;
+-        c.serialize_uncompressed(&mut hasher)?;
++        {
++            // [z-stack] Buffer tiny per-entry writes before feeding BLAKE2s.
++            let mut writer = std::io::BufWriter::with_capacity(65536, &mut hasher);
++            index_info.serialize_uncompressed(&mut writer)?;
++            a.serialize_uncompressed(&mut writer)?;
++            b.serialize_uncompressed(&mut writer)?;
++            c.serialize_uncompressed(&mut writer)?;
++            std::io::Write::flush(&mut writer)?;
++        }
+         Ok(CircuitId(*hasher.finalize().as_array()))
+     }
+ 
+@@ -144,7 +149,16 @@ impl<F: PrimeField, SM: SNARKMode> Circuit<F, SM> {
      /// matrices in this R1CS instance.
      pub fn interpolate_matrix_evals(&self) -> Result<impl Iterator<Item = LabeledPolynomial<F>>> {
          let mut iters = Vec::with_capacity(3);
@@ -443,7 +1869,7 @@ index 332556b..0898214 100644
              iters.push(MatrixArithmetization::new::<SM>(&self.id, label, evals)?.into_iter());
          }
          Ok(iters.into_iter().flatten())
-@@ -156,6 +165,27 @@ impl<F: PrimeField, SM: SNARKMode> Circuit<F, SM> {
+@@ -156,6 +170,47 @@ impl<F: PrimeField, SM: SNARKMode> Circuit<F, SM> {
          self.a_arith.row_col = None;
          self.b_arith.row_col = None;
          self.c_arith.row_col = None;
@@ -460,13 +1886,33 @@ index 332556b..0898214 100644
 +    pub(crate) fn compute_matrix_evals(&self, matrix: usize) -> Result<MatrixEvals<F>> {
 +        let domain = |size| EvaluationDomain::<F>::new(size).ok_or_else(|| anyhow!("The circuit is too large"));
 +        let info = &self.index_info;
++        let constraint_domain = domain(info.num_constraints)?;
++        let variable_domain = domain(info.num_public_and_private_variables)?;
++        let (rows, columns) = (
++            crate::snark::varuna::matrices::domain_elements_in_parallel(&constraint_domain),
++            crate::snark::varuna::matrices::domain_elements_in_parallel(&variable_domain),
++        );
++        self.compute_matrix_evals_with_domains(matrix, &rows, &columns)
++    }
++
++    /// [z-stack] Same as [`Self::compute_matrix_evals`], reusing precomputed `constraint_domain` and `variable_domain`
++    /// element tables across all three matrices (A, B, C) of a circuit.
++    pub(crate) fn compute_matrix_evals_with_domains(
++        &self,
++        matrix: usize,
++        rows: &[F],
++        columns: &[F],
++    ) -> Result<MatrixEvals<F>> {
++        let domain = |size| EvaluationDomain::<F>::new(size).ok_or_else(|| anyhow!("The circuit is too large"));
++        let info = &self.index_info;
 +        let (matrix, arith) = [(&self.a, &self.a_arith), (&self.b, &self.b_arith), (&self.c, &self.c_arith)][matrix];
 +        matrix_evals_in_parallel(
 +            matrix,
 +            &arith.row.domain(),
-+            &domain(info.num_constraints)?,
 +            &domain(info.num_public_and_private_variables)?,
 +            &domain(info.num_public_inputs)?,
++            rows,
++            columns,
 +        )
      }
  }
@@ -576,7 +2022,7 @@ index 6fe2984..1f6fb30 100644
          Ok(IndexerState {
              constraint_domain,
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/matrices.rs b/snarkvm-algorithms/src/snark/varuna/ahp/matrices.rs
-index 3fdacd1..0b3d7fe 100644
+index 3fdacd1..039ed72 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/matrices.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/ahp/matrices.rs
 @@ -25,7 +25,7 @@ use crate::{
@@ -588,7 +2034,28 @@ index 3fdacd1..0b3d7fe 100644
  
  use anyhow::{Result, anyhow, ensure};
  
-@@ -124,6 +124,16 @@ pub struct MatrixEvals<F: PrimeField> {
+@@ -40,7 +40,10 @@ pub(crate) fn into_matrix_helper<F: Field>(
+     matrix: Vec<Vec<(F, VarIndex)>>,
+     num_input_variables: usize,
+ ) -> Result<Matrix<F>> {
+-    cfg_into_iter!(matrix)
++    // [z-stack] Coarse min_len avoids Rayon Latch contention across ~100k tiny rows.
++    matrix
++        .into_par_iter()
++        .with_min_len(512)
+         .map(|row| {
+             let mut row_map = Vec::with_capacity(row.len());
+             for (val, column) in row {
+@@ -102,7 +105,7 @@ pub(crate) fn pad_input_for_indexer_and_prover<F: PrimeField, CS: ConstraintSyst
+ 
+ /// Evaluations of the arithmetization of a matrix, i. e. of its `row`, `col`,
+ /// `row_col` and `row_col_val` polynomials.
+-#[derive(Debug, CanonicalSerialize, CanonicalDeserialize, PartialEq, Eq)]
++#[derive(Clone, Debug, CanonicalSerialize, CanonicalDeserialize, PartialEq, Eq)]
+ pub struct MatrixEvals<F: PrimeField> {
+     /// Evaluations of the `row` polynomial.
+     // The k-th entry is the r_k-th element of the constraint domain R_i, where r_k is
+@@ -124,6 +127,16 @@ pub struct MatrixEvals<F: PrimeField> {
  }
  
  impl<F: PrimeField> MatrixEvals<F> {
@@ -605,34 +2072,44 @@ index 3fdacd1..0b3d7fe 100644
      pub(crate) fn evaluate(&self, lagrange_coefficients_at_point: &[F]) -> Result<[F; 4]> {
          Ok([
              self.row.evaluate_with_coeffs(lagrange_coefficients_at_point),
-@@ -213,6 +223,64 @@ pub(crate) fn matrix_evals<F: PrimeField>(
+@@ -213,6 +226,97 @@ pub(crate) fn matrix_evals<F: PrimeField>(
      })
  }
  
++/// [z-stack] Computes `[1, g, g^2, ..., g^{n-1}]` in parallel (using vectorized scaling on WASM).
++pub(crate) fn domain_elements_in_parallel<F: PrimeField>(domain: &EvaluationDomain<F>) -> Vec<F> {
++    let n = domain.size();
++    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++    if crate::fft::wasm32::is_vectorized::<F, F>(n) {
++        let mut elements = vec![F::one(); n];
++        crate::fft::wasm32::scale_by_powers(&mut elements, domain.group_gen, F::one());
++        return elements;
++    }
++    const CHUNK: usize = 1 << 11;
++    let mut elements = vec![F::one(); n];
++    cfg_chunks_mut!(elements, CHUNK).enumerate().for_each(|(chunk, elements)| {
++        let mut element = domain.group_gen.pow([(chunk * CHUNK) as u64]);
++        for slot in elements {
++            *slot = element;
++            element *= domain.group_gen;
++        }
++    });
++    elements
++}
++
 +/// [z-stack] What [`matrix_evals`] returns, but for `row_col`, without a copy of that and with every thread at work.
 +pub(crate) fn matrix_evals_in_parallel<F: PrimeField>(
 +    matrix: &Matrix<F>,
 +    non_zero_domain: &EvaluationDomain<F>,
-+    constraint_domain: &EvaluationDomain<F>,
 +    variable_domain: &EvaluationDomain<F>,
 +    input_domain: &EvaluationDomain<F>,
++    rows: &[F],
++    columns: &[F],
 +) -> Result<MatrixEvals<F>> {
 +    /// Rows, columns and values that a task fills in. Rows have two or three entries on average.
 +    const CHUNK: usize = 1 << 11;
 +    let _time = timing_span!("Computing row, col and val evals").entered();
 +
-+    let elements = |domain: &EvaluationDomain<F>| -> Vec<F> {
-+        let mut elements = vec![F::one(); domain.size()];
-+        cfg_chunks_mut!(elements, CHUNK).enumerate().for_each(|(chunk, elements)| {
-+            let mut element = domain.group_gen.pow([(chunk * CHUNK) as u64]);
-+            for slot in elements {
-+                *slot = element;
-+                element *= domain.group_gen;
-+            }
-+        });
-+        elements
-+    };
-+    let (rows, columns) = (elements(constraint_domain), elements(variable_domain));
 +    ensure!(matrix.len() <= rows.len(), "The matrix exceeds the constraint domain");
 +
 +    // Entries past the last one are at row 0 (1 in R_i) and column 0 (1 in C_i), with value 0.
@@ -649,19 +2126,42 @@ index 3fdacd1..0b3d7fe 100644
 +        (val, rest.2) = rest.2.split_at_mut(count);
 +        tasks.push((&rows[chunk * CHUNK..], entries, row, col, val));
 +    }
++
++    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++    let vectorized = crate::fft::wasm32::is_fr::<F>();
++    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
++    let vectorized = false;
++
++    let _total_entries: usize = tasks.iter().map(|t| t.2.len()).sum();
++    // [z-stack] Pre-map `columns` by subdomain index once (O(|C|)) so the O(|K|) scatter loop does zero integer divisions.
++    let reindexed_columns: Vec<F> = (0..variable_domain.size())
++        .map(|idx| variable_domain.reindex_by_subdomain(input_domain, idx).map(|mapped| columns[mapped]))
++        .collect::<Result<Vec<_>>>()?;
 +    cfg_into_iter!(tasks).try_for_each(|(rows, entries, row, col, val)| {
 +        let mut k = 0;
 +        for (entries, &r) in entries.iter().zip(rows) {
 +            for (value, variable) in entries {
-+                let c = columns[variable_domain.reindex_by_subdomain(input_domain, *variable)?];
++                let c = *reindexed_columns
++                    .get(*variable)
++                    .ok_or_else(|| anyhow!("index ({variable}) must be smaller than variable_domain.size()"))?;
 +                row[k] = r;
 +                col[k] = c;
-+                val[k] = if value.is_one() { r * c } else { r * c * value };
++                val[k] = if vectorized {
++                    *value
++                } else if value.is_one() {
++                    r * c
++                } else {
++                    r * c * value
++                };
 +                k += 1;
 +            }
 +        }
 +        anyhow::Ok(())
 +    })?;
++    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++    if vectorized && _total_entries > 0 {
++        crate::fft::wasm32::mul_row_col_val(&row[.._total_entries], &col[.._total_entries], &mut row_col_val[.._total_entries]);
++    }
 +
 +    let on_domain = |evals| EvaluationsOnDomain::from_vec_and_domain(evals, *non_zero_domain);
 +    Ok(MatrixEvals { row: on_domain(row), col: on_domain(col), row_col: None, row_col_val: on_domain(row_col_val) })
@@ -670,7 +2170,7 @@ index 3fdacd1..0b3d7fe 100644
  // TODO for debugging: add test that checks result of arithmetize_matrix(M).
  /// Contains information about the arithmetization of the matrices
  #[derive(Clone, Debug, CanonicalSerialize, CanonicalDeserialize, PartialEq, Eq)]
-@@ -279,22 +347,10 @@ impl<F: PrimeField> MatrixArithmetization<F> {
+@@ -279,22 +383,10 @@ impl<F: PrimeField> MatrixArithmetization<F> {
      }
  }
  
@@ -697,7 +2197,7 @@ index 3fdacd1..0b3d7fe 100644
  }
  
  #[cfg(test)]
-@@ -365,6 +421,16 @@ mod tests {
+@@ -365,6 +457,16 @@ mod tests {
                  &variable_domain_elements,
              )
              .unwrap();
@@ -794,7 +2294,7 @@ index f3f3389..60f4150 100644
  }
  
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/fourth.rs b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/fourth.rs
-index a0523be..8bfe913 100644
+index a0523be..bdfd202 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/fourth.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/fourth.rs
 @@ -30,12 +30,13 @@ use crate::{
@@ -812,7 +2312,7 @@ index a0523be..8bfe913 100644
  use std::{borrow::Cow, collections::BTreeMap};
  
  type Sum<F> = F;
-@@ -82,11 +83,11 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+@@ -82,20 +83,43 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
          let verifier::SecondMessage { alpha, .. } = second_message;
          let verifier::ThirdMessage { beta } = third_message;
  
@@ -826,65 +2326,260 @@ index a0523be..8bfe913 100644
              let v_R_i_at_alpha = state_i.constraint_domain.evaluate_vanishing_polynomial(*alpha);
              let v_C_i_at_beta = state_i.variable_domain.evaluate_vanishing_polynomial(*beta);
              let v_R_i_alpha_v_C_i_beta = v_R_i_at_alpha * v_C_i_at_beta;
-@@ -94,8 +95,21 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+             let k_domains = [state_i.non_zero_a_domain, state_i.non_zero_b_domain, state_i.non_zero_c_domain];
              let ariths = [&circuit.a_arith, &circuit.b_arith, &circuit.c_arith];
              let id = circuit.id;
++            // [z-stack] Compute row/column domain element tables once per circuit instead of three times.
++            let shared_domains = if ariths.iter().any(|a| a.row.evaluations.is_empty()) {
++                Some(std::sync::Arc::new((
++                    crate::snark::varuna::matrices::domain_elements_in_parallel(&state_i.constraint_domain),
++                    crate::snark::varuna::matrices::domain_elements_in_parallel(&state_i.variable_domain),
++                )))
++            } else {
++                None
++            };
  
 -            for (matrix_label, non_zero_domain, arith) in itertools::izip!(matrix_labels, k_domains, ariths) {
 +            for (matrix, (matrix_label, non_zero_domain, arith)) in
 +                itertools::izip!(matrix_labels, k_domains, ariths).enumerate()
 +            {
++                let shared_domains = shared_domains.clone();
                  pool.add_job(move || {
-+                    // [z-stack] Evaluations that the circuit does not hold live as long as their job.
-+                    let own;
++                    // [z-stack] Evaluations that the circuit does not hold live as long as their job and are owned
++                    // so `row_col_val` can be transformed in place without an 8 MB clone per matrix.
 +                    let arith = if arith.row.evaluations.is_empty() {
-+                        own = match circuit.compute_matrix_evals(matrix) {
-+                            Ok(evals) => evals,
++                        let (rows, columns) = shared_domains.as_deref().unwrap();
++                        match circuit.compute_matrix_evals_with_domains(matrix, rows, columns) {
++                            Ok(evals) => Cow::Owned(evals),
 +                            Err(error) => return (circuit, Err(error)),
-+                        };
-+                        &own
++                        }
 +                    } else {
-+                        arith
++                        Cow::Borrowed(arith)
 +                    };
                      let result = Self::calculate_matrix_sumcheck_witness(
                          matrix_label,
                          id,
-@@ -168,7 +182,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
-         // matrix.
-         let cross_products: Vec<F> = row_on_K
-             .evaluations
+@@ -151,7 +175,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+         constraint_domain: EvaluationDomain<F>,
+         variable_domain: EvaluationDomain<F>,
+         non_zero_domain: EvaluationDomain<F>,
+-        arithmetization: &MatrixEvals<F>,
++        arithmetization: Cow<'_, MatrixEvals<F>>,
+         alpha: F,
+         beta: F,
+         v_R_i_alpha_v_C_i_beta: F,
+@@ -159,64 +183,159 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+         fft_precomputation: &FFTPrecomputation<F>,
+         ifft_precomputation: &IFFTPrecomputation<F>,
+     ) -> Result<(Sum<F>, Lhs<F>, Gpoly<F>, Apoly<F>, Bpoly<F>)> {
+-        let (row_on_K, col_on_K, row_col_val) =
+-            (&arithmetization.row, &arithmetization.col, &arithmetization.row_col_val);
+         let R_size_C_size = constraint_domain.size_as_field_element * variable_domain.size_as_field_element;
+-
+-        // Precompute (alpha - row[i]) * (beta - col[i]) once and reuse for both b_poly
+-        // evals and f inverses, saving K redundant field multiplications per
+-        // matrix.
+-        let cross_products: Vec<F> = row_on_K
+-            .evaluations
 -            .iter()
-+            .par_iter()
-             .zip_eq(&col_on_K.evaluations)
-             .map(|(&r, &c)| (alpha - r) * (beta - c))
-             .collect();
-@@ -177,7 +191,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
-         job_pool.add_job(|| {
-             let a_poly_time = timing_span!("Computing a poly", %label).entered();
-             let a_poly = {
+-            .zip_eq(&col_on_K.evaluations)
+-            .map(|(&r, &c)| (alpha - r) * (beta - c))
+-            .collect();
+-
+-        let mut job_pool = snarkvm_utilities::ExecutionPool::with_capacity(2);
+-        job_pool.add_job(|| {
+-            let a_poly_time = timing_span!("Computing a poly", %label).entered();
+-            let a_poly = {
 -                let evals = row_col_val.evaluations.iter().map(|v| v_R_i_alpha_v_C_i_beta * v).collect();
-+                let evals = row_col_val.evaluations.par_iter().map(|v| v_R_i_alpha_v_C_i_beta * v).collect();
-                 EvaluationsOnDomain::from_vec_and_domain(evals, non_zero_domain)
-                     .interpolate_with_pc(ifft_precomputation)
-             };
-@@ -188,7 +202,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
-         job_pool.add_job(|| {
-             let b_poly_time = timing_span!("Computing b poly", %label).entered();
-             let b_poly = {
+-                EvaluationsOnDomain::from_vec_and_domain(evals, non_zero_domain)
+-                    .interpolate_with_pc(ifft_precomputation)
+-            };
+-            drop(a_poly_time);
+-            a_poly
+-        });
+-
+-        job_pool.add_job(|| {
+-            let b_poly_time = timing_span!("Computing b poly", %label).entered();
+-            let b_poly = {
 -                let evals: Vec<F> = cross_products.iter().map(|&cp| R_size_C_size * cp).collect();
-+                let evals: Vec<F> = cross_products.par_iter().map(|&cp| R_size_C_size * cp).collect();
-                 EvaluationsOnDomain::from_vec_and_domain(evals, non_zero_domain)
-                     .interpolate_with_pc(ifft_precomputation)
-             };
-@@ -205,7 +219,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+-                EvaluationsOnDomain::from_vec_and_domain(evals, non_zero_domain)
+-                    .interpolate_with_pc(ifft_precomputation)
+-            };
+-            drop(b_poly_time);
+-            b_poly
+-        });
+-        let [a_poly, b_poly]: [_; 2] = job_pool.execute_all().try_into().unwrap();
+-
+-        let f_evals_time = timing_span!("Computing f evals on K", %label).entered();
+-        // Move cross_products directly into inverses - no second pass over row/col
+-        // needed.
+-        let mut inverses = cross_products;
+-
          let matrix_sumcheck_constants = v_R_i_alpha_v_C_i_beta * constraint_domain.size_inv * variable_domain.size_inv;
-         batch_inversion_and_mul(&mut inverses, &matrix_sumcheck_constants);
+-        batch_inversion_and_mul(&mut inverses, &matrix_sumcheck_constants);
  
 -        inverses.iter_mut().zip_eq(&row_col_val.evaluations).for_each(|(inv, v)| *inv *= v);
-+        inverses.par_iter_mut().zip_eq(&row_col_val.evaluations).for_each(|(inv, v)| *inv *= v);
-         let f_evals_on_K = inverses;
+-        let f_evals_on_K = inverses;
++        // [z-stack] Vectorized Fr ops + fused scaled IFFTs + in-place `row_col_val` IFFT (saves 48 MB cloning).
++        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++        let (a_poly, b_poly, f) = if crate::fft::wasm32::is_vectorized::<F, F>(non_zero_domain.size()) {
++            let (mut cross_products, cp_inv_c) = crate::fft::wasm32::cross_products_unscaled(
++                alpha,
++                beta,
++                &arithmetization.row.evaluations,
++                &arithmetization.col.evaluations,
++            );
++            let b_poly = {
++                let _b_poly_time = timing_span!("Computing b poly", %label).entered();
++                let mut coeffs = cross_products.clone();
++                crate::fft::wasm32::transform_coset(
++                    &mut coeffs,
++                    non_zero_domain.group_gen,
++                    None,
++                    Some((non_zero_domain.size_inv * R_size_C_size * cp_inv_c, None)),
++                );
++                DensePolynomial::from_coefficients_vec(coeffs)
++            };
++            let inv_c2 = {
++                let _f_evals_time = timing_span!("Computing f evals on K", %label).entered();
++                let coeff = matrix_sumcheck_constants * cp_inv_c.inverse().unwrap();
++                crate::fft::wasm32::batch_inversion_and_mul(&mut cross_products, coeff);
++                crate::fft::wasm32::mul_assign_unscaled(&mut cross_products, &arithmetization.row_col_val.evaluations)
++            };
++            let f = {
++                let _f_poly_time = timing_span!("Computing f poly", %label).entered();
++                crate::fft::wasm32::transform_coset(
++                    &mut cross_products,
++                    non_zero_domain.group_gen,
++                    None,
++                    Some((non_zero_domain.size_inv * inv_c2, None)),
++                );
++                DensePolynomial::from_coefficients_vec(cross_products)
++            };
++            let a_poly = {
++                let _a_poly_time = timing_span!("Computing a poly", %label).entered();
++                let mut coeffs = match arithmetization {
++                    Cow::Owned(evals) => evals.row_col_val.evaluations,
++                    Cow::Borrowed(evals) => evals.row_col_val.evaluations.clone(),
++                };
++                crate::fft::wasm32::transform_coset(
++                    &mut coeffs,
++                    non_zero_domain.group_gen,
++                    None,
++                    Some((non_zero_domain.size_inv * v_R_i_alpha_v_C_i_beta, None)),
++                );
++                DensePolynomial::from_coefficients_vec(coeffs)
++            };
++            (a_poly, b_poly, f)
++        } else {
++            let (row_on_K, col_on_K, row_col_val) =
++                (&arithmetization.row, &arithmetization.col, &arithmetization.row_col_val);
++            let cross_products: Vec<F> = row_on_K
++                .evaluations
++                .par_iter()
++                .zip_eq(&col_on_K.evaluations)
++                .map(|(&r, &c)| (alpha - r) * (beta - c))
++                .collect();
  
-         drop(f_evals_time);
+-        drop(f_evals_time);
++            let mut job_pool = snarkvm_utilities::ExecutionPool::with_capacity(2);
++            job_pool.add_job(|| {
++                let a_poly_time = timing_span!("Computing a poly", %label).entered();
++                let a_poly = {
++                    let evals = row_col_val.evaluations.par_iter().map(|v| v_R_i_alpha_v_C_i_beta * v).collect();
++                    EvaluationsOnDomain::from_vec_and_domain(evals, non_zero_domain)
++                        .interpolate_with_pc(ifft_precomputation)
++                };
++                drop(a_poly_time);
++                a_poly
++            });
+ 
+-        let f_poly_time = timing_span!("Computing f poly", %label).entered();
+-        // we define f as the rational equation for which we're running the sumcheck
+-        // protocol
+-        let f = EvaluationsOnDomain::from_vec_and_domain(f_evals_on_K, non_zero_domain)
+-            .interpolate_with_pc(ifft_precomputation);
++            job_pool.add_job(|| {
++                let b_poly_time = timing_span!("Computing b poly", %label).entered();
++                let b_poly = {
++                    let evals: Vec<F> = cross_products.par_iter().map(|&cp| R_size_C_size * cp).collect();
++                    EvaluationsOnDomain::from_vec_and_domain(evals, non_zero_domain)
++                        .interpolate_with_pc(ifft_precomputation)
++                };
++                drop(b_poly_time);
++                b_poly
++            });
++            let [a_poly, b_poly]: [_; 2] = job_pool.execute_all().try_into().unwrap();
+ 
+-        drop(f_poly_time);
++            let f_evals_time = timing_span!("Computing f evals on K", %label).entered();
++            let mut inverses = cross_products;
++            batch_inversion_and_mul(&mut inverses, &matrix_sumcheck_constants);
++            inverses.par_iter_mut().zip_eq(&row_col_val.evaluations).for_each(|(inv, v)| *inv *= v);
++            let f_evals_on_K = inverses;
++            drop(f_evals_time);
++
++            let f_poly_time = timing_span!("Computing f poly", %label).entered();
++            let f = EvaluationsOnDomain::from_vec_and_domain(f_evals_on_K, non_zero_domain)
++                .interpolate_with_pc(ifft_precomputation);
++            drop(f_poly_time);
++            (a_poly, b_poly, f)
++        };
++
++        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
++        let (a_poly, b_poly, f) = {
++            let (row_on_K, col_on_K, row_col_val) =
++                (&arithmetization.row, &arithmetization.col, &arithmetization.row_col_val);
++            // Precompute (alpha - row[i]) * (beta - col[i]) once and reuse for both b_poly
++            // evals and f inverses, saving K redundant field multiplications per
++            // matrix.
++            let cross_products: Vec<F> = row_on_K
++                .evaluations
++                .par_iter()
++                .zip_eq(&col_on_K.evaluations)
++                .map(|(&r, &c)| (alpha - r) * (beta - c))
++                .collect();
++
++            let mut job_pool = snarkvm_utilities::ExecutionPool::with_capacity(2);
++            job_pool.add_job(|| {
++                let a_poly_time = timing_span!("Computing a poly", %label).entered();
++                let a_poly = {
++                    let evals = row_col_val.evaluations.par_iter().map(|v| v_R_i_alpha_v_C_i_beta * v).collect();
++                    EvaluationsOnDomain::from_vec_and_domain(evals, non_zero_domain)
++                        .interpolate_with_pc(ifft_precomputation)
++                };
++                drop(a_poly_time);
++                a_poly
++            });
++
++            job_pool.add_job(|| {
++                let b_poly_time = timing_span!("Computing b poly", %label).entered();
++                let b_poly = {
++                    let evals: Vec<F> = cross_products.par_iter().map(|&cp| R_size_C_size * cp).collect();
++                    EvaluationsOnDomain::from_vec_and_domain(evals, non_zero_domain)
++                        .interpolate_with_pc(ifft_precomputation)
++                };
++                drop(b_poly_time);
++                b_poly
++            });
++            let [a_poly, b_poly]: [_; 2] = job_pool.execute_all().try_into().unwrap();
++
++            let f_evals_time = timing_span!("Computing f evals on K", %label).entered();
++            let mut inverses = cross_products;
++            batch_inversion_and_mul(&mut inverses, &matrix_sumcheck_constants);
++            inverses.par_iter_mut().zip_eq(&row_col_val.evaluations).for_each(|(inv, v)| *inv *= v);
++            let f_evals_on_K = inverses;
++            drop(f_evals_time);
++
++            let f_poly_time = timing_span!("Computing f poly", %label).entered();
++            let f = EvaluationsOnDomain::from_vec_and_domain(f_evals_on_K, non_zero_domain)
++                .interpolate_with_pc(ifft_precomputation);
++            drop(f_poly_time);
++            (a_poly, b_poly, f)
++        };
+         let g = DensePolynomial::from_coefficients_slice(&f.coeffs[1..]);
+         let f_at_zero = f.coeffs[0];
+         // `b * f = a` on the domain for any `alpha` and `beta`: where
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/prepare_third.rs b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/prepare_third.rs
 index bd42474..6ba528f 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/prepare_third.rs
@@ -1135,7 +2830,7 @@ index bd42474..6ba528f 100644
              // Sanity check that we're collecting data from the same circuits.
              assert_eq!(circuit_a, circuit_b);
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/third.rs b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/third.rs
-index d62364e..9c5a623 100644
+index d62364e..21d2dfc 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/third.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/third.rs
 @@ -19,28 +19,32 @@ use crate::{
@@ -1183,18 +2878,6 @@ index d62364e..9c5a623 100644
  
 -        let assignments = Self::calculate_assignments(&mut state)?;
 -        let matrix_transposes = Self::calculate_matrix_transpose(&mut state)?;
--
--        let (h_1, x_g_1_sum, msg) = Self::calculate_lineval_sumcheck_witness(
--            &mut state,
--            &third_round_batch_combiners,
--            assignments,
--            matrix_transposes,
--            &alpha,
--            &eta_a,
--            &eta_b,
--            &eta_c,
--            varuna_version,
--        )?;
 +        let (h_1, x_g_1_sum, msg) = if matches!(varuna_version, VarunaVersion::V2 | VarunaVersion::V3)
 +            && state.circuit_specific_states.values().all(|s| s.m_at_alpha_evals.is_some())
 +        {
@@ -1217,7 +2900,18 @@ index d62364e..9c5a623 100644
 +                cs.z_evals = None;
 +            }
 +            let matrices = Self::matrices(&state); // [z-stack]
-+
+ 
+-        let (h_1, x_g_1_sum, msg) = Self::calculate_lineval_sumcheck_witness(
+-            &mut state,
+-            &third_round_batch_combiners,
+-            assignments,
+-            matrix_transposes,
+-            &alpha,
+-            &eta_a,
+-            &eta_b,
+-            &eta_c,
+-            varuna_version,
+-        )?;
 +            Self::calculate_lineval_sumcheck_witness(
 +                &mut state,
 +                &third_round_batch_combiners,
@@ -1242,7 +2936,7 @@ index d62364e..9c5a623 100644
  
          drop(x_g_1_sum); // Be assured we don't use x_g_1_sum anymore
  
-@@ -136,12 +161,162 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+@@ -136,12 +161,188 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
          Ok((msg, oracles, state))
      }
  
@@ -1295,6 +2989,13 @@ index d62364e..9c5a623 100644
 +            let (wa, wb, wc) = (multiplier * eta_a, multiplier * eta_b, multiplier * eta_c);
 +
 +            // Combine M_a, M_b, M_c on variable_domain into one vector of evaluations.
++            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++            let mut m_comb_evals: Vec<F> = if crate::fft::wasm32::is_fr::<F>() && m_a.len() >= 64 {
++                crate::fft::wasm32::lincomb3(&m_a, &m_b, &m_c, wa, wb, wc)
++            } else {
++                m_a.par_iter().zip_eq(&m_b).zip_eq(&m_c).map(|((&a, &b), &c)| wa * a + wb * b + wc * c).collect()
++            };
++            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
 +            let mut m_comb_evals: Vec<F> = m_a
 +                .par_iter()
 +                .zip_eq(&m_b)
@@ -1341,11 +3042,30 @@ index d62364e..9c5a623 100644
 +            // Write M_comb * Z_comb = L + X^n * H = H * (X^n - 1) + (L + H).
 +            // Its remainder modulo X^n - 1 is L + H, whose evaluations on C_i are M_comb(h) * Z_comb(h).
 +            let mut xg_evals = z_comb_evals;
-+            xg_evals
-+                .par_chunks_mut(1024)
-+                .zip_eq(m_comb_evals.par_chunks(1024))
-+                .for_each(|(z, m)| z.iter_mut().zip(m).for_each(|(a, b)| *a *= b));
-+            variable_domain.in_order_ifft_in_place_with_pc(&mut xg_evals, &circuit.ifft_precomputation);
++            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++            if crate::fft::wasm32::is_vectorized::<F, F>(variable_domain.size()) {
++                let inv_c = crate::fft::wasm32::mul_assign_unscaled(&mut xg_evals, &m_comb_evals);
++                crate::fft::wasm32::transform_coset(
++                    &mut xg_evals,
++                    variable_domain.group_gen,
++                    None,
++                    Some((variable_domain.size_inv * inv_c, None)),
++                );
++            } else {
++                xg_evals
++                    .par_chunks_mut(1024)
++                    .zip_eq(m_comb_evals.par_chunks(1024))
++                    .for_each(|(z, m)| z.iter_mut().zip(m).for_each(|(a, b)| *a *= b));
++                variable_domain.in_order_ifft_in_place_with_pc(&mut xg_evals, &circuit.ifft_precomputation);
++            }
++            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
++            {
++                xg_evals
++                    .par_chunks_mut(1024)
++                    .zip_eq(m_comb_evals.par_chunks(1024))
++                    .for_each(|(z, m)| z.iter_mut().zip(m).for_each(|(a, b)| *a *= b));
++                variable_domain.in_order_ifft_in_place_with_pc(&mut xg_evals, &circuit.ifft_precomputation);
++            }
 +            let xg_1_i = DensePolynomial::from_coefficients_vec(xg_evals);
 +
 +            // Compute H = (M_comb * Z_comb - (L + H)) / (X^n - 1) via size-n coset transforms.
@@ -1406,7 +3126,7 @@ index d62364e..9c5a623 100644
          alpha: &F,
          eta_a: &F,
          eta_b: &F,
-@@ -170,17 +345,17 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+@@ -170,17 +371,17 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
              state.circuit_specific_states.len()
          );
          ensure!(
@@ -1429,7 +3149,7 @@ index d62364e..9c5a623 100644
          {
              let circuit_combiner = batch_combiner.circuit_combiner;
              let instance_combiners = &batch_combiner.instance_combiners;
-@@ -190,7 +365,8 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+@@ -190,7 +391,8 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
              let ifft_precomputation = &circuit.ifft_precomputation;
  
              // Iterate for each instance in the batch.
@@ -1439,7 +3159,7 @@ index d62364e..9c5a623 100644
                  // Destructure the optional z_m_at_alpha_polys to a vector of optional
                  // DensePolynomials.
                  let z_m_at_alpha_for_circuit = match &mut circuit_specific_state.z_m_at_alpha_polys {
-@@ -207,19 +383,23 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+@@ -207,19 +409,23 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
                  for (label, matrix_combiner, z_m_at_alpha) in
                      itertools::izip!(matrix_labels, matrix_combiners, z_m_at_alpha_for_circuit)
                  {
@@ -1468,7 +3188,7 @@ index d62364e..9c5a623 100644
                              )?;
                              Self::calculate_lineval_sumcheck_instance_witness_polys(
                                  label,
-@@ -297,8 +477,8 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+@@ -297,8 +503,8 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
  
                          let mut assignment =
                              w_poly.0.polynomial().as_dense().unwrap().mul_by_vanishing_poly(*input_domain);
@@ -1479,7 +3199,7 @@ index d62364e..9c5a623 100644
                          drop(z_time);
                          // j may not be used if the timer feature is disabled.
                          #[allow(unused_variables)]
-@@ -314,70 +494,93 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+@@ -314,70 +520,93 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
          Ok(assignments)
      }
  
@@ -1570,18 +3290,6 @@ index d62364e..9c5a623 100644
 -            .map(|col| col.iter().map(|(val, row_index)| *val * l_at_alpha[*row_index]).sum::<F>())
 -            .collect();
 -        drop(m_at_alpha_evals_time);
--
--        let z_m_at_alpha_time = timing_span!("Compute z_m_at_alpha", matrix = %matrix_label).entered();
--        let m_at_alpha = Evaluations::from_vec_and_domain(m_at_alpha_evals, *variable_domain)
--            .interpolate_with_pc(ifft_precomputation);
--        let mut multiplier = PolyMultiplier::new();
--        multiplier.add_precomputation(fft_precomputation, ifft_precomputation);
--        multiplier.add_polynomial(m_at_alpha, "m_at_alpha");
--        multiplier.add_polynomial_ref(assignment, "assignment");
--        let z_m_at_alpha = multiplier.multiply().unwrap();
--        drop(z_m_at_alpha_time);
--
--        Ok(z_m_at_alpha)
 +        let _m_at_alpha_evals_time = timing_span!("Compute m_at_alpha_evals").entered();
 +        let mut m_at_alpha_evals = vec![F::zero(); variable_domain.size()];
 +        for (row, l_at_alpha) in matrix.matrix.iter().zip(l_at_alpha) {
@@ -1592,7 +3300,16 @@ index d62364e..9c5a623 100644
 +        }
 +        Ok(m_at_alpha_evals)
 +    }
-+
+ 
+-        let z_m_at_alpha_time = timing_span!("Compute z_m_at_alpha", matrix = %matrix_label).entered();
+-        let m_at_alpha = Evaluations::from_vec_and_domain(m_at_alpha_evals, *variable_domain)
+-            .interpolate_with_pc(ifft_precomputation);
+-        let mut multiplier = PolyMultiplier::new();
+-        multiplier.add_precomputation(fft_precomputation, ifft_precomputation);
+-        multiplier.add_polynomial(m_at_alpha, "m_at_alpha");
+-        multiplier.add_polynomial_ref(assignment, "assignment");
+-        let z_m_at_alpha = multiplier.multiply().unwrap();
+-        drop(z_m_at_alpha_time);
 +    /// [z-stack] What [`Self::matrix_at_alpha`] returns, over the domain for products.
 +    pub(in crate::snark::varuna) fn extend_matrix_at_alpha(
 +        m_at_alpha_evals: Vec<F>,
@@ -1608,7 +3325,8 @@ index d62364e..9c5a623 100644
 +        domain.out_order_fft_in_place_with_pc(&mut evals, fft_precomputation);
 +        Ok(evals)
 +    }
-+
+ 
+-        Ok(z_m_at_alpha)
 +    /// [z-stack] Takes what [`Self::extend_matrix_at_alpha`] and [`Self::assignment_evals`] return.
 +    pub(in crate::snark::varuna) fn calculate_lineval_sumcheck_instance_witness(
 +        matrix_label: &str,
@@ -1662,7 +3380,7 @@ index 4f36848..0581af6 100644
                      a_polys: None,
                      b_polys: None,
                      lhs_polynomials: None,
-diff --git a/snarkvm-algorithms/src/snark/varuna/known_keys.rs b/snarkvm-algorithms/src/snark/varuna/known_keys.rs
+diff --git b/snarkvm-algorithms/src/snark/varuna/known_keys.rs b/snarkvm-algorithms/src/snark/varuna/known_keys.rs
 new file mode 100644
 index 0000000..be52e22
 --- /dev/null

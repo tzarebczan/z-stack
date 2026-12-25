@@ -49,6 +49,10 @@ macro_rules! adx_or {
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64", target_feature = "adx", target_feature = "bmi2"))]
 mod adx;
 
+/// [z-stack] Field multiplication in AArch64 assembly for Android & iOS.
+#[cfg(target_arch = "aarch64")]
+pub mod aarch64;
+
 /// [z-stack] Field multiplication for WebAssembly.
 #[cfg(any(target_arch = "wasm32", test))]
 mod wasm32;
