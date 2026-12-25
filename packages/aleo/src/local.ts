@@ -138,6 +138,8 @@ export async function executeLocalProgram(options: {
   spendsRecords: boolean;
   local: AleoLocalProving;
   signal?: AbortSignal;
+  /** Optional internal hook capturing the signed transaction JSON right after proving. */
+  onProved?: (transaction: string) => void;
   beforeSubmit?: UsdcxBeforeSubmit;
   maySubmit?: () => boolean;
   onProgress?: (progress: UsdcxTransferProgress) => void;
@@ -249,6 +251,7 @@ export async function executeLocalProgram(options: {
     if (typeof id !== "string" || !/^at1[a-z0-9]{58}$/.test(id)) throw new AleoError("local_proving_failed");
 
     checkCancelled();
+    options.onProved?.(transaction);
     await options.beforeSubmit?.({ transactionId: id });
     onProgress({ stage: "broadcasting", transactionId: id });
     await rpc.broadcastTransaction(transaction, id, { signal, mayContinue: maySubmit });

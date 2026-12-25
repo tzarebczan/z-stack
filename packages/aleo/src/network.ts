@@ -12,6 +12,8 @@ export interface AleoNetworkConfig {
   readonly scannerUrl: string;
   /** ARC-22 stablecoin program ID. */
   readonly usdcxProgram: string;
+  /** Immutable multi-record autojoin wrapper used with delegated proving (`join_3`..`join_10`). */
+  readonly usdcxAutojoinProgram: string;
   /** Sealance freeze-list program ID paired with the stablecoin. */
   readonly freezelistProgram: string;
   /** Native credits program ID. */
@@ -38,6 +40,7 @@ export const ALEO_MAINNET: AleoNetworkConfig = Object.freeze({
   proverUrl: PROVABLE_EDGE_PROVER_URL,
   scannerUrl: PROVABLE_EDGE_SCANNER_URL,
   usdcxProgram: "usdcx_stablecoin.aleo",
+  usdcxAutojoinProgram: "aj_usdcx_stablecoin_2_10.aleo",
   freezelistProgram: "usdcx_freezelist.aleo",
   creditsProgram: "credits.aleo",
   usdcxStartBlock: ALEO_MAINNET_USDCX_START_BLOCK,
@@ -50,6 +53,7 @@ export const ALEO_TESTNET: AleoNetworkConfig = Object.freeze({
   proverUrl: PROVABLE_EDGE_PROVER_URL,
   scannerUrl: PROVABLE_EDGE_SCANNER_URL,
   usdcxProgram: "test_usdcx_stablecoin.aleo",
+  usdcxAutojoinProgram: "aj_test_usdcx_stablecoin_2_10.aleo",
   freezelistProgram: "test_usdcx_freezelist.aleo",
   creditsProgram: "credits.aleo",
   usdcxStartBlock: 0,
@@ -102,6 +106,7 @@ export function freezeAleoNetwork(
     proverUrl: assertValidEndpointUrl(network.proverUrl ?? base.proverUrl),
     scannerUrl: assertValidEndpointUrl(network.scannerUrl ?? base.scannerUrl),
     usdcxProgram: network.usdcxProgram ?? base.usdcxProgram,
+    usdcxAutojoinProgram: network.usdcxAutojoinProgram ?? base.usdcxAutojoinProgram,
     freezelistProgram: network.freezelistProgram ?? base.freezelistProgram,
     creditsProgram: network.creditsProgram ?? base.creditsProgram,
     usdcxStartBlock: network.usdcxStartBlock ?? base.usdcxStartBlock,

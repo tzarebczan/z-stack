@@ -73,7 +73,14 @@ export {
   parseAleoUintLiteral,
   parseUsdcx,
 } from "./rpc";
-export type { AleoRpcOptions, AleoTransactionStatus, FetchLike } from "./rpc";
+export type {
+  AleoConfirmedTransaction,
+  AleoRpcOptions,
+  AleoTransactionStatus,
+  AleoTransition,
+  AleoTransitionOutput,
+  FetchLike,
+} from "./rpc";
 
 export {
   AleoRecordScanner,
@@ -102,7 +109,33 @@ export type {
 } from "./sdk";
 
 export {
+  DEFAULT_MAX_JOIN_RECORDS,
+  DELEGATED_MAX_JOIN_BATCH,
+  ESTIMATED_JOIN_FEE_MICROCREDITS,
+  ESTIMATED_PRIVATE_TRANSFER_FEE_MICROCREDITS,
+  ESTIMATED_UNSHIELD_TRANSFER_FEE_MICROCREDITS,
+  LOCAL_MAX_JOIN_BATCH,
+  buildJoinSchedule,
+  decryptJoinedUsdcxRecord,
+  dedupeUsdcxRecords,
+  estimatedJoinStepFee,
+  estimatedSelfConsolidationFee,
+  planUsdcxTransfer,
+  resolveJoinMaxBatchSize,
+  waitForUsdcxJoinOutput,
+} from "./consolidate";
+export type {
+  ConsolidateUsdcxResult,
+  PlanUsdcxTransferOptions,
+  UsdcxJoinStepHooks,
+  UsdcxJoinStepPlan,
+  UsdcxTransferPlan,
+  UsdcxTransferStepProgress,
+} from "./consolidate";
+
+export {
   ALEO_PROXY_NOT_FORWARDED_HEADER,
+  consolidateUsdcxRecords,
   executeUsdcxTransfer,
   prepareUsdcxTransfer,
   generateFreezelistProof,
