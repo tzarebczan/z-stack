@@ -352,11 +352,10 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         // `(a - b * f) / v_K_i * (K_i.size() / K.size())`. The scale is negated
         // because the helper returns the quotient of `b * f - a`. The combiners are
         // applied in the fifth round.
-        // [z-stack] On wasm32/low-memory, consume `b_poly` in place and drop `a_poly`/`b_poly` immediately;
+        // [z-stack] In low-memory mode, consume `b_poly` in place and drop `a_poly`/`b_poly` immediately;
         // `varuna::prove_batch` reconstructs their single combined `matrix_sumcheck_ab` polynomial at opening
-        // time after `FifthRound` drops `lhs_polynomials`, saving ~144 MiB of peak linear memory.
-        #[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
-        let (lhs, a_poly_opt, b_poly_opt) = {
+        // time after `FifthRound` drops `lhs_polynomials`, saving ~144 MiB of peak RAM.
+        let (lhs, a_poly_opt, b_poly_opt) = if crate::is_low_memory() {
             let lhs = non_zero_domain.divide_product_by_vanishing_poly(
                 Cow::Owned(b_poly),
                 Cow::Owned(f),
@@ -366,9 +365,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
                 ifft_precomputation,
             )?;
             (lhs, None, None)
-        };
-        #[cfg(not(any(target_arch = "wasm32", feature = "low-memory")))]
-        let (lhs, a_poly_opt, b_poly_opt) = {
+        } else {
             let lhs = non_zero_domain.divide_product_by_vanishing_poly(
                 Cow::Borrowed(&b_poly),
                 Cow::Owned(f),

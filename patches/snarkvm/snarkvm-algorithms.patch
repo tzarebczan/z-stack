@@ -1142,22 +1142,36 @@ index 0000000..43fbd24
 +}
 diff --git b/snarkvm-algorithms/src/large_jobs.rs b/snarkvm-algorithms/src/large_jobs.rs
 new file mode 100644
-index 0000000..5fdf1f0
+index 0000000..7be1ad5
 --- /dev/null
 +++ b/snarkvm-algorithms/src/large_jobs.rs
-@@ -0,0 +1,28 @@
-+//! [z-stack] Jobs that each hold much memory and are parallel within.
+@@ -0,0 +1,50 @@
++//! [z-stack] Runtime memory-mode switch and bounded-RAM job runner.
++//!
++//! Devices with plenty of RAM (`low_memory() == false`) keep intermediate polynomials and run large jobs
++//! concurrently for maximum speed. Constrained devices (iOS Safari, <= 4 GB phones, small `WebAssembly.Memory`
++//! reservations, or native devices with low available RAM) flip `set_low_memory(true)` to drop `a_poly`/`b_poly`
++//! early, run large jobs sequentially, and stay well under 1 GiB.
 +
-+#[cfg(not(any(target_arch = "wasm32", feature = "low-memory")))]
-+pub(crate) use snarkvm_utilities::ExecutionPool as LargeJobs;
++use core::sync::atomic::{AtomicBool, Ordering};
 +
-+/// Runs its jobs one after the other. In a browser or on a phone, where memory is short, that is worth more than the little time it
-+/// takes, and all threads work on each job anyway.
-+#[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
++static LOW_MEMORY: AtomicBool = AtomicBool::new(cfg!(any(target_arch = "wasm32", feature = "low-memory")));
++
++/// Whether the prover should minimize peak RAM at a slight CPU cost.
++#[inline]
++pub fn is_low_memory() -> bool {
++    LOW_MEMORY.load(Ordering::Relaxed)
++}
++
++/// Switches low-memory mode at runtime based on detected device / WebAssembly memory headroom.
++pub fn set_low_memory(enabled: bool) {
++    LOW_MEMORY.store(enabled, Ordering::Relaxed);
++}
++
++/// Runs large parallel jobs concurrently when RAM allows, or one at a time in low-memory mode.
 +pub(crate) struct LargeJobs<'a, T>(Vec<Box<dyn FnOnce() -> T + Send + 'a>>);
 +
-+#[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
-+impl<'a, T> LargeJobs<'a, T> {
++impl<'a, T: Send + Sync> LargeJobs<'a, T> {
 +    pub(crate) fn new() -> Self {
 +        Self(Vec::new())
 +    }
@@ -1171,20 +1185,29 @@ index 0000000..5fdf1f0
 +    }
 +
 +    pub(crate) fn execute_all(self) -> Vec<T> {
-+        self.0.into_iter().map(|job| job()).collect()
++        if is_low_memory() {
++            self.0.into_iter().map(|job| job()).collect()
++        } else {
++            let mut pool = snarkvm_utilities::ExecutionPool::with_capacity(self.0.len());
++            for job in self.0 {
++                pool.add_job(job);
++            }
++            pool.execute_all()
++        }
 +    }
 +}
 diff --git a/snarkvm-algorithms/src/lib.rs b/snarkvm-algorithms/src/lib.rs
-index 10c27a6..11144b7 100644
+index 10c27a6..d84941e 100644
 --- a/snarkvm-algorithms/src/lib.rs
 +++ b/snarkvm-algorithms/src/lib.rs
-@@ -35,6 +35,11 @@ pub mod srs;
+@@ -35,6 +35,12 @@ pub mod srs;
  pub mod errors;
  pub use errors::*;
  
 +// [z-stack]
 +pub mod interrupt;
 +mod large_jobs;
++pub use large_jobs::{is_low_memory, set_low_memory};
 +pub(crate) use large_jobs::LargeJobs;
 +
  /// Seals [`EvaluationsProvider`](snark::varuna::EvaluationsProvider). Only this
@@ -1829,7 +1852,7 @@ index 118264a..680beab 100644
              let seed = rng.as_mut().map(|r| {
                  let mut seed = [0u8; 32];
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/ahp.rs b/snarkvm-algorithms/src/snark/varuna/ahp/ahp.rs
-index fb9004a..f428268 100644
+index fb9004a..b3c0e8e 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/ahp.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/ahp/ahp.rs
 @@ -362,7 +362,15 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
@@ -1879,14 +1902,13 @@ index fb9004a..f428268 100644
  
                      linear_combinations.insert(g_m.label.clone(), g_m);
                  }
-@@ -410,6 +420,118 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+@@ -410,6 +420,117 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
          Ok(linear_combinations)
      }
  
 +    /// [z-stack] Computes the single combined polynomial
 +    /// `sum_{i, m} delta_{i,m} * selector_{i,m}(gamma) * (a_{i,m}(X) - (gamma * g_{i,m}(gamma) + sum_{i,m}) * b_{i,m}(X))`
 +    /// grouped by non-zero domain size so only one IFFT per distinct domain size and one `<= 16 MiB` buffer are needed.
-+    #[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
 +    pub(in crate::snark) fn compute_matrix_sumcheck_ab(
 +        circuits: &BTreeMap<CircuitId, &crate::snark::varuna::Circuit<F, SM>>,
 +        fourth_oracles: &prover::FourthOracles<F>,
@@ -2202,7 +2224,7 @@ index 6fe2984..1f6fb30 100644
          Ok(IndexerState {
              constraint_domain,
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/matrices.rs b/snarkvm-algorithms/src/snark/varuna/ahp/matrices.rs
-index 3fdacd1..ebaec38 100644
+index 3fdacd1..6c328a9 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/matrices.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/ahp/matrices.rs
 @@ -25,7 +25,7 @@ use crate::{
@@ -2252,7 +2274,7 @@ index 3fdacd1..ebaec38 100644
      pub(crate) fn evaluate(&self, lagrange_coefficients_at_point: &[F]) -> Result<[F; 4]> {
          Ok([
              self.row.evaluate_with_coeffs(lagrange_coefficients_at_point),
-@@ -213,6 +226,161 @@ pub(crate) fn matrix_evals<F: PrimeField>(
+@@ -213,6 +226,160 @@ pub(crate) fn matrix_evals<F: PrimeField>(
      })
  }
  
@@ -2349,7 +2371,6 @@ index 3fdacd1..ebaec38 100644
 +
 +/// [z-stack] Streams `c_a * row_col_val[k] - c_b * (alpha - row[k]) * (beta - col[k])` directly into `acc`
 +/// without allocating separate `row`, `col`, or `row_col_val` evaluation buffers.
-+#[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
 +#[allow(clippy::too_many_arguments)]
 +pub(crate) fn accumulate_matrix_sumcheck_ab<F: PrimeField>(
 +    acc: &mut [F],
@@ -2414,7 +2435,7 @@ index 3fdacd1..ebaec38 100644
  // TODO for debugging: add test that checks result of arithmetize_matrix(M).
  /// Contains information about the arithmetization of the matrices
  #[derive(Clone, Debug, CanonicalSerialize, CanonicalDeserialize, PartialEq, Eq)]
-@@ -279,22 +447,10 @@ impl<F: PrimeField> MatrixArithmetization<F> {
+@@ -279,22 +446,10 @@ impl<F: PrimeField> MatrixArithmetization<F> {
      }
  }
  
@@ -2441,7 +2462,7 @@ index 3fdacd1..ebaec38 100644
  }
  
  #[cfg(test)]
-@@ -365,6 +521,16 @@ mod tests {
+@@ -365,6 +520,16 @@ mod tests {
                  &variable_domain_elements,
              )
              .unwrap();
@@ -2547,7 +2568,7 @@ index f3f3389..34ed7f1 100644
  }
  
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/fourth.rs b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/fourth.rs
-index a0523be..b62c568 100644
+index a0523be..54ef464 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/fourth.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/fourth.rs
 @@ -30,12 +30,13 @@ use crate::{
@@ -2855,7 +2876,7 @@ index a0523be..b62c568 100644
          let g = DensePolynomial::from_coefficients_slice(&f.coeffs[1..]);
          let f_at_zero = f.coeffs[0];
          // `b * f = a` on the domain for any `alpha` and `beta`: where
-@@ -225,22 +352,41 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+@@ -225,22 +352,38 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
          // `(a - b * f) / v_K_i * (K_i.size() / K.size())`. The scale is negated
          // because the helper returns the quotient of `b * f - a`. The combiners are
          // applied in the fifth round.
@@ -2867,11 +2888,10 @@ index a0523be..b62c568 100644
 -            fft_precomputation,
 -            ifft_precomputation,
 -        )?;
-+        // [z-stack] On wasm32/low-memory, consume `b_poly` in place and drop `a_poly`/`b_poly` immediately;
++        // [z-stack] In low-memory mode, consume `b_poly` in place and drop `a_poly`/`b_poly` immediately;
 +        // `varuna::prove_batch` reconstructs their single combined `matrix_sumcheck_ab` polynomial at opening
-+        // time after `FifthRound` drops `lhs_polynomials`, saving ~144 MiB of peak linear memory.
-+        #[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
-+        let (lhs, a_poly_opt, b_poly_opt) = {
++        // time after `FifthRound` drops `lhs_polynomials`, saving ~144 MiB of peak RAM.
++        let (lhs, a_poly_opt, b_poly_opt) = if crate::is_low_memory() {
 +            let lhs = non_zero_domain.divide_product_by_vanishing_poly(
 +                Cow::Owned(b_poly),
 +                Cow::Owned(f),
@@ -2881,9 +2901,7 @@ index a0523be..b62c568 100644
 +                ifft_precomputation,
 +            )?;
 +            (lhs, None, None)
-+        };
-+        #[cfg(not(any(target_arch = "wasm32", feature = "low-memory")))]
-+        let (lhs, a_poly_opt, b_poly_opt) = {
++        } else {
 +            let lhs = non_zero_domain.divide_product_by_vanishing_poly(
 +                Cow::Borrowed(&b_poly),
 +                Cow::Owned(f),
@@ -3796,7 +3814,7 @@ index 4a7cd08..e00a1ac 100644
  pub use data_structures::*;
  
 diff --git a/snarkvm-algorithms/src/snark/varuna/varuna.rs b/snarkvm-algorithms/src/snark/varuna/varuna.rs
-index 62a293f..57ecd3a 100644
+index 62a293f..15c2ae8 100644
 --- a/snarkvm-algorithms/src/snark/varuna/varuna.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/varuna.rs
 @@ -86,7 +86,9 @@ impl<E: PairingEngine, FS: AlgebraicSponge<E::Fq, 2>, SM: SNARKMode> VarunaSNARK
@@ -3872,7 +3890,7 @@ index 62a293f..57ecd3a 100644
  
                      Self::absorb_sums(
                          &prover_prepare_third_message.sums.clone().into_iter().flatten().collect_vec(),
-@@ -576,10 +596,11 @@ where
+@@ -576,10 +596,15 @@ where
  
          // We take out values from state before they are consumed.
          let first_round_oracles = prover_state.first_round_oracles.take().unwrap();
@@ -3880,15 +3898,19 @@ index 62a293f..57ecd3a 100644
 -            prover_state.circuit_specific_states.values_mut().flat_map(|s| s.a_polys.take().unwrap()).collect_vec();
 -        let index_b_polys =
 -            prover_state.circuit_specific_states.values_mut().flat_map(|s| s.b_polys.take().unwrap()).collect_vec();
-+        #[cfg(not(any(target_arch = "wasm32", feature = "low-memory")))]
-+        let (index_a_polys, index_b_polys) = (
-+            prover_state.circuit_specific_states.values_mut().flat_map(|s| s.a_polys.take().unwrap()).collect_vec(),
-+            prover_state.circuit_specific_states.values_mut().flat_map(|s| s.b_polys.take().unwrap()).collect_vec(),
-+        );
++        let has_retained_ab = prover_state.circuit_specific_states.values().all(|s| s.a_polys.is_some() && s.b_polys.is_some());
++        let (index_a_polys, index_b_polys) = if has_retained_ab {
++            (
++                prover_state.circuit_specific_states.values_mut().flat_map(|s| s.a_polys.take().unwrap()).collect_vec(),
++                prover_state.circuit_specific_states.values_mut().flat_map(|s| s.b_polys.take().unwrap()).collect_vec(),
++            )
++        } else {
++            (Vec::new(), Vec::new())
++        };
  
          // --------------------------------------------------------------------
          // Fifth round
-@@ -600,25 +621,61 @@ where
+@@ -600,25 +625,58 @@ where
          let verifier_state = AHPForR1CS::<_, SM>::verifier_fifth_round(verifier_state, &mut sponge)?;
          // --------------------------------------------------------------------
  
@@ -3915,8 +3937,7 @@ index 62a293f..57ecd3a 100644
 -            AHPForR1CS::<E::Fr, SM>::num_fourth_round_oracles(num_unique_circuits) +
 -            AHPForR1CS::<E::Fr, SM>::num_fifth_round_oracles()
 -        );
-+        #[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
-+        let (polynomials, indexer_randomness) = {
++        let (polynomials, indexer_randomness) = if !has_retained_ab {
 +            let circuits_by_id: BTreeMap<CircuitId, _> =
 +                keys_to_constraints.keys().map(|pk| (pk.circuit.id, pk.circuit.deref())).collect();
 +            let matrix_sumcheck_ab = AHPForR1CS::<_, SM>::compute_matrix_sumcheck_ab(
@@ -3942,9 +3963,7 @@ index 62a293f..57ecd3a 100644
 +                AHPForR1CS::<E::Fr, SM>::num_fifth_round_oracles()
 +            );
 +            (polynomials, vec![Randomness::<E>::empty(); 1])
-+        };
-+        #[cfg(not(any(target_arch = "wasm32", feature = "low-memory")))]
-+        let (polynomials, indexer_randomness) = {
++        } else {
 +            let polynomials: Vec<_> = index_a_polys
 +                .into_iter()
 +                .chain(index_b_polys)
@@ -3968,7 +3987,7 @@ index 62a293f..57ecd3a 100644
  
          // Gather commitments in one vector.
          let witness_comm_len = if SM::ZK { first_commitments.len() - 1 } else { first_commitments.len() };
-@@ -646,7 +703,6 @@ where
+@@ -646,7 +704,6 @@ where
          };
  
          // Gather commitment randomness together.
@@ -3976,7 +3995,7 @@ index 62a293f..57ecd3a 100644
          let commitment_randomnesses: Vec<Randomness<E>> = indexer_randomness
              .into_iter()
              .chain(first_commitment_randomnesses)
-@@ -663,9 +719,6 @@ where
+@@ -663,9 +720,6 @@ where
              ensure!(commitment_randomnesses.iter().all(|r| r == &empty_randomness));
          }
  

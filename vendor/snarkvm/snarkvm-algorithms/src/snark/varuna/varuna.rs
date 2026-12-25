@@ -596,11 +596,15 @@ where
 
         // We take out values from state before they are consumed.
         let first_round_oracles = prover_state.first_round_oracles.take().unwrap();
-        #[cfg(not(any(target_arch = "wasm32", feature = "low-memory")))]
-        let (index_a_polys, index_b_polys) = (
-            prover_state.circuit_specific_states.values_mut().flat_map(|s| s.a_polys.take().unwrap()).collect_vec(),
-            prover_state.circuit_specific_states.values_mut().flat_map(|s| s.b_polys.take().unwrap()).collect_vec(),
-        );
+        let has_retained_ab = prover_state.circuit_specific_states.values().all(|s| s.a_polys.is_some() && s.b_polys.is_some());
+        let (index_a_polys, index_b_polys) = if has_retained_ab {
+            (
+                prover_state.circuit_specific_states.values_mut().flat_map(|s| s.a_polys.take().unwrap()).collect_vec(),
+                prover_state.circuit_specific_states.values_mut().flat_map(|s| s.b_polys.take().unwrap()).collect_vec(),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
 
         // --------------------------------------------------------------------
         // Fifth round
@@ -626,8 +630,7 @@ where
         trace!("Final challenge gamma: {:?}", verifier_state.gamma);
 
         // Gather prover polynomials in one vector.
-        #[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
-        let (polynomials, indexer_randomness) = {
+        let (polynomials, indexer_randomness) = if !has_retained_ab {
             let circuits_by_id: BTreeMap<CircuitId, _> =
                 keys_to_constraints.keys().map(|pk| (pk.circuit.id, pk.circuit.deref())).collect();
             let matrix_sumcheck_ab = AHPForR1CS::<_, SM>::compute_matrix_sumcheck_ab(
@@ -653,9 +656,7 @@ where
                 AHPForR1CS::<E::Fr, SM>::num_fifth_round_oracles()
             );
             (polynomials, vec![Randomness::<E>::empty(); 1])
-        };
-        #[cfg(not(any(target_arch = "wasm32", feature = "low-memory")))]
-        let (polynomials, indexer_randomness) = {
+        } else {
             let polynomials: Vec<_> = index_a_polys
                 .into_iter()
                 .chain(index_b_polys)

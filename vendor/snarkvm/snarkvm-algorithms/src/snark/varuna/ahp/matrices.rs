@@ -319,7 +319,6 @@ pub(crate) fn matrix_evals_in_parallel<F: PrimeField>(
 
 /// [z-stack] Streams `c_a * row_col_val[k] - c_b * (alpha - row[k]) * (beta - col[k])` directly into `acc`
 /// without allocating separate `row`, `col`, or `row_col_val` evaluation buffers.
-#[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn accumulate_matrix_sumcheck_ab<F: PrimeField>(
     acc: &mut [F],

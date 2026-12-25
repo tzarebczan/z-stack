@@ -11,7 +11,10 @@ use snarkvm_utilities::{BigInteger256, BigInteger384};
 use std::{
     any::Any,
     cell::RefCell,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// An affine point in a kernel's working form. Never the identity.
@@ -44,6 +47,23 @@ pub(crate) fn store<K: Kernel>(x: &K::V, y: &K::V) -> [Pt; 2] {
     [a, b]
 }
 
+/// Runtime memory-mode flag: when `true` (iOS / <=4 GB phones / <=1 GiB WASM memory), uses 1-slot base cache
+/// (64 MiB cap) and sequential outer windows (~5 MiB scratch). When `false` (plenty of RAM), keeps both SRS
+/// base arrays cached (2 slots) and runs outer windows in parallel for maximum throughput.
+static LOW_MEMORY: AtomicBool = AtomicBool::new(false);
+
+pub fn set_low_memory(enabled: bool) {
+    LOW_MEMORY.store(enabled, Ordering::Relaxed);
+    if enabled {
+        let mut guard = BASE_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+        guard[1] = None;
+    }
+}
+
+pub fn is_low_memory() -> bool {
+    LOW_MEMORY.load(Ordering::Relaxed)
+}
+
 /// Caches converted SRS base arrays across the 26 MSM calls of a proof so we do not reconvert and allocate 33–67 MB
 /// on every commitment. Keyed by `(kernel choice, slice pointer, len, sampled endpoints)` and cleared on `forget_bases()`.
 struct BaseSlot {
@@ -53,12 +73,10 @@ struct BaseSlot {
     samples: Vec<(usize, G1Affine)>,
     points: Arc<Vec<Pt>>,
 }
-/// Single-slot cache: holds one SRS array (`powers_of_beta_g` OR `shifted_powers_of_beta_g`, at most 64 MiB)
-/// so we never hold two 64 MiB converted copies at once on memory-constrained phones/iOS.
-static BASE_CACHE: Mutex<Option<BaseSlot>> = Mutex::new(None);
+static BASE_CACHE: Mutex<[Option<BaseSlot>; 2]> = Mutex::new([const { None }; 2]);
 
 pub fn forget_bases() {
-    *BASE_CACHE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    *BASE_CACHE.lock().unwrap_or_else(|p| p.into_inner()) = [const { None }; 2];
 }
 
 fn sample_points(bases: &[G1Affine]) -> Vec<(usize, G1Affine)> {
@@ -77,15 +95,19 @@ fn load_bases<K: Kernel>(bases: &[G1Affine]) -> Option<(Arc<Vec<Pt>>, usize)> {
     let from = bases.as_ptr() as usize;
     let len = bases.len();
     let stride = core::mem::size_of::<G1Affine>();
+    let low_mem = is_low_memory();
 
     if len >= MIN_CACHE {
         let guard = BASE_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(slot) = guard.as_ref()
-            && slot.choice == K::CHOICE
-            && from >= slot.from
-            && (from - slot.from) % stride == 0
-        {
-            let offset = (from - slot.from) / stride;
+        for slot in guard.iter().flatten() {
+            if slot.choice != K::CHOICE || from < slot.from {
+                continue;
+            }
+            let byte_off = from - slot.from;
+            if byte_off % stride != 0 {
+                continue;
+            }
+            let offset = byte_off / stride;
             if offset + len <= slot.len {
                 // Verify sample points that fall within our slice match (guards against freed+reused memory).
                 let ok = slot
@@ -100,9 +122,9 @@ fn load_bases<K: Kernel>(bases: &[G1Affine]) -> Option<(Arc<Vec<Pt>>, usize)> {
         }
     }
 
-    // Drop any previous cached slot BEFORE allocating the new converted Vec so peak memory never holds two at once.
-    if len >= MIN_CACHE {
-        *BASE_CACHE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    // In low-memory mode, drop the old cached slot BEFORE allocating the new one so peak RAM stays <= 1 array.
+    if low_mem && len >= MIN_CACHE {
+        *BASE_CACHE.lock().unwrap_or_else(|p| p.into_inner()) = [const { None }; 2];
     }
 
     let converted: Vec<Pt> = bases
@@ -121,7 +143,18 @@ fn load_bases<K: Kernel>(bases: &[G1Affine]) -> Option<(Arc<Vec<Pt>>, usize)> {
     let arc = Arc::new(converted);
 
     if len >= MIN_CACHE {
-        *BASE_CACHE.lock().unwrap_or_else(|p| p.into_inner()) = Some(BaseSlot {
+        let mut guard = BASE_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+        let target = if low_mem {
+            guard[1] = None;
+            0
+        } else {
+            guard
+                .iter()
+                .position(|s| s.as_ref().is_some_and(|s| s.choice == K::CHOICE && s.from == from))
+                .or_else(|| guard.iter().position(|s| s.is_none()))
+                .unwrap_or(1)
+        };
+        guard[target] = Some(BaseSlot {
             choice: K::CHOICE,
             from,
             len,
@@ -656,9 +689,16 @@ pub fn msm<K: Kernel>(bases: &[G1Affine], scalars: &[BigInteger256]) -> Option<G
         let rest: Vec<G1Projective> = if n_gpu < layout.len() {
             let (loaded, off) = load_bases::<K>(bases)?;
             let pts = &loaded[off..off + bases.len()];
-            let r = (n_gpu..layout.len())
-                .map(|w| window::<K>(pts, &sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx)))
-                .collect();
+            let r = if is_low_memory() {
+                (n_gpu..layout.len())
+                    .map(|w| window::<K>(pts, &sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx)))
+                    .collect()
+            } else {
+                (n_gpu..layout.len())
+                    .into_par_iter()
+                    .map(|w| window::<K>(pts, &sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx)))
+                    .collect()
+            };
             points = Some((loaded, off));
             r
         } else {
@@ -691,11 +731,18 @@ pub fn msm<K: Kernel>(bases: &[G1Affine], scalars: &[BigInteger256]) -> Option<G
     let recoded = recode_layout(scalars, &layout);
     let (points, off) = load_bases::<K>(bases)?;
     let pts = &points[off..off + bases.len()];
-    // Process windows in sequence (each window parallelizes across all cores via `tasks.into_par_iter()`),
+    // In low-memory mode, process windows sequentially (each still parallelizes across cores via `tasks`),
     // keeping peak per-window bucket+sort scratch to ~5 MiB instead of 18x simultaneously.
-    let sums: Vec<G1Projective> = (0..layout.len())
-        .map(|w| window::<K>(pts, &sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx)))
-        .collect();
+    let sums: Vec<G1Projective> = if is_low_memory() {
+        (0..layout.len())
+            .map(|w| window::<K>(pts, &sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx)))
+            .collect()
+    } else {
+        (0..layout.len())
+            .into_par_iter()
+            .map(|w| window::<K>(pts, &sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx)))
+            .collect()
+    };
     let mut total = sums[last_idx];
     for w in (0..last_idx).rev() {
         for _ in 0..layout[w].1 {

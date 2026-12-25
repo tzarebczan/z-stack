@@ -50,6 +50,13 @@ pub fn calibrate() -> String {
     format!("{best:?}")
 }
 
+/// Switches between high-RAM fast mode (`low_memory = false`) and <1 GiB memory-saving mode (`low_memory = true`).
+#[wasm_bindgen(js_name = setLowMemory)]
+pub fn set_low_memory(enabled: bool) {
+    snarkvm_algorithms::set_low_memory(enabled);
+    aleo_accel::msm::set_low_memory(enabled);
+}
+
 /// Where `gpu.worker.ts` finds its requests, in this module's memory.
 #[cfg(target_feature = "atomics")]
 #[wasm_bindgen(js_name = gpuControl)]

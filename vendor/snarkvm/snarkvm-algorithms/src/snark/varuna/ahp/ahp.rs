@@ -423,7 +423,6 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
     /// [z-stack] Computes the single combined polynomial
     /// `sum_{i, m} delta_{i,m} * selector_{i,m}(gamma) * (a_{i,m}(X) - (gamma * g_{i,m}(gamma) + sum_{i,m}) * b_{i,m}(X))`
     /// grouped by non-zero domain size so only one IFFT per distinct domain size and one `<= 16 MiB` buffer are needed.
-    #[cfg(any(target_arch = "wasm32", feature = "low-memory"))]
     pub(in crate::snark) fn compute_matrix_sumcheck_ab(
         circuits: &BTreeMap<CircuitId, &crate::snark::varuna::Circuit<F, SM>>,
         fourth_oracles: &prover::FourthOracles<F>,

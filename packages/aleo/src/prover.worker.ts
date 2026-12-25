@@ -44,6 +44,7 @@ interface WasmModule {
   /** Only in the builds with threads. */
   initThreadPool?(threads: number): Promise<void>;
   calibrate(): string;
+  setLowMemory?(enabled: boolean): void;
   gpuControl?(): number;
   AleoProver: new () => WasmProver;
 }
@@ -152,16 +153,29 @@ function hasRelaxedSimd(): boolean {
   );
 }
 
-function reserveMemory(initial: number): WebAssembly.Memory {
+function reserveMemory(initial: number): { memory: WebAssembly.Memory; maxPages: number } {
   let failure: unknown;
   for (const maximum of MAXIMUM_PAGES) {
     try {
-      return new WebAssembly.Memory({ initial, maximum, shared: true });
+      return { memory: new WebAssembly.Memory({ initial, maximum, shared: true }), maxPages: maximum };
     } catch (error) {
       failure = error;
     }
   }
   throw failure;
+}
+
+/**
+ * Picks high-RAM fast mode when the browser & device have comfortable headroom, and falls back to <1 GiB
+ * low-memory mode on iOS/iPadOS Safari, <= 4 GB devices, or when `WebAssembly.Memory` only granted <= 1.5 GiB.
+ */
+function shouldUseLowMemory(maxPages: number | undefined): boolean {
+  const nav = navigator as GpuScope;
+  const ua = nav.userAgent ?? "";
+  const isIos = /iPhone|iPad|iPod/i.test(ua);
+  const lowDeviceMem = typeof nav.deviceMemory === "number" && nav.deviceMemory <= 4;
+  const tightHeap = maxPages !== undefined && maxPages <= 24576;
+  return isIos || lowDeviceMem || tightHeap;
 }
 
 async function openCache(): Promise<Cache | undefined> {
@@ -203,9 +217,11 @@ async function start(options: ProverStart, report: (progress: AleoProverProgress
   const build = hasRelaxedSimd() ? "relaxed" : "simd";
   const directory = `${assetsUrl}/${build}${single ? "-single" : ""}`;
   const wasm = (await import(/* @vite-ignore */ /* webpackIgnore: true */ `${directory}/aleo_prover.js`)) as WasmModule;
-  const memory = single ? undefined : reserveMemory(manifest.initialPages[build]);
+  const reserved = single ? undefined : reserveMemory(manifest.initialPages[build]);
+  const memory = reserved?.memory;
   const binary = fetch(`${directory}/aleo_prover_bg.wasm`, { redirect: "error" });
   await wasm.default({ module_or_path: binary, memory });
+  wasm.setLowMemory?.(shouldUseLowMemory(reserved?.maxPages));
   // Overlap spawning the Rayon worker pool with creating the prover and loading/verifying the 91 MB setup files.
   const poolReady = single
     ? undefined
