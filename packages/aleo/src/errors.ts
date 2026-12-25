@@ -28,6 +28,7 @@ const messages = {
     "USDCx on Aleo has changed since this version was made. Update it, or prove with Provable instead.",
   local_proving_failed: "Proving on this device failed. Nothing was sent.",
   insufficient_fee_balance: "There is not enough public ALEO to pay the network fee.",
+  fee_exceeds_limit: "The network fee is higher than the approved maximum. Review the payment and try again.",
   fee_sponsor_unavailable:
     "The network fee could not be sponsored right now. Try again later, or pay it in ALEO.",
 } as const;

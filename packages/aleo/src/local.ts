@@ -18,10 +18,17 @@ export interface AleoFeeRequest {
   readonly signal?: AbortSignal;
 }
 
+/** Default maximum self-paid fee (0.02 ALEO) per locally proven call, matching standard USDCx sponsor caps. */
+export const DEFAULT_SELF_MAX_FEE_MICROCREDITS = 20_000n;
+
 /** Who pays the network fee of a transaction proven on this device. */
 export type AleoFeePayer =
   /** The sender, from their public ALEO. */
-  | { readonly kind: "self" }
+  | {
+      readonly kind: "self";
+      /** Maximum fee in microcredits allowed before signing `credits.aleo/fee_public` (default {@link DEFAULT_SELF_MAX_FEE_MICROCREDITS}). */
+      readonly maxFeeMicrocredits?: bigint;
+    }
   /** Someone else, who returns a signed call of `credits.aleo/fee_public`. */
   | { readonly kind: "sponsor"; authorizeFee(request: AleoFeeRequest): Promise<string> };
 
@@ -158,6 +165,11 @@ export async function executeLocalProgram(options: {
     }
   };
   assertLocalNetwork(rpc.network);
+  const maxSelfFee =
+    feePayer.kind === "self" ? (feePayer.maxFeeMicrocredits ?? DEFAULT_SELF_MAX_FEE_MICROCREDITS) : undefined;
+  if (maxSelfFee !== undefined && maxSelfFee <= 0n) {
+    throw new AleoError("invalid_configuration", undefined, "maxFeeMicrocredits must be positive");
+  }
   const exponent = setupExponent(options.local, programName, functionName, options.spendsRecords);
   checkCancelled();
   onProgress({ stage: "building_proof" });
@@ -219,6 +231,9 @@ export async function executeLocalProgram(options: {
     ledger.catch(() => undefined);
     let fee: string;
     if (feePayer.kind === "self") {
+      if (maxSelfFee !== undefined && quote.microcredits > maxSelfFee) {
+        throw new AleoError("fee_exceeds_limit", undefined, `${quote.microcredits} > ${maxSelfFee}`);
+      }
       if ((await balance) < quote.microcredits) throw new AleoError("insufficient_fee_balance");
       checkCancelled();
       const inputs = [`${quote.microcredits}u64`, "0u64", quote.executionId];
