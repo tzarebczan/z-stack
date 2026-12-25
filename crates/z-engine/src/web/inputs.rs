@@ -95,7 +95,7 @@ impl WebWallet {
             return unknown;
         }
         // The scan did not see the coin arrive, so it may have passed its spend as well.
-        if utxo.height == 0 {
+        if utxo.height == 0 || utxo.height < self.birthday() {
             return unknown;
         }
         #[cfg(feature = "transparent-pir")]

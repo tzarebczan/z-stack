@@ -33,7 +33,9 @@ pub struct InputsSpent {
     /// In the order asked. A block that this wallet read, and that is still in its chain,
     /// spends it; none up to `height` does; or `None`: this wallet cannot tell. What a
     /// server claims without such a block gives `None`. A payment that only waits to be
-    /// mined spends nothing yet. Native wallets never say `true`.
+    /// mined spends nothing yet on web. Native wallets never say `true`, never fill
+    /// `spent_by`, return `None` for every transparent coin, and return `None` whenever any
+    /// stored spender of a note exists (mined or unmined).
     pub spent: Vec<Option<bool>>,
     /// In the order asked: what spends it in that block, where `spent` is true.
     pub spent_by: Vec<Option<Spender>>,

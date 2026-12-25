@@ -4657,3 +4657,28 @@ fn only_a_scanned_block_makes_a_note_spent() {
         (vec![Some(false)], vec![None])
     );
 }
+
+/// The wallet starts at 501. A coin list names a coin from block 1; blocks 1..=500 were never read.
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn a_listed_coin_from_before_the_birthday_is_unknown() {
+    crate::set_regtest_nu6_3_height_for_thread(2);
+    let mut w = WebWallet::from_account(
+        account_from_mnemonic(REGTEST_FAUCET_MNEMONIC, Network::Regtest, 0).unwrap(),
+        501,
+    )
+    .unwrap();
+    let b1 = empty_block(501, vec![5; 32]);
+    let b2 = empty_block(502, b1.hash.clone());
+    w.apply_compact_blocks_blob(&super::super::encode_delimited([b1, b2]))
+        .unwrap();
+    w.apply_utxos_json(
+        r#"{"utxos":[{"txid":"0101010101010101010101010101010101010101010101010101010101010101","index":0,"script":"76a914d3c0870e8e13a9ec320f1280889127aa15a4c0a188ac","valueZat":625000000,"height":1,"address":"tmV1zYhR2xisn6VWdCNKHpeD4S7L1U1nPH6"}]}"#,
+    )
+    .unwrap();
+    crate::web::scan_address_fixture_structure(&mut w);
+    let answer = w
+        .inputs_spent(&[format!("transparent:{}:0", "01".repeat(32))])
+        .unwrap();
+    assert_eq!((answer.spent, answer.spent_by), (vec![None], vec![None]));
+}

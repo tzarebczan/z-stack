@@ -14,6 +14,9 @@ mod recovery_guard;
 pub use recovery_blocks::{verify_regtest_recovery_blocks, VerifiedRegtestRecoveryBlocks};
 #[cfg(any(feature = "native-pir", feature = "transparent-pir"))]
 pub use recovery_cancellation::RecoveryCancellation;
+#[cfg(test)]
+pub(super) mod inputs;
+#[cfg(not(test))]
 mod inputs;
 mod memo_status;
 mod payments;
@@ -6699,35 +6702,11 @@ mod tests {
             .unwrap();
         };
         filled(100);
+        // Native answers null while any stored spender (expired or pending) exists.
         let answer = wallet.inputs_spent(&all).unwrap();
-        assert_eq!(answer.spent, vec![Some(false), Some(false), None]);
-        assert_eq!(answer.height, wallet.scanned_height().unwrap());
-        conn.execute(
-            "UPDATE transactions SET mined_height=90 WHERE txid=?1",
-            [pending.as_slice()],
-        )
-        .unwrap();
-        // Native never says true or spent_by: mined_height is also written from node status.
-        let answer = wallet.inputs_spent(&all).unwrap();
-        assert_eq!(answer.spent, vec![Some(false), None, None]);
+        assert_eq!(answer.spent, vec![None, None, None]);
         assert_eq!(answer.spent_by, vec![None, None, None]);
-        conn.execute(
-            "UPDATE transactions SET mined_height=NULL WHERE txid=?1",
-            [pending.as_slice()],
-        )
-        .unwrap();
-        // The note itself lies above the filled blocks.
-        conn.execute(
-            "UPDATE transactions SET mined_height=5000000 WHERE txid=?1",
-            [parent.as_slice()],
-        )
-        .unwrap();
-        assert_eq!(wallet.inputs_spent(&all).unwrap().spent, vec![None; 3]);
-        conn.execute(
-            "UPDATE transactions SET mined_height=50 WHERE txid=?1",
-            [parent.as_slice()],
-        )
-        .unwrap();
+        assert_eq!(answer.height, wallet.scanned_height().unwrap());
         let bad = wallet.inputs_spent(&["sapling:x".into()]).unwrap_err();
         assert_eq!(bad.to_string(), "invalid payment input");
 
@@ -6753,6 +6732,22 @@ mod tests {
         assert!(wallet.transaction(&expired_id).unwrap().is_none());
         assert_eq!(notes(&note_a), 1);
         assert_eq!(spends(&note_a), 0);
+        // Once the stored spender is gone, note_a is unspent; note_b still has pending stored.
+        let answer = wallet.inputs_spent(&all).unwrap();
+        assert_eq!(answer.spent, vec![Some(false), None, None]);
+        assert_eq!(answer.spent_by, vec![None, None, None]);
+        // The note itself lies above the filled blocks.
+        conn.execute(
+            "UPDATE transactions SET mined_height=5000000 WHERE txid=?1",
+            [parent.as_slice()],
+        )
+        .unwrap();
+        assert_eq!(wallet.inputs_spent(&all).unwrap().spent, vec![None; 3]);
+        conn.execute(
+            "UPDATE transactions SET mined_height=50 WHERE txid=?1",
+            [parent.as_slice()],
+        )
+        .unwrap();
         assert_eq!(notes(&change), 0);
         assert!(wallet.transaction(&show(&pending)).unwrap().is_some());
         assert!(!wallet.abandon_expired(&expired_id).unwrap());

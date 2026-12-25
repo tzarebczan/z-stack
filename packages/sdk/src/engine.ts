@@ -154,11 +154,18 @@ export type InputsSpent = {
    * In the order asked. `true`: a block that this wallet read, and that is still in its chain,
    * spends it. `null`: this wallet cannot tell, also if only a server says that it was spent.
    * Never treat that as unspent.
+   *
+   * Native wallets never answer `true`, return `null` for every transparent coin, and return
+   * `null` for a shielded note while any stored spending transaction of it exists (mined or
+   * unmined, including a refused payment until it is no longer stored). Do not wait on native
+   * for `true` or for `false` while a spending payment is stored, and do not delete stored
+   * payments to force `false`.
    */
   spent: Array<boolean | null>;
   /**
    * In the order asked: the transaction (display-order ID) in that block. `null` where `spent`
-   * is not `true`. The block can still be undone: compare its height with `height`.
+   * is not `true` (always `null` on native wallets). The block can still be undone: compare
+   * its height with `height`.
    */
   spentBy: Array<{ txid: string; height: number } | null>;
 };

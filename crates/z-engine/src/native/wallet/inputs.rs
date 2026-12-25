@@ -90,9 +90,11 @@ impl NativeWallet {
     /// Whether the blocks that this wallet read leave each input unspent. No network activity.
     ///
     /// Never says that an input is spent, or by what: the library stores a node's answer
-    /// about a transaction in the same columns as what the scan read, so a spend that has a
-    /// height is unknown here. Transparent coins are always unknown: compact scanning does
-    /// not read their spends, and only a server lists them as unspent.
+    /// about a transaction in the same columns as what the scan read. It also answers `None`
+    /// whenever any stored spender of the note exists (mined or unmined), because a stored
+    /// spender with `expiry_height = 0` or a node-reported height can hide a later spend from
+    /// the scanner even after a rewind. Transparent coins are always unknown: compact scanning
+    /// does not read their spends, and only a server lists them as unspent.
     pub fn inputs_spent(&self, names: &[String]) -> Result<InputsSpent> {
         let inputs = Input::parse_all(names)?;
         let _lease = database_lease::shared(&self.paths.data_db)?;
@@ -116,15 +118,17 @@ impl NativeWallet {
     }
 }
 
-/// Whether the scan placed this note in the chain and nothing says that it was spent.
-fn note_unspent(
+/// Whether the scan placed this note in the chain and it has no stored spender at all.
+pub(in crate::native) fn note_unspent(
     conn: &rusqlite::Connection,
     pool: InputPool,
     nf: &[u8; 32],
     scanned: u32,
 ) -> Result<bool> {
     let pool = pool.name();
-    // A note above the filled blocks is known, but what follows it is not.
+    // A note above the filled blocks is known, but what follows it is not. Any stored spender
+    // row (mined or unmined) makes the note unknown, because the SQLite scanner can skip a
+    // note's nullifier when a stored spender has expiry_height = 0 or a node-reported height.
     conn.query_row(
         &format!(
             "SELECT EXISTS (
@@ -135,8 +139,7 @@ fn note_unspent(
              ) AND NOT EXISTS (
                  SELECT 1 FROM {pool}_received_notes n
                  JOIN {pool}_received_note_spends s ON s.{pool}_received_note_id = n.id
-                 JOIN transactions st ON st.id_tx = s.transaction_id
-                 WHERE n.nf = ?1 AND st.mined_height IS NOT NULL
+                 WHERE n.nf = ?1
              )"
         ),
         params![nf.as_slice(), scanned],
@@ -221,7 +224,8 @@ mod tests {
     #[test]
     fn a_node_cannot_make_a_payment_a_spender() {
         let f = fixture();
-        assert_eq!(f.ask().spent, [Some(false), None], "reserved");
+        // Stored spenders (even unmined) keep native unknown.
+        assert_eq!(f.ask().spent, [None, None], "reserved");
         let unknown = |when: &str| {
             let answer = f.ask();
             assert_eq!(
@@ -251,7 +255,12 @@ mod tests {
     #[test]
     fn a_note_that_the_scan_did_not_place_is_unknown() {
         let f = fixture();
-        assert_eq!(f.ask().spent[0], Some(false));
+        // Still has stored spenders P and Q -> unknown.
+        assert_eq!(f.ask().spent[0], None, "with stored spenders");
+        f.conn
+            .execute("DELETE FROM sapling_received_note_spends", [])
+            .unwrap();
+        assert_eq!(f.ask().spent[0], Some(false), "without any stored spender");
         let received_at = |height: u32| {
             f.conn
                 .execute(
