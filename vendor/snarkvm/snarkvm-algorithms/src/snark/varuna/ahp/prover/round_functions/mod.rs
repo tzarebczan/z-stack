@@ -130,37 +130,8 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
 
                         Self::formatted_public_input_is_admissible(&padded_public_variables)?;
 
-                        let eval_z_a_time = timing_span!("Evaluating z_A", circuit = %circuit.id, index = i).entered();
-                        let z_a = circuit
-                            .a
-                            .iter()
-                            .map(|row| {
-                                inner_product(&padded_public_variables, &private_variables, row, num_public_variables)
-                            })
-                            .collect();
-                        drop(eval_z_a_time);
-
-                        let eval_z_b_time = timing_span!("Evaluating z_B", circuit = %circuit.id, index = i).entered();
-                        let z_b = circuit
-                            .b
-                            .iter()
-                            .map(|row| {
-                                inner_product(&padded_public_variables, &private_variables, row, num_public_variables)
-                            })
-                            .collect();
-                        drop(eval_z_b_time);
-
-                        let eval_z_c_time = timing_span!("Evaluating z_C", circuit = %circuit.id, index = i).entered();
-                        let z_c = circuit
-                            .c
-                            .iter()
-                            .map(|row| {
-                                inner_product(&padded_public_variables, &private_variables, row, num_public_variables)
-                            })
-                            .collect();
-                        drop(eval_z_c_time);
-
-                        Ok(prover::Assignments::<F>(padded_public_variables, private_variables, z_a, z_b, z_c))
+                        // [z-stack] Defer z_a, z_b, z_c evaluation to SecondRound (computed on demand from z_evals).
+                        Ok(prover::Assignments::<F>(padded_public_variables, private_variables))
                     })
                     .collect::<Result<Vec<prover::Assignments<F>>, AHPError>>()?;
                 Ok((*circuit, assignments))
@@ -171,27 +142,6 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
 
         Ok(state)
     }
-}
-
-fn inner_product<F: PrimeField>(
-    public_variables: &[F],
-    private_variables: &[F],
-    row: &[(F, usize)],
-    num_public_variables: usize,
-) -> F {
-    let mut result = F::zero();
-
-    for &(ref coefficient, i) in row {
-        // Fetch the variable.
-        let variable = match i < num_public_variables {
-            true => public_variables[i],
-            false => private_variables[i - num_public_variables],
-        };
-
-        result += if coefficient.is_one() { variable } else { variable * coefficient };
-    }
-
-    result
 }
 
 #[test]

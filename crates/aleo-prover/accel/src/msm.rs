@@ -690,9 +690,16 @@ pub fn msm<K: Kernel>(bases: &[G1Affine], scalars: &[BigInteger256]) -> Option<G
             let (loaded, off) = load_bases::<K>(bases)?;
             let pts = &loaded[off..off + bases.len()];
             let r = if is_low_memory() {
-                (n_gpu..layout.len())
-                    .map(|w| window::<K>(pts, &sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx)))
-                    .collect()
+                let mut out = Vec::with_capacity(layout.len() - n_gpu);
+                let indices: Vec<usize> = (n_gpu..layout.len()).collect();
+                for chunk in indices.chunks(4) {
+                    let part: Vec<_> = chunk
+                        .par_iter()
+                        .map(|&w| window::<K>(pts, &sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx)))
+                        .collect();
+                    out.extend(part);
+                }
+                out
             } else {
                 (n_gpu..layout.len())
                     .into_par_iter()
@@ -731,12 +738,19 @@ pub fn msm<K: Kernel>(bases: &[G1Affine], scalars: &[BigInteger256]) -> Option<G
     let recoded = recode_layout(scalars, &layout);
     let (points, off) = load_bases::<K>(bases)?;
     let pts = &points[off..off + bases.len()];
-    // In low-memory mode, process windows sequentially (each still parallelizes across cores via `tasks`),
-    // keeping peak per-window bucket+sort scratch to ~5 MiB instead of 18x simultaneously.
+    // In low-memory mode, process windows in parallel chunks of 4 (~20 MiB transient scratch vs ~90 MiB
+    // for all 18 windows at once), keeping threads saturated while staying well under 1 GiB.
     let sums: Vec<G1Projective> = if is_low_memory() {
-        (0..layout.len())
-            .map(|w| window::<K>(pts, &sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx)))
-            .collect()
+        let mut out = Vec::with_capacity(layout.len());
+        let indices: Vec<usize> = (0..layout.len()).collect();
+        for chunk in indices.chunks(4) {
+            let part: Vec<_> = chunk
+                .par_iter()
+                .map(|&w| window::<K>(pts, &sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx)))
+                .collect();
+            out.extend(part);
+        }
+        out
     } else {
         (0..layout.len())
             .into_par_iter()

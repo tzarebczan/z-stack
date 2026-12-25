@@ -46,18 +46,6 @@ pub struct CircuitSpecificState<F: PrimeField> {
     /// to the batch size.
     pub(super) private_variables: Vec<Vec<F>>,
 
-    /// The list of `A_i * z_i_j` vectors for each instance `j` in the batch.
-    /// The length of this list must be equal to the batch size.
-    pub(super) z_a: Option<Vec<Vec<F>>>,
-
-    /// The list of `B_i * z_i_j` vectors for each instance `j` in the batch.
-    /// The length of this list must be equal to the batch size.
-    pub(super) z_b: Option<Vec<Vec<F>>>,
-
-    /// The list of `C_i * z_i_j` vectors for each instance `j` in the batch.
-    /// The length of this list must be equal to the batch size.
-    pub(super) z_c: Option<Vec<Vec<F>>>,
-
     /// A list of polynomials (`\tilde{x}_{i, j}(X)` in the Varuna spec)
     /// corresponding to the interpolation of the public input `x_{i, j}`. The
     /// length of this list must be equal to the batch size.
@@ -109,21 +97,11 @@ pub struct State<'a, F: PrimeField, SM: SNARKMode> {
 type PaddedPubInputs<F> = Vec<F>;
 /// The private inputs for a single instance.
 type PrivateInputs<F> = Vec<F>;
-/// The vector `z_i_j * A_i` for a single instance.
-type Za<F> = Vec<F>;
-/// The vector `z_i_j * B_i` for a single instance.
-type Zb<F> = Vec<F>;
-/// The vector `z_i_j * C_i` for a single instance.
-type Zc<F> = Vec<F>;
 
 /// Assignments for a single instance.
-pub(super) struct Assignments<F>(
-    pub(super) PaddedPubInputs<F>,
-    pub(super) PrivateInputs<F>,
-    pub(super) Za<F>,
-    pub(super) Zb<F>,
-    pub(super) Zc<F>,
-);
+/// [z-stack] `z_a`, `z_b`, `z_c` are computed on demand in `SecondRound` from `z_evals`
+/// so multi-instance batches do not keep 3 × N constraint-domain vectors alive across Round 1 + KZG.
+pub(super) struct Assignments<F>(pub(super) PaddedPubInputs<F>, pub(super) PrivateInputs<F>);
 
 impl<'a, F: PrimeField, SM: SNARKMode> State<'a, F, SM> {
     pub(super) fn initialize(
@@ -155,17 +133,11 @@ impl<'a, F: PrimeField, SM: SNARKMode> State<'a, F, SM> {
                 let batch_size = variable_assignments.len();
                 total_instances =
                     total_instances.checked_add(batch_size).ok_or_else(|| anyhow!("Batch size too large"))?;
-                let mut z_as = Vec::with_capacity(batch_size);
-                let mut z_bs = Vec::with_capacity(batch_size);
-                let mut z_cs = Vec::with_capacity(batch_size);
                 let mut x_polys = Vec::with_capacity(batch_size);
                 let mut padded_public_variables = Vec::with_capacity(batch_size);
                 let mut private_variables = Vec::with_capacity(batch_size);
 
-                for Assignments(padded_public_input, private_input, z_a, z_b, z_c) in variable_assignments {
-                    z_as.push(z_a);
-                    z_bs.push(z_b);
-                    z_cs.push(z_c);
+                for Assignments(padded_public_input, private_input) in variable_assignments {
                     let x_poly = EvaluationsOnDomain::from_vec_and_domain(padded_public_input.clone(), input_domain)
                         .interpolate();
                     x_polys.push(x_poly);
@@ -184,9 +156,6 @@ impl<'a, F: PrimeField, SM: SNARKMode> State<'a, F, SM> {
                     padded_public_variables,
                     x_polys,
                     private_variables,
-                    z_a: Some(z_as),
-                    z_b: Some(z_bs),
-                    z_c: Some(z_cs),
                     z_evals: None,
                     z_m_at_alpha_polys: None,
                     m_at_alpha_evals: None,

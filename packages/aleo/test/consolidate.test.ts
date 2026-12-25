@@ -377,7 +377,7 @@ describe("planUsdcxTransfer", () => {
     const plan = planUsdcxTransfer(records, 45n, { local: true });
     assert.equal(plan.joinCount, 0);
     assert.equal(plan.rounds, 0);
-    assert.equal(plan.maxBatchSize, 2);
+    assert.equal(plan.maxBatchSize, 5);
     assert.deepEqual(plan.steps, []);
     assert.deepEqual(
       plan.records.map((r) => r.amount),
@@ -406,14 +406,23 @@ describe("planUsdcxTransfer", () => {
     assert.equal(plan.steps[0]?.recordCount, 2);
   });
 
-  it("schedules iterative bare join (batch=2) for local proving and aj_usdcx_stablecoin_2_10 (batch=10) for remote", () => {
+  it("schedules pinned join_3..join_5 (batch=5) by default for local proving and aj_usdcx_stablecoin_2_10 (batch=10) for remote", () => {
     const recs4 = [makeRecord(0, 30n), makeRecord(1, 30n), makeRecord(2, 30n), makeRecord(3, 30n)];
     const localPlan = planUsdcxTransfer(recs4, 110n, { local: true });
-    assert.equal(localPlan.maxBatchSize, 2);
-    assert.equal(localPlan.joinCount, 3);
-    assert.equal(localPlan.rounds, 2);
+    assert.equal(localPlan.maxBatchSize, 5);
+    assert.equal(localPlan.joinCount, 1);
+    assert.equal(localPlan.rounds, 1);
+    assert.equal(localPlan.steps[0]?.programName, "aj_usdcx_stablecoin_2_10.aleo");
+    assert.equal(localPlan.steps[0]?.functionName, "join_4");
+    assert.equal(localPlan.steps[0]?.recordCount, 4);
+
+    // Explicit maxBatchSize: 2 still schedules iterative bare usdcx_stablecoin.aleo/join
+    const localBarePlan = planUsdcxTransfer(recs4, 110n, { local: true, maxBatchSize: 2 });
+    assert.equal(localBarePlan.maxBatchSize, 2);
+    assert.equal(localBarePlan.joinCount, 3);
+    assert.equal(localBarePlan.rounds, 2);
     assert.ok(
-      localPlan.steps.every(
+      localBarePlan.steps.every(
         (s) => s.programName === "usdcx_stablecoin.aleo" && s.functionName === "join" && s.recordCount === 2,
       ),
     );
@@ -425,14 +434,28 @@ describe("planUsdcxTransfer", () => {
     assert.equal(remotePlan.steps[0]?.programName, "aj_usdcx_stablecoin_2_10.aleo");
     assert.equal(remotePlan.steps[0]?.functionName, "join_4");
 
-    // 2 records on remote still uses bare usdcx_stablecoin.aleo/join (cheaper than join_2)
+    // 2 records on local and remote both use bare usdcx_stablecoin.aleo/join (cheaper than join_2)
     const remote2 = planUsdcxTransfer(recs4.slice(0, 2), 50n, { local: false });
     assert.equal(remote2.joinCount, 1);
     assert.equal(remote2.steps[0]?.programName, "usdcx_stablecoin.aleo");
     assert.equal(remote2.steps[0]?.functionName, "join");
 
-    // 12 records on remote: round 1 = join_10 + join (2), round 2 = join (2) -> 3 joins, 2 rounds
+    // 12 records on local (default batch=5): round 1 = join_5 + join_5 + join(2), round 2 = join_3 -> 4 joins, 2 rounds
     const recs12 = Array.from({ length: 12 }, (_, i) => makeRecord(i, 10n));
+    const local12 = planUsdcxTransfer(recs12, 115n, { local: true });
+    assert.equal(local12.joinCount, 4);
+    assert.equal(local12.rounds, 2);
+    assert.deepEqual(
+      local12.steps.map((s) => `${s.programName}/${s.functionName}`),
+      [
+        "aj_usdcx_stablecoin_2_10.aleo/join_5",
+        "aj_usdcx_stablecoin_2_10.aleo/join_5",
+        "usdcx_stablecoin.aleo/join",
+        "aj_usdcx_stablecoin_2_10.aleo/join_3",
+      ],
+    );
+
+    // 12 records on remote: round 1 = join_10 + join (2), round 2 = join (2) -> 3 joins, 2 rounds
     const remote12 = planUsdcxTransfer(recs12, 115n, { local: false });
     assert.equal(remote12.joinCount, 3);
     assert.equal(remote12.rounds, 2);
@@ -445,18 +468,28 @@ describe("planUsdcxTransfer", () => {
       ],
     );
 
-    // Explicit maxBatchSize > 2 with local: true is rejected unless autojoin program is pinned (even for 0-join plans)
-    const recs5 = Array.from({ length: 5 }, (_, i) => makeRecord(i, 10n));
+    // Explicit maxBatchSize > 5 with local: true is rejected unless join_N is pinned (even for 0-join plans)
+    const recs6 = Array.from({ length: 6 }, (_, i) => makeRecord(i, 10n));
     assert.throws(
-      () => planUsdcxTransfer(recs5, 45n, { local: true, maxBatchSize: 5 }),
+      () => planUsdcxTransfer(recs6, 55n, { local: true, maxBatchSize: 6 }),
       (err: unknown) => err instanceof AleoError && err.code === "invalid_configuration",
     );
     assert.throws(
-      () => planUsdcxTransfer([makeRecord(0, 100n)], 50n, { local: true, maxBatchSize: 5 }),
+      () => planUsdcxTransfer([makeRecord(0, 100n)], 50n, { local: true, maxBatchSize: 6 }),
       (err: unknown) => err instanceof AleoError && err.code === "invalid_configuration",
     );
 
-    // When aj_usdcx_stablecoin_2_10.aleo is explicitly pinned in localPrograms, local maxBatchSize > 2 works
+    // Custom localPrograms without autojoin falls back to batch=2 by default, and rejects explicit > 2
+    const recs5 = Array.from({ length: 5 }, (_, i) => makeRecord(i, 10n));
+    const customNoAutojoin = planUsdcxTransfer(recs4, 110n, { local: true, localPrograms: {} });
+    assert.equal(customNoAutojoin.maxBatchSize, 2);
+    assert.equal(customNoAutojoin.joinCount, 3);
+    assert.throws(
+      () => planUsdcxTransfer(recs5, 45n, { local: true, maxBatchSize: 5, localPrograms: {} }),
+      (err: unknown) => err instanceof AleoError && err.code === "invalid_configuration",
+    );
+
+    // When aj_usdcx_stablecoin_2_10.aleo is explicitly pinned in localPrograms, local maxBatchSize works
     const pinnedAutojoin5: Record<string, AleoProgramPin> = {
       "aj_usdcx_stablecoin_2_10.aleo": {
         edition: 0,

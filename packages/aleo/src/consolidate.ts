@@ -8,11 +8,13 @@ import {
   type AleoUsdcxTokenRecord,
 } from "./scanner";
 import type { ProvableSdkModule } from "./sdk";
+import { USDCX_PROGRAMS } from "./usdcx-programs";
 
 /** Default cap on records combined in one automatic transfer or consolidation run. */
 export const DEFAULT_MAX_JOIN_RECORDS = 16;
-/** Local proving always uses bare `usdcx_stablecoin.aleo/join` (2 records/tx, phone-RAM safe). */
-export const LOCAL_MAX_JOIN_BATCH = 2;
+const MIN_JOIN_BATCH = 2;
+/** Default max records per local join tx: `join` (2) and pinned `aj_usdcx_stablecoin_2_10.aleo/join_3..join_5` (all exp <= 18, < 900 MiB). */
+export const LOCAL_MAX_JOIN_BATCH = 5;
 /** Provable delegated proving supports `aj_usdcx_stablecoin_2_10.aleo/join_3..join_10`. */
 export const DELEGATED_MAX_JOIN_BATCH = 10;
 
@@ -28,14 +30,16 @@ const DEFAULT_STATE_PATH_BACKOFF_MS = 1_000;
 const MAX_STATE_PATH_BACKOFF_MS = 5_000;
 
 export interface PlanUsdcxTransferOptions {
-  /** Local proving defaults to `maxBatchSize = 2` (bare `usdcx_stablecoin.aleo/join`, iOS-safe);
+  /** Local proving defaults to `maxBatchSize = 5` (bare `usdcx_stablecoin.aleo/join` for 2 records,
+   * pinned `aj_usdcx_stablecoin_2_10.aleo/join_3..join_5` for 3..5 records — all exp <= 18 and < 900 MiB);
    * Provable delegated proving defaults to `maxBatchSize = 10` (`aj_usdcx_stablecoin_2_10.aleo/join_3..join_10`). */
   readonly local?: boolean;
-  /** Optional override for the maximum records combined per join tx (`2`..`10`). Defaults to `2`
-   * for local proving and `10` for delegated proving. Values `> 2` with `local: true` require the
-   * autojoin program to be explicitly pinned in `localPrograms` (`local.programs`). */
+  /** Optional override for the maximum records combined per join tx (`2`..`10`). Defaults to `5`
+   * for local proving (when `aj_usdcx_stablecoin_2_10.aleo` is pinned, falling back to `2` for custom
+   * `localPrograms` that omit it) and `10` for delegated proving. Values `> 5` with `local: true`
+   * require the corresponding `join_N` functions to be pinned in `localPrograms` (`local.programs`). */
   readonly maxBatchSize?: number;
-  /** Pinned local programs (`local.programs`). Required when `local: true` and `maxBatchSize > 2`. */
+  /** Pinned local programs (`local.programs`). Defaults to {@link USDCX_PROGRAMS}. */
   readonly localPrograms?: Readonly<Record<string, AleoProgramPin>>;
   /** Maximum records combined in one automatic transfer (default `16`). */
   readonly maxJoinRecords?: number;
@@ -132,33 +136,47 @@ export function dedupeUsdcxRecords(
   return unique;
 }
 
-/** Validates and resolves `maxBatchSize`, rejecting `> 2` for local proving unless the autojoin program is pinned. */
+/** Validates and resolves `maxBatchSize`, verifying required `aj_usdcx_stablecoin_2_10.aleo/join_N` pins for local proving. */
 export function resolveJoinMaxBatchSize(options: {
   local?: boolean;
   maxBatchSize?: number;
   autojoinProgram?: string;
   localPrograms?: Readonly<Record<string, AleoProgramPin>>;
 }): number {
+  const autojoinProgram = options.autojoinProgram ?? ALEO_MAINNET.usdcxAutojoinProgram;
+  const pins = options.localPrograms ?? USDCX_PROGRAMS;
+  const pinnedAutojoinFns = Object.hasOwn(pins, autojoinProgram) ? pins[autojoinProgram]?.functions : undefined;
+
+  let defaultLocalBatch = MIN_JOIN_BATCH;
+  if (pinnedAutojoinFns) {
+    for (let n = MIN_JOIN_BATCH + 1; n <= LOCAL_MAX_JOIN_BATCH; n++) {
+      if (Object.hasOwn(pinnedAutojoinFns, `join_${n}`)) {
+        defaultLocalBatch = n;
+      } else {
+        break;
+      }
+    }
+  }
+
   const maxBatchSize =
-    options.maxBatchSize ?? (options.local ? LOCAL_MAX_JOIN_BATCH : DELEGATED_MAX_JOIN_BATCH);
+    options.maxBatchSize ?? (options.local ? defaultLocalBatch : DELEGATED_MAX_JOIN_BATCH);
   if (
     !Number.isInteger(maxBatchSize) ||
-    maxBatchSize < LOCAL_MAX_JOIN_BATCH ||
+    maxBatchSize < MIN_JOIN_BATCH ||
     maxBatchSize > DELEGATED_MAX_JOIN_BATCH
   ) {
     throw new AleoError(
       "invalid_configuration",
       undefined,
-      `maxBatchSize must be an integer between ${LOCAL_MAX_JOIN_BATCH} and ${DELEGATED_MAX_JOIN_BATCH}`,
+      `maxBatchSize must be an integer between ${MIN_JOIN_BATCH} and ${DELEGATED_MAX_JOIN_BATCH}`,
     );
   }
-  if (options.local && maxBatchSize > LOCAL_MAX_JOIN_BATCH) {
-    const autojoinProgram = options.autojoinProgram ?? ALEO_MAINNET.usdcxAutojoinProgram;
-    if (!options.localPrograms || !Object.hasOwn(options.localPrograms, autojoinProgram)) {
+  if (options.local && maxBatchSize > MIN_JOIN_BATCH) {
+    if (!pinnedAutojoinFns || !Object.hasOwn(pinnedAutojoinFns, `join_${maxBatchSize}`)) {
       throw new AleoError(
         "invalid_configuration",
         undefined,
-        "Local proving requires maxBatchSize = 2 unless the autojoin program is explicitly pinned in local.programs",
+        `Local proving with maxBatchSize = ${maxBatchSize} requires ${autojoinProgram}/join_${maxBatchSize} to be pinned in local.programs`,
       );
     }
   }
@@ -219,7 +237,8 @@ export function buildJoinSchedule(
       const programName = useBareJoin ? usdcxProgram : autojoinProgram;
       const functionName = useBareJoin ? "join" : `join_${batchSize}`;
       if (options.local && !useBareJoin) {
-        const pinnedFns = options.localPrograms?.[autojoinProgram]?.functions;
+        const pins = options.localPrograms ?? USDCX_PROGRAMS;
+        const pinnedFns = Object.hasOwn(pins, autojoinProgram) ? pins[autojoinProgram]?.functions : undefined;
         if (!pinnedFns || !Object.hasOwn(pinnedFns, functionName)) {
           throw new AleoError(
             "invalid_configuration",
