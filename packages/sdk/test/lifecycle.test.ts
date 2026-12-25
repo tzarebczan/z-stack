@@ -737,6 +737,56 @@ test("the receipt says what the payment spends, and an expiry that was not appli
   await forgetWasmWallet();
 });
 
+test("receivedAt validates minConfirmations, calls engine locally, and returns null while rescanning", async (t) => {
+  const asked: [string, number][] = [];
+  fixture(t, handle => {
+    handle.birthday = () => 1;
+    handle.rescanFrom = () => {};
+    handle.receivedAt = (address: string, minConfirmations: number) => {
+      asked.push([address, minConfirmations]);
+      if (address !== "u1refund") throw new Error("address does not belong to this wallet");
+      return JSON.stringify({ height: 2_000, receivedZat: 668_000 });
+    };
+  });
+  let pauseTip = false;
+  let releaseReset!: () => void;
+  const holdReset = new Promise<void>(resolve => { releaseReset = resolve; });
+  let resetEntered!: () => void;
+  const inReset = new Promise<void>(resolve => { resetEntered = resolve; });
+  const c = client(
+    async () => {
+      if (pauseTip) {
+        resetEntered();
+        await holdReset;
+      }
+      return 10;
+    },
+    async () => "ab".repeat(32),
+  );
+  await c.restore("received-at-seed", "regtest", 1);
+  assert.deepEqual(await c.receivedAt("u1refund", { minConfirmations: 1_000 }), {
+    height: 2_000,
+    receivedZat: 668_000,
+  });
+  assert.deepEqual(asked, [["u1refund", 1_000]]);
+  await assert.rejects(c.receivedAt("u1refund", { minConfirmations: 0 }), /positive integer/);
+
+  // During a rescan, receivedAt still rejects stranger/invalid addresses via the loaded engine,
+  // and returns null for an owned shielded address instead of leaking pre-rescan totals.
+  pauseTip = true;
+  const rescanning = c.rescan({ birthday: 1 });
+  await inReset;
+  await assert.rejects(
+    c.receivedAt("u1stranger", { minConfirmations: 1_000 }),
+    /does not belong to this wallet/,
+  );
+  await assert.rejects(c.receivedAt("   ", { minConfirmations: 1_000 }), /invalid wallet address/);
+  assert.equal(await c.receivedAt("u1refund", { minConfirmations: 1_000 }), null);
+  releaseReset();
+  await rescanning;
+  await forgetWasmWallet();
+});
+
 test("a failed transparent swap journal prevents broadcast and releases its reservation", async (t) => {
   fixture(t, handle => {
     handle.proveTransparentSend = () => (handle.proveSend as () => string)();

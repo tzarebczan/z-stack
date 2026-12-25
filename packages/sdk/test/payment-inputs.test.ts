@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createEngineClient } from "../src/engine.ts";
-import { expiryBlocks, parseInputsSpent, parsePaymentInputs } from "../src/payment-inputs.ts";
+import { expiryBlocks, parseInputsSpent, parsePaymentInputs, parseReceivedAt, receivedAtConfirmations } from "../src/payment-inputs.ts";
 import { proveOnWallet } from "../src/worker-seed.ts";
 
 const input = `ironwood:${"ab".repeat(32)}`;
@@ -51,4 +51,38 @@ test("the native bridge gets the inputs in the body, never in the address", asyn
   assert.deepEqual(JSON.parse(String(asked[0]![1]!.body)), { inputs: [input] });
   for (const options of [{ expiryBlocks: 40 }, { requirePayment: true }])
     await assert.rejects(wallet.send("u1", "1", undefined, options), /browser engine/);
+});
+
+test("receivedAt validates minConfirmations, parses null/result, and posts to /received/at on native", async (t) => {
+  assert.deepEqual([1, 10, 1_000].map(receivedAtConfirmations), [1, 10, 1_000]);
+  for (const bad of [0, -1, 1.5, NaN, Infinity, 0x1_0000_0000, "1000", null, undefined])
+    assert.throws(() => receivedAtConfirmations(bad), /positive integer/);
+
+  assert.equal(parseReceivedAt(null), null);
+  assert.deepEqual(parseReceivedAt({ height: 2_000, receivedZat: 668_000 }), {
+    height: 2_000,
+    receivedZat: 668_000,
+  });
+  for (const bad of [undefined, {}, { height: -1, receivedZat: 0 }, { height: 1, receivedZat: "0" }])
+    assert.throws(() => parseReceivedAt(bad), /invalid answer/);
+
+  const asked: [string, RequestInit | undefined][] = [];
+  let reply: unknown = { height: 2_000, receivedZat: 668_000 };
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    asked.push([String(url), init]);
+    return Response.json(reply);
+  });
+  const wallet = createEngineClient("http://127.0.0.1:8787");
+  assert.deepEqual(await wallet.receivedAt("u1refund", { minConfirmations: 1_000 }), {
+    height: 2_000,
+    receivedZat: 668_000,
+  });
+  assert.ok(asked[0]![0].endsWith("/received/at"));
+  assert.deepEqual(JSON.parse(String(asked[0]![1]!.body)), {
+    address: "u1refund",
+    minConfirmations: 1_000,
+  });
+  reply = null;
+  assert.equal(await wallet.receivedAt("u1refund", { minConfirmations: 1_000 }), null);
+  await assert.rejects(wallet.receivedAt("u1refund", { minConfirmations: 0 }), /positive integer/);
 });

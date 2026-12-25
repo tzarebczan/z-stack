@@ -148,6 +148,7 @@ fn scan_indexes_follow_inserts_snapshot_restore_and_rewind() {
         spent_in: None,
         spent_height: None,
         mined_height: 2,
+        diversifier: None,
     };
     w.prepare_tx_scan_index();
     assert!(!w.is_tracked_tx(&txid));
@@ -190,6 +191,7 @@ fn binary_snapshot_round_trips_legacy_state_and_rejects_bad_frames() {
         spent_in: None,
         spent_height: None,
         mined_height: 1,
+        diversifier: None,
     });
     let legacy = w.to_snapshot().unwrap();
     let binary = w.to_binary_snapshot().unwrap();
@@ -820,6 +822,7 @@ fn abandon_expired_keeps_pending_mined_and_spent_outputs() {
         spent_in: Some("ab".repeat(32)),
         spent_height: None,
         mined_height: 1,
+        diversifier: None,
     });
     assert_eq!(
         w.abandon_expired(&public_id).unwrap_err().to_string(),
@@ -1117,6 +1120,7 @@ fn mined_spend_without_recoverable_outgoing_memo_finishes_enhancement() {
         spent_in: None,
         spent_height: None,
         mined_height: mined,
+        diversifier: None,
     });
     assert_eq!(incomplete.enhance_raw_tx(&raw).unwrap(), 0);
     assert_eq!(incomplete.memo_enhancement_txids(500).len(), 1);
@@ -3708,6 +3712,7 @@ fn parallel_scan_spend_without_change_preserves_block_time() {
         spent_in: None,
         spent_height: None,
         mined_height: 99,
+        diversifier: None,
     });
     let spend_txid = [0xbbu8; 32];
     let block = CompactBlock {
@@ -4681,4 +4686,383 @@ fn a_listed_coin_from_before_the_birthday_is_unknown() {
         .inputs_spent(&[format!("transparent:{}:0", "01".repeat(32))])
         .unwrap();
     assert_eq!((answer.spent, answer.spent_by), (vec![None], vec![None]));
+}
+
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn received_at_counts_scanned_notes_by_address_including_spent_and_respects_confirmations_and_rescan(
+) {
+    use crate::keys::{unified_address_at, InvalidDiversifier, UaReceiverSet};
+
+    let (mut w, _) = funded_wallet();
+    let ufvk = w.ufvk().to_string();
+    let refund_7 = unified_address_at(
+        &ufvk,
+        Network::Regtest,
+        UaReceiverSet::Orchard,
+        7,
+        InvalidDiversifier::Reject,
+        false,
+    )
+    .unwrap()
+    .address;
+    let other_9 = unified_address_at(
+        &ufvk,
+        Network::Regtest,
+        UaReceiverSet::Orchard,
+        9,
+        InvalidDiversifier::Reject,
+        false,
+    )
+    .unwrap()
+    .address;
+    let stranger_ufvk = account_from_mnemonic(
+        "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong",
+        Network::Regtest,
+        0,
+    )
+    .unwrap()
+    .ufvk;
+    let stranger = unified_address_at(
+        &stranger_ufvk,
+        Network::Regtest,
+        UaReceiverSet::Orchard,
+        0,
+        InvalidDiversifier::Reject,
+        false,
+    )
+    .unwrap()
+    .address;
+
+    // Validation: minConfirmations == 0 and non-own / transparent / invalid addresses are refused.
+    assert!(w.received_at(&refund_7, 0).is_err());
+    for bad in [
+        stranger.as_str(),
+        "not-an-address",
+        "",
+        "tmV1zYhR2xisn6VWdCNKHpeD4S7L1U1nPH6",
+    ] {
+        let err = w.received_at(bad, 1).unwrap_err().to_string();
+        assert!(
+            !err.contains("u1") && !err.contains("tmV1"),
+            "never quote address: {err}"
+        );
+    }
+
+    // Nothing received on refund_7 yet.
+    assert_eq!(
+        w.received_at(&refund_7, 1).unwrap(),
+        Some(crate::inputs::ReceivedAt {
+            height: w.scanned_height,
+            received_zat: 0,
+        })
+    );
+
+    // Send 0.1 ZEC to refund_7 (creates change to internal scope too!) and mine it.
+    let pay1 = w
+        .prove_send(REGTEST_FAUCET_MNEMONIC, &refund_7, "0.1", None)
+        .unwrap();
+    let pay1_wire = expiry_of(&w, &pay1).0;
+    let pay1_display = WebWallet::display_txid(&pay1_wire);
+    w.apply_mined_raw_tx(&pay1, 1).unwrap();
+    let h1 = w.scanned_height;
+
+    // Scanned history entry carries scanned_mined_height == Some(h1).
+    let row = w
+        .history_matching(1, None, Some(&pay1_display))
+        .pop()
+        .unwrap();
+    assert_eq!(row.mined_height, Some(h1));
+    assert_eq!(row.scanned_mined_height, Some(h1));
+
+    // Confirmations boundary: at h1, 1 confirmation counts; 2 confirmations does not.
+    assert_eq!(
+        w.received_at(&refund_7, 1).unwrap(),
+        Some(crate::inputs::ReceivedAt {
+            height: h1,
+            received_zat: 10_000_000,
+        })
+    );
+    assert_eq!(
+        w.received_at(&refund_7, 2).unwrap(),
+        Some(crate::inputs::ReceivedAt {
+            height: h1,
+            received_zat: 0,
+        })
+    );
+    // Other diversified address on the same wallet sees 0 (no cross-address leak, no change leak).
+    assert_eq!(
+        w.received_at(&other_9, 1).unwrap(),
+        Some(crate::inputs::ReceivedAt {
+            height: h1,
+            received_zat: 0,
+        })
+    );
+
+    // Spend ALL funds (including the note received on refund_7) to other_9.
+    extend_empty(&mut w, h1 + 2);
+    let spend_all = w
+        .prove_send(REGTEST_FAUCET_MNEMONIC, &other_9, "0.2", None)
+        .unwrap();
+    w.apply_mined_raw_tx(&spend_all, 1).unwrap();
+
+    // Advance to exactly 999 confirmations after h1 (h1 + 998), then 1,000 confirmations (h1 + 999).
+    extend_empty(&mut w, h1 + 998);
+    assert_eq!(
+        w.received_at(&refund_7, 1_000).unwrap(),
+        Some(crate::inputs::ReceivedAt {
+            height: h1 + 998,
+            received_zat: 0,
+        })
+    );
+    extend_empty(&mut w, h1 + 999);
+    // Even if the note was spent, received_at still counts it at 1,000 confirmations!
+    assert_eq!(
+        w.received_at(&refund_7, 1_000).unwrap(),
+        Some(crate::inputs::ReceivedAt {
+            height: h1 + 999,
+            received_zat: 10_000_000,
+        })
+    );
+
+    // Survives JSON and binary snapshots, AND legacy snapshots missing TrackedNote.diversifier.
+    let json_cold = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+    let bin_cold = WebWallet::from_snapshot(&w.to_binary_snapshot().unwrap()).unwrap();
+    for cold in [&json_cold, &bin_cold] {
+        assert_eq!(
+            cold.received_at(&refund_7, 1_000).unwrap(),
+            Some(crate::inputs::ReceivedAt {
+                height: h1 + 999,
+                received_zat: 10_000_000,
+            })
+        );
+        let row = cold
+            .history_matching(1, None, Some(&pay1_display))
+            .pop()
+            .unwrap();
+        assert_eq!(row.scanned_mined_height, Some(h1));
+    }
+    let mut legacy = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+    for n in &mut legacy.notes {
+        n.diversifier = None;
+    }
+    assert_eq!(
+        legacy.received_at(&refund_7, 1_000).unwrap(),
+        Some(crate::inputs::ReceivedAt {
+            height: h1 + 999,
+            received_zat: 10_000_000,
+        })
+    );
+
+    // Deferred outputs awaiting decryption -> returns None (unknown).
+    let mut waiting = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+    waiting.deferred.push_back(super::DeferredOutput {
+        pool: "orchard".into(),
+        height: h1 + 1_000,
+        txid: "aa".repeat(32),
+        index: 0,
+        position: 999,
+        commitment: "00".repeat(32),
+        ephemeral_key: "00".repeat(32),
+        ciphertext: "00".repeat(52),
+        nullifier: "00".repeat(32),
+        block_time: 1,
+    });
+    assert_eq!(waiting.received_at(&refund_7, 1_000).unwrap(), None);
+
+    // Rewind before h1 clears both received_at and scanned_mined_height.
+    let mut rewound = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+    rewound.rewind_to_height(h1 - 1).unwrap();
+    assert_eq!(
+        rewound.received_at(&refund_7, 1).unwrap(),
+        Some(crate::inputs::ReceivedAt {
+            height: h1 - 1,
+            received_zat: 0,
+        })
+    );
+    let rewound_row = rewound.history_matching(1, None, Some(&pay1_display)).pop();
+    assert!(rewound_row.is_none_or(|r| r.scanned_mined_height.is_none()));
+    // Even after empty blocks advance past h1 again (pay1 never re-mined), scanned_mined_height stays None!
+    extend_empty(&mut rewound, h1 + 5);
+    let after_reorg = rewound.history_matching(1, None, Some(&pay1_display)).pop();
+    assert!(after_reorg.is_none_or(|r| r.scanned_mined_height.is_none()));
+
+    // Reset scan (rescanning / unscanned) -> returns None for our address, still refuses stranger.
+    w.reset_scan();
+    assert_eq!(w.received_at(&refund_7, 1).unwrap(), None);
+    assert!(w.received_at(&stranger, 1).is_err());
+}
+
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn scanned_mined_height_ignores_server_heights_and_coin_lists() {
+    let (mut w, _) = funded_wallet();
+    let to = w.unified_address().to_string();
+    let p = w
+        .prove_send(REGTEST_FAUCET_MNEMONIC, &to, "0.1", None)
+        .unwrap();
+    let wire = expiry_of(&w, &p).0;
+    let display = WebWallet::display_txid(&wire);
+
+    // Server claims mined_height without a scanned block -> scanned_mined_height stays None!
+    w.txs.get_mut(&wire).unwrap().mined_height = Some(w.scanned_height);
+    let row = w.history_matching(1, None, Some(&display)).pop().unwrap();
+    assert_eq!(row.mined_height, Some(w.scanned_height));
+    assert_eq!(row.scanned_mined_height, None);
+    assert_eq!(row.to_json()["scannedMinedHeight"], serde_json::Value::Null);
+
+    // Coin list (apply_utxos_json) sets mined_height on its tx, never scanned_mined_height.
+    let fake_tx = "77".repeat(32);
+    w.apply_utxos_json(
+        &serde_json::json!({"utxos":[{"txid":fake_tx,"index":0,"script":"76a914d3c0870e8e13a9ec320f1280889127aa15a4c0a188ac","valueZat":50000,"height":2,"address":"tmV1zYhR2xisn6VWdCNKHpeD4S7L1U1nPH6"}]}).to_string(),
+    )
+    .unwrap();
+    let fake_display = WebWallet::display_txid(&fake_tx);
+    let coin_row = w
+        .history_matching(1, None, Some(&fake_display))
+        .pop()
+        .unwrap();
+    assert_eq!(coin_row.mined_height, Some(2));
+    assert_eq!(coin_row.scanned_mined_height, None);
+}
+
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn web_received_at_rejects_pq_transparent_unknown_internal_and_legacy_unattributed_returns_none() {
+    use crate::keys::{unified_address_at, InvalidDiversifier, UaReceiverSet};
+    use zcash_keys::address::UnifiedAddress;
+    use zcash_keys::encoding::AddressCodec;
+
+    let (mut w, _) = funded_wallet();
+    let ufvk_str = w.ufvk().to_string();
+    let ufvk =
+        zcash_keys::keys::UnifiedFullViewingKey::decode(&Network::Regtest, &ufvk_str).unwrap();
+
+    // 1. UA with Orchard + PQ-transparent receiver MUST be rejected (not shielded-only).
+    let orch_addr = ufvk
+        .orchard()
+        .unwrap()
+        .address_at(7u32, orchard::keys::Scope::External);
+    let pq_ua = UnifiedAddress::from_receivers(Some(orch_addr), None, None, None, None)
+        .unwrap()
+        .with_pq_transparent_receiver(zcash_address::unified::PqScheme::Bonsai, [0x11u8; 32])
+        .unwrap()
+        .encode(&Network::Regtest);
+    let pq_err = w.received_at(&pq_ua, 1).unwrap_err().to_string();
+    assert!(!pq_err.contains(&pq_ua));
+
+    // 2. UA with unknown receiver MUST be rejected.
+    let unknown_ua = {
+        use zcash_address::unified::{
+            Address as RawUa, Container, Encoding, Receiver, Revision, Uitem,
+        };
+        RawUa::try_from_items(
+            Revision::R0,
+            vec![
+                Uitem::Data(Receiver::Orchard(orch_addr.to_raw_address_bytes())),
+                Uitem::Data(Receiver::Unknown {
+                    typecode: 0xff,
+                    data: vec![0x42u8; 32],
+                }),
+            ],
+        )
+        .unwrap()
+        .encode(&zcash_protocol::consensus::NetworkType::Regtest)
+    };
+    let unk_err = w.received_at(&unknown_ua, 1).unwrap_err().to_string();
+    assert!(!unk_err.contains(&unknown_ua));
+
+    // 3. Internal (change) Orchard and Sapling addresses MUST be rejected.
+    let internal_orch = ufvk
+        .orchard()
+        .unwrap()
+        .address_at(0u32, orchard::keys::Scope::Internal);
+    let internal_ua = UnifiedAddress::from_receivers(Some(internal_orch), None, None, None, None)
+        .unwrap()
+        .encode(&Network::Regtest);
+    assert!(w.received_at(&internal_ua, 1).is_err());
+
+    let internal_sap = ufvk
+        .sapling()
+        .unwrap()
+        .change_address()
+        .1
+        .encode(&Network::Regtest);
+    assert!(w.received_at(&internal_sap, 1).is_err());
+
+    // 4. Full UA and TEX address rejected without leaking address text.
+    let full_ua = unified_address_at(
+        &ufvk_str,
+        Network::Regtest,
+        UaReceiverSet::Full,
+        0,
+        InvalidDiversifier::Next,
+        true,
+    )
+    .unwrap()
+    .address;
+    let full_err = w.received_at(&full_ua, 1).unwrap_err().to_string();
+    assert!(!full_err.contains(&full_ua));
+
+    let tex = zcash_keys::address::Address::Tex([0x22u8; 20]).encode(&Network::Regtest);
+    let tex_err = w.received_at(&tex, 1).unwrap_err().to_string();
+    assert!(!tex_err.contains(&tex));
+
+    // 5. Legacy snapshot with Sapling note (diversifier = None) MUST return None, never 0.
+    let sap_str = ufvk
+        .sapling()
+        .unwrap()
+        .default_address()
+        .1
+        .encode(&Network::Regtest);
+    let mut legacy_sap = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+    legacy_sap.notes.push(super::TrackedNote {
+        pool: "sapling".into(),
+        txid: "cc".repeat(32),
+        output_index: 0,
+        value_zat: 123_456,
+        nf: "dd".repeat(32),
+        is_change: false,
+        spent: false,
+        spent_in: None,
+        spent_height: None,
+        mined_height: 1,
+        diversifier: None,
+    });
+    assert_eq!(legacy_sap.received_at(&sap_str, 1).unwrap(), None);
+
+    // 6. Legacy snapshot with Orchard note (diversifier = None) missing from spend_notes MUST return None.
+    let mut legacy_orch = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+    let refund_7 = unified_address_at(
+        &ufvk_str,
+        Network::Regtest,
+        UaReceiverSet::Orchard,
+        7,
+        InvalidDiversifier::Reject,
+        false,
+    )
+    .unwrap()
+    .address;
+    legacy_orch.notes.push(super::TrackedNote {
+        pool: "orchard".into(),
+        txid: "ee".repeat(32),
+        output_index: 0,
+        value_zat: 777_000,
+        nf: "ff".repeat(32),
+        is_change: false,
+        spent: true,
+        spent_in: Some("11".repeat(32)),
+        spent_height: Some(2),
+        mined_height: 1,
+        diversifier: None,
+    });
+    assert_eq!(legacy_orch.received_at(&refund_7, 1).unwrap(), None);
+
+    // 7. Self-send to own external address counts on web, matching native.
+    let pay = w
+        .prove_send(REGTEST_FAUCET_MNEMONIC, &refund_7, "0.1", None)
+        .unwrap();
+    w.apply_mined_raw_tx(&pay, 1).unwrap();
+    let res = w.received_at(&refund_7, 1).unwrap().unwrap();
+    assert_eq!(res.received_zat, 10_000_000);
 }

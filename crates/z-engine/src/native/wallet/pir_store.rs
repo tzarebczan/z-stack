@@ -634,6 +634,7 @@ impl<'a> NativePirStore<'a> {
                 if let Some(anchor)=&native_rewind {
                     let actual=wdb.truncate_to_height((anchor.height as u32).into()).map_err(|_|JournalError(StoreError::Io("native_recovery_rewind_failed".into())))?;
                     if u64::from(u32::from(actual))!=anchor.height {return Err(JournalError(StoreError::Io("native_recovery_rewind_checkpoint_required".into())));}
+                    super::inputs::truncate_scanned_txs(ext, u32::from(actual))?;
                     ext.execute("INSERT INTO ext_coffer_pir_recovery_v1 VALUES(1,1,1,NULL) ON CONFLICT(id) DO UPDATE SET blocked=1,generation=generation+1,receipt=NULL",[])?;
                 }
                 ext.execute(

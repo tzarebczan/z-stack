@@ -89,6 +89,7 @@ type Wallet = HardwareWalletHandle & {
   abandonExpired?: (txid: string) => boolean;
   paymentInputs?: (txid: string) => string;
   inputsSpent?: (namesJson: string) => string;
+  receivedAt?: (address: string, minConfirmations: number) => string;
   pendingRawTxs?: () => string;
   pendingSubmissions?: () => string;
   scannedHeight: () => number;
@@ -133,6 +134,7 @@ type Req = {
   transparent?: boolean;
   scanContinues?: boolean;
   json?: string;
+  address?: string;
   protocol?: string;
   hex?: string;
   height?: number;
@@ -704,6 +706,12 @@ async function handle(msg: Req): Promise<void> {
         const w = needWallet();
         if (typeof w.paymentInputs !== "function" || typeof w.inputsSpent !== "function") throw new Error("this wasm build cannot tell what a payment spends");
         post({ id: msg.id, json: msg.op === "inputsSpent" ? w.inputsSpent(msg.json ?? "[]") : w.paymentInputs(msg.txid ?? "") });
+        return;
+      }
+      case "receivedAt": {
+        const w = needWallet();
+        if (typeof w.receivedAt !== "function") throw new Error("this wasm build cannot read received funds by address");
+        post({ id: msg.id, json: w.receivedAt(String(msg.address ?? ""), Number(msg.minConfirmations ?? 0)) });
         return;
       }
       case "abandon": {

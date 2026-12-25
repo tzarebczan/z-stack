@@ -81,6 +81,13 @@ export type HistoryEntry = {
   txid: string;
   status: HistoryStatus;
   minedHeight: number | null;
+  /**
+   * Block height established only by compact block scanning (still in the wallet's current chain).
+   * Cleared on rewind or rescan; never written by coin lists, private transparent lookups, or
+   * native node transaction status. `null` when not established by a scanned block, or `undefined`
+   * on older engines.
+   */
+  scannedMinedHeight?: number | null;
   expiryHeight: number | null;
   accountDeltaZat: number;
   spentZat: number;

@@ -1362,6 +1362,34 @@ mod tests {
             let read_again = (i > 0).then_some(true);
             assert_eq!(listed.inputs_spent(&names).unwrap().spent, [read_again]);
         }
+        // PIR never sets scanned_mined_height; anchored compact transparent scan does, and coin list clears it.
+        let mut pir_only = wallet();
+        let cp = checkpoint(&mut pir_only, vec![receive(), spend()]);
+        apply_pir(&mut pir_only, &cp);
+        let recv_id = zcash_protocol::TxId::from_bytes([1; 32]).to_string();
+        let spend_id = zcash_protocol::TxId::from_bytes([2; 32]).to_string();
+        for id in [&recv_id, &spend_id] {
+            let row = pir_only.history_matching(1, None, Some(id)).pop().unwrap();
+            assert!(row.mined_height.is_some());
+            assert_eq!(
+                row.scanned_mined_height, None,
+                "PIR must not set scannedMinedHeight"
+            );
+        }
+        let scanned_row = w.history_matching(1, None, Some(&spend_id)).pop().unwrap();
+        assert_eq!(scanned_row.scanned_mined_height, Some(2));
+        let mut unanchored = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+        unanchored.apply_utxos_json(r#"{"utxos":[]}"#).unwrap();
+        assert_eq!(
+            unanchored
+                .history_matching(1, None, Some(&spend_id))
+                .pop()
+                .unwrap()
+                .scanned_mined_height,
+            None,
+            "coin list clears transparent scannedMinedHeight"
+        );
+
         // The spending block is undone, also if the wallet had another height for it.
         for height in [Some(2), Some(1)] {
             let mut w = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
@@ -2410,6 +2438,7 @@ mod tests {
             spent_in: None,
             spent_height: None,
             mined_height: 1,
+            diversifier: None,
         });
         let b = CompactBlock {
             height: 4,

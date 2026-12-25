@@ -32,6 +32,8 @@ export const SDK_TRANSPORT_CAPABILITIES = Object.freeze({
   transparentSendBeforeSubmit: true,
   /** `beforeSubmit` names what the payment spends, `inputsSpent` looks it up, and `expiryBlocks` shortens its life. */
   paymentInputs: true,
+  /** `receivedAt` sums scanned-block receipts by address, and `HistoryEntry.scannedMinedHeight` reports scanned-only heights. */
+  receivedAt: true,
   /** PQ coins are found through `pqBlocks`; no address is ever sent. */
   pqBlocks: true,
 });

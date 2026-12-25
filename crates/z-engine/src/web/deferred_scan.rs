@@ -1038,6 +1038,7 @@ impl WebWallet {
             spent_in: None,
             spent_height: None,
             mined_height: item.height,
+            diversifier: Some(to_hex(&output.note().recipient().diversifier().0)),
         });
         Ok(())
     }
@@ -1085,6 +1086,7 @@ impl WebWallet {
             spent_in: None,
             spent_height: None,
             mined_height: item.height,
+            diversifier: Some(to_hex(output.note().0.recipient().diversifier().as_array())),
         });
         Ok(())
     }

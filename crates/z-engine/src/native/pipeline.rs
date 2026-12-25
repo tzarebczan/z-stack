@@ -86,6 +86,13 @@ pub(super) async fn run(
     let skip_ironwood =
         !provided && super::wallet::NativeWallet::skip_ironwood_subtrees(network, light_url);
     super::wallet::validate_empty_walk_scan(db_path)?;
+    {
+        let conn = rusqlite::Connection::open(db_path)
+            .map_err(|e| EngineError::WalletDb(format!("scanned_txs_schema open: {e}")))?;
+        let _ = conn.busy_timeout(Duration::from_secs(5));
+        super::wallet::inputs::ensure_scanned_txs_schema(&conn)
+            .map_err(|e| EngineError::WalletDb(format!("scanned_txs_schema: {e}")))?;
+    }
     if let Some(height) = reconcile_chain_checkpoint(client, network, db, db_path, tip).await? {
         cache
             .truncate(BlockHeight::from_u32(height))
@@ -1777,8 +1784,15 @@ fn truncate_existing(
         info!("skip truncate_to_height; no blocks row at or below request");
         return Ok(None);
     };
-    match db.truncate_to_height(BlockHeight::from_u32(h)) {
-        Ok(actual) => Ok(Some(u32::from(actual))),
+    match db.transactionally_with_extension(
+        |wdb, ext| -> std::result::Result<u32, zcash_client_sqlite::error::SqliteClientError> {
+            let actual = wdb.truncate_to_height(BlockHeight::from_u32(h))?;
+            let keep = u32::from(actual);
+            super::wallet::inputs::truncate_scanned_txs(ext, keep)?;
+            Ok(keep)
+        },
+    ) {
+        Ok(keep) => Ok(Some(keep)),
         Err(e) => Err(EngineError::WalletDb(format!(
             "truncate_to_height at {h}: {e}"
         ))),
@@ -2038,21 +2052,68 @@ async fn scan_inserted(
         }
     }
 
+    enum ScanStepErr {
+        Chain(ChainError<zcash_client_sqlite::error::SqliteClientError, FsCacheError>),
+        Db(rusqlite::Error),
+    }
+    impl From<rusqlite::Error> for ScanStepErr {
+        fn from(e: rusqlite::Error) -> Self {
+            Self::Db(e)
+        }
+    }
     match run_blocking_apply(|| {
-        scan_cached_blocks(
-            &network,
-            &SliceSource(blocks),
-            db,
-            start,
-            &chain_state,
-            limit,
-        )
+        db.transactionally_with_extension(|wdb, ext| -> std::result::Result<_, ScanStepErr> {
+            let summary = scan_cached_blocks(
+                &network,
+                &SliceSource(blocks),
+                wdb,
+                start,
+                &chain_state,
+                limit,
+            )
+            .map_err(ScanStepErr::Chain)?;
+            let start_h = u32::from(summary.scanned_range().start);
+            let end_excl = u32::from(summary.scanned_range().end);
+            let has_table: bool = ext.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ext_scanned_txs_v1')",
+                [],
+                |r| r.get(0),
+            )?;
+            if has_table {
+                let mut present = Vec::new();
+                for b in blocks.iter().filter(|b| {
+                    let h = b.height as u32;
+                    h >= start_h && h < end_excl && (b.header().is_some() || b.hash.len() == 32)
+                }) {
+                    let h = b.height as u32;
+                    let hash = b.hash().0;
+                    for tx in &b.vtx {
+                        let Ok(raw) = <[u8; 32]>::try_from(tx.txid.as_slice()) else {
+                            continue;
+                        };
+                        let txid = zcash_protocol::TxId::from_bytes(raw);
+                        let matched: bool = ext.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM transactions WHERE txid = ?1 AND block = ?2 AND mined_height = ?2)",
+                            rusqlite::params![txid.as_ref(), h],
+                            |r| r.get(0),
+                        )?;
+                        if matched {
+                            present.push((txid, h, hash));
+                        }
+                    }
+                }
+                super::wallet::inputs::record_scanned_txs(ext, &present)?;
+            }
+            Ok(summary)
+        })
     }) {
-        Err(ChainError::Scan(err)) if err.is_continuity_error() => {
+        Err(ScanStepErr::Chain(ChainError::Scan(err))) if err.is_continuity_error() => {
             apply_continuity_rewind(cache, db, db_path, scanned, cached_state, err.at_height())
                 .await?;
             Ok(Step::Rewind)
         }
+        Err(ScanStepErr::Chain(e)) => Err(EngineError::WalletDb(format!("scan: {e}"))),
+        Err(ScanStepErr::Db(e)) => Err(EngineError::WalletDb(format!("scanned_txs: {e}"))),
         Ok(summary) => {
             let last = u32::from(summary.scanned_range().end).saturating_sub(1);
             let want_last = u32::from(range.block_range().end).saturating_sub(1);
@@ -2075,7 +2136,6 @@ async fn scan_inserted(
                 Ok(Step::Continue)
             }
         }
-        Err(e) => Err(EngineError::WalletDb(format!("scan: {e}"))),
     }
 }
 

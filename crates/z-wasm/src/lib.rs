@@ -1126,6 +1126,18 @@ impl WasmWallet {
         serde_json::to_string(&answer).map_err(js_err)
     }
 
+    /// Total zatoshis received on one of this wallet's shielded addresses in scanned blocks at
+    /// least `min_confirmations` deep (including spent notes). Returns JSON `{ height, receivedZat }`
+    /// or `"null"` when not scanned or outputs await decryption.
+    #[wasm_bindgen(js_name = receivedAt)]
+    pub fn received_at(&self, address: &str, min_confirmations: u32) -> Result<String, JsValue> {
+        let answer = self
+            .inner
+            .received_at(address, min_confirmations)
+            .map_err(js_err)?;
+        serde_json::to_string(&answer).map_err(js_err)
+    }
+
     #[wasm_bindgen(js_name = abandon)]
     pub fn abandon(&mut self, txid: &str) -> Result<bool, JsValue> {
         self.inner.abandon_unmined(txid).map_err(js_err)

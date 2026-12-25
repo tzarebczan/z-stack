@@ -1089,8 +1089,19 @@ fn persist(
         ));
     }
 
+    let scanned_txs: Vec<(zcash_protocol::TxId, u32, [u8; 32])> = scanned
+        .iter()
+        .flat_map(|block| {
+            let h = u32::from(block.height());
+            let hash = block.block_hash().0;
+            block
+                .transactions()
+                .iter()
+                .map(move |tx| (tx.txid(), h, hash))
+        })
+        .collect();
     let persisted_identity = db
-        .transactionally(|wdb| {
+        .transactionally_with_extension(|wdb, ext| {
             // These reads establish the same SQLite snapshot that will be upgraded
             // for writes. A later external commit causes an upgrade failure rather
             // than publishing stale relevance decisions.
@@ -1235,6 +1246,14 @@ fn persist(
                 span.first().expect("nonempty persist span").height..(last_height + 1),
                 &note_positions,
             )?;
+            let has_table: bool = ext.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ext_scanned_txs_v1')",
+                [],
+                |r| r.get(0),
+            )?;
+            if has_table {
+                super::wallet::inputs::record_scanned_txs(ext, &scanned_txs)?;
+            }
             info!("wallet write scan rows and watermark");
             // Historical replay can revisit a receipt whose later spend is
             // already known. Preserve SQLite's reconciled truth, rather than
