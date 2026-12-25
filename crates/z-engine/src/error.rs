@@ -26,6 +26,11 @@ pub enum EngineError {
     #[error("insufficient funds")]
     InsufficientFunds,
 
+    /// A canonical ZIP 318 crossing takes the expiry that all wallets share. Refused before
+    /// anything was signed or reserved.
+    #[error("expiry_conflict: this payment shares its expiry with other wallets; it can expire sooner from the next block")]
+    ExpiryConflict,
+
     #[error("proving parameters missing — run `z-wallet params` first")]
     MissingParams,
 
@@ -81,6 +86,7 @@ impl EngineError {
             Self::NoAccount => "no_account",
             Self::SyncRequired => "sync_required",
             Self::InsufficientFunds => "insufficient_funds",
+            Self::ExpiryConflict => "expiry_conflict",
             Self::MissingParams => "missing_params",
             Self::SeedLocked => "seed_locked",
             Self::ViewOnly => "view_only",
@@ -109,6 +115,9 @@ impl EngineError {
 /// Map a known engine / bridge / WASM string to a stable code. Unknown → `unknown`.
 pub fn classify_wallet_error_code(message: &str) -> &'static str {
     let lower = message.trim().to_ascii_lowercase();
+    if lower.contains("expiry_conflict:") {
+        return "expiry_conflict";
+    }
     if lower.starts_with("invalid diversifier index") {
         return "invalid_diversifier_index";
     }
@@ -221,6 +230,10 @@ pub fn wallet_error_user_message(code: &str, fallback: &str) -> String {
         "sync_required" => "Sync the wallet before sending.".into(),
         "insufficient_funds" => {
             "Not enough shielded funds for this send (including the fee).".into()
+        }
+        "expiry_conflict" => {
+            "This payment cannot use a shorter expiry at this block. Nothing was sent. Try again at the next block."
+                .into()
         }
         "missing_params" => "Proving parameters are missing. Run `z-wallet params` first.".into(),
         "seed_locked" => "Unlock the seed to send or shield.".into(),

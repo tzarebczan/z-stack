@@ -19,6 +19,7 @@ fixed expired-review copy; the SDK does not manage application review deadlines.
 | --- | --- |
 | `cancelled`, `hardware_cancelled` | Keep the last committed state; let the user retry |
 | `sync_required` | Complete the first scan before enabling payment review. A send also needs the wallet within 10 blocks of the tip; sync before proving |
+| `expiry_conflict` | Nothing was reserved or sent. This payment cannot use `expiryBlocks` at this block; let the user try again at the next one |
 | `seed_locked` | Ask for local reauthentication from a user action |
 | `invalid_birthday` | Correct the height/date before clearing secret inputs |
 | `birthday_above_tip` | Use a height at or below the tip, or a date that is not in the future |

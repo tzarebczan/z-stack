@@ -18,8 +18,13 @@ test("unclear engine answers are errors that quote nothing", () => {
   for (const change of [{ feeZat: -1 }, { expiryHeight: "1" }, { inputs: [] }, { inputs: [1, input] }])
     assert.throws(() => parsePaymentInputs(JSON.stringify({ ...good, ...change })),
       (error: Error) => /invalid payment inputs/.test(error.message) && !error.message.includes("abab"));
-  assert.deepEqual(parseInputsSpent({ height: 7, spent: [true, null] }, 2), { height: 7, spent: [true, null] });
-  for (const bad of [null, {}, { height: 7, spent: [false] }, { height: 7, spent: [false, 0] }, { spent: [false, false] }])
+  const by = { txid: "ef".repeat(32), height: 6 };
+  // An engine that does not name the spender leaves it unknown.
+  assert.deepEqual(parseInputsSpent({ height: 7, spent: [true, null] }, 2), { height: 7, spent: [true, null], spentBy: [null, null] });
+  assert.deepEqual(parseInputsSpent({ height: 7, spent: [true, true], spentBy: [by, null] }, 2), { height: 7, spent: [true, true], spentBy: [by, null] });
+  for (const bad of [null, {}, { height: 7, spent: [false] }, { height: 7, spent: [false, 0] }, { spent: [false, false] },
+    { height: 7, spent: [true, false], spentBy: [by] }, { height: 7, spent: [true, false], spentBy: [null, by] },
+    { height: 7, spent: [true, null], spentBy: [{ ...by, txid: "ef" }, null] }, { height: 7, spent: [true, null], spentBy: [{ txid: by.txid }, null] }])
     assert.throws(() => parseInputsSpent(bad, 2), /invalid answer/);
 });
 
@@ -41,8 +46,9 @@ test("the native bridge gets the inputs in the body, never in the address", asyn
     return Response.json({ height: 9, spent: [false] });
   });
   const wallet = createEngineClient("http://127.0.0.1:8787");
-  assert.deepEqual(await wallet.inputsSpent([input]), { height: 9, spent: [false] });
+  assert.deepEqual(await wallet.inputsSpent([input]), { height: 9, spent: [false], spentBy: [null] });
   assert.ok(asked[0]![0].endsWith("/inputs/spent"));
   assert.deepEqual(JSON.parse(String(asked[0]![1]!.body)), { inputs: [input] });
-  await assert.rejects(wallet.send("u1", "1", undefined, { expiryBlocks: 40 }), /browser engine/);
+  for (const options of [{ expiryBlocks: 40 }, { requirePayment: true }])
+    await assert.rejects(wallet.send("u1", "1", undefined, options), /browser engine/);
 });

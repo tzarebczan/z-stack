@@ -6710,6 +6710,10 @@ mod tests {
             wallet.inputs_spent(&all).unwrap().spent,
             vec![Some(false), Some(true), None]
         );
+        let by = wallet.inputs_spent(&all).unwrap().spent_by;
+        assert!(by[0].is_none() && by[2].is_none());
+        let by = by[1].as_ref().unwrap();
+        assert_eq!((by.txid.as_str(), by.height), (show(&pending).as_str(), 90));
         conn.execute(
             "UPDATE transactions SET mined_height=NULL WHERE txid=?1",
             [pending.as_slice()],

@@ -26,9 +26,14 @@ export function parsePaymentInputs(json: string): PaymentInputs {
 }
 
 export function parseInputsSpent(answer: unknown, asked: number): InputsSpent {
-  const value = answer as { height?: unknown; spent?: unknown } | null;
+  const value = answer as { height?: unknown; spent?: unknown; spentBy?: unknown } | null;
   if (!height(value?.height) || !Array.isArray(value.spent) || value.spent.length !== asked ||
       !value.spent.every((spent) => spent === null || typeof spent === "boolean"))
     throw new Error("invalid answer about payment inputs");
-  return { height: value.height, spent: value.spent as Array<boolean | null> };
+  const spent = value.spent as Array<boolean | null>;
+  const spentBy = value.spentBy === undefined ? spent.map(() => null) : value.spentBy;
+  if (!Array.isArray(spentBy) || spentBy.length !== asked || !spentBy.every((by, i) => by === null ||
+      (spent[i] === true && height(by?.height) && typeof by.txid === "string" && /^[0-9a-f]{64}$/.test(by.txid))))
+    throw new Error("invalid answer about payment inputs");
+  return { height: value.height, spent, spentBy: spentBy as InputsSpent["spentBy"] };
 }

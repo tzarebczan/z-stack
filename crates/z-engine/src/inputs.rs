@@ -34,12 +34,40 @@ pub struct InputsSpent {
     /// wallet cannot tell, for example because it does not hold the input. A payment that
     /// only waits to be mined spends nothing yet.
     pub spent: Vec<Option<bool>>,
+    /// In the order asked: what spends it, where `spent` is true and this wallet read the
+    /// spending block itself. `None` where it is unspent, or where the spender is not known.
+    pub spent_by: Vec<Option<Spender>>,
+}
+
+/// A mined transaction. Its id identifies the payment on the chain, like the inputs.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Spender {
+    /// Display order.
+    pub txid: String,
+    pub height: u32,
+}
+
+impl InputsSpent {
+    pub(crate) fn new(height: u32, inputs: Vec<(Option<bool>, Option<Spender>)>) -> Self {
+        let (spent, spent_by) = inputs.into_iter().unzip();
+        Self {
+            height,
+            spent,
+            spent_by,
+        }
+    }
 }
 
 // No derived Debug: it would print the inputs into a log.
 impl std::fmt::Debug for PaymentInputs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "PaymentInputs({} inputs)", self.inputs.len())
+    }
+}
+impl std::fmt::Debug for Spender {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Spender(at {})", self.height)
     }
 }
 impl std::fmt::Debug for InputsSpent {
@@ -118,6 +146,16 @@ impl Input {
     }
 }
 
+/// Whether the library refused a shorter expiry because all wallets share this payment's.
+pub(crate) fn is_expiry_conflict<DE, TE, SE, FE, CE, N>(
+    error: &zcash_client_backend::data_api::error::Error<DE, TE, SE, FE, CE, N>,
+) -> bool {
+    matches!(
+        error,
+        zcash_client_backend::data_api::error::Error::ExpiryHeightConflictsWithCanonicalCrossing { .. }
+    )
+}
+
 /// The payment may be mined in the next `blocks` blocks after `scanned`.
 pub(crate) fn expiry_height(scanned: u32, blocks: u32) -> Result<u32> {
     if !(MIN_EXPIRY_BLOCKS..=MAX_EXPIRY_BLOCKS).contains(&blocks) {
@@ -164,6 +202,29 @@ mod tests {
             inputs: vec![format!("orchard:{id}")],
         };
         assert!(!format!("{shown:?}").contains("abab"));
+    }
+
+    #[test]
+    fn the_shared_expiry_refusal_has_its_own_code() {
+        use zcash_client_backend::data_api::error::Error;
+        type Refusal = Error<(), (), (), (), (), ()>;
+        let requested = 472.into();
+        assert!(is_expiry_conflict(
+            &Refusal::ExpiryHeightConflictsWithCanonicalCrossing { requested }
+        ));
+        assert!(!is_expiry_conflict(&Refusal::ScanRequired));
+        let error = EngineError::ExpiryConflict;
+        assert_eq!(error.code(), "expiry_conflict");
+        // Also after it crossed a string boundary, as from a worker or the native signer.
+        let text = format!("create send tx: {error}");
+        assert_eq!(
+            crate::error::classify_wallet_error_code(&text),
+            "expiry_conflict"
+        );
+        assert_eq!(
+            EngineError::from(anyhow::Error::from(error)).code(),
+            "expiry_conflict"
+        );
     }
 
     #[test]

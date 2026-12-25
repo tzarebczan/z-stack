@@ -733,7 +733,7 @@ test("the receipt says what the payment spends, and an expiry that was not appli
   assert.deepEqual(proofs.at(-1), ["payment-inputs", "recipient", "0.1", undefined, 40]);
   assert.deepEqual(receipts, [{ txid: "ab".repeat(32), payment: { feeZat: "10000", expiryHeight: 30, inputs: [input] } }]);
   assert.equal(submissions, 1);
-  assert.deepEqual(await c.inputsSpent([input]), { height: 10, spent: [false] });
+  assert.deepEqual(await c.inputsSpent([input]), { height: 10, spent: [false], spentBy: [null] });
   await forgetWasmWallet();
 });
 
@@ -1428,6 +1428,58 @@ test("a failed TEX receipt journal prevents broadcast and releases its reservati
     beforeSubmit: async () => { throw new Error("application journal unavailable"); },
   }), /application journal unavailable/);
   assert.equal(submitted, 0);
+  assert.equal(decode((await readSavedSnapshot())!).pending, false);
+  await forgetWasmWallet();
+});
+
+test("a caller that needs the payment's inputs gets them or nothing is sent", async (t) => {
+  const state = { inputs: null as string | null };
+  fixture(t, handle => {
+    handle.paymentInputs = () => { if (!state.inputs) throw new Error("unknown_payment"); return state.inputs; };
+    handle.proveTransparentSend = () => (handle.proveSend as () => string)();
+    handle.estimateTransparentFee = () => "{}";
+  });
+  let submissions = 0;
+  const receipts: Array<{ payment?: unknown }> = [];
+  const beforeSubmit = async (receipt: { payment?: unknown }) => { receipts.push(receipt); };
+  const c = client(async () => 10, async () => { submissions++; return "ab".repeat(32); });
+  await c.restore("payment-required", "regtest", 1);
+  for (const send of [
+    () => c.send("recipient", "0.1", undefined, { beforeSubmit, requirePayment: true }),
+    () => c.sendTransparent("recipient", "0.1", { beforeSubmit, requirePayment: true }),
+  ]) {
+    await assert.rejects(send(), /nothing was broadcast/);
+    assert.deepEqual([submissions, receipts.length], [0, 0]);
+    assert.equal(decode((await readSavedSnapshot())!).pending, false, "its inputs are free again");
+  }
+  state.inputs = JSON.stringify({ feeZat: 10000, expiryHeight: 130, inputs: [`ironwood:${"cd".repeat(32)}`] });
+  await c.send("recipient", "0.1", undefined, { beforeSubmit, requirePayment: true });
+  assert.deepEqual([submissions, receipts.length], [1, 1]);
+  assert.ok(receipts[0]!.payment);
+  await forgetWasmWallet();
+});
+
+test("without that request an unreadable payment is still sent, as before", async (t) => {
+  fixture(t, handle => { handle.paymentInputs = () => { throw new Error("unknown_payment"); }; });
+  const receipts: unknown[] = [];
+  const c = client(async () => 10, async () => "ab".repeat(32));
+  await c.restore("payment-optional", "regtest", 1);
+  await c.send("recipient", "0.1", undefined, { beforeSubmit: async receipt => { receipts.push(receipt); } });
+  assert.deepEqual(receipts, [{ txid: "ab".repeat(32) }]);
+  await forgetWasmWallet();
+});
+
+test("a refused shorter expiry has its own code, and nothing is reserved or sent", async (t) => {
+  let hooks = 0, submissions = 0;
+  fixture(t, handle => {
+    handle.paymentInputs = () => "{}";
+    handle.proveSend = () => { throw "expiry_conflict: this payment shares its expiry with other wallets"; };
+  });
+  const c = client(async () => 10, async () => { submissions++; return "ab".repeat(32); });
+  await c.restore("expiry-conflict", "regtest", 1);
+  await assert.rejects(c.send("recipient", "1", undefined, { expiryBlocks: 40, beforeSubmit: async () => { hooks++; } }),
+    (error: { code?: string; name?: string }) => error.name === "WalletError" && error.code === "expiry_conflict");
+  assert.deepEqual([hooks, submissions], [0, 0]);
   assert.equal(decode((await readSavedSnapshot())!).pending, false);
   await forgetWasmWallet();
 });

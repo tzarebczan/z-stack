@@ -82,13 +82,18 @@ export type HardwareSendOptions = {
    * Reject before an atomic commit; resolve after it, even if cancellation raced it.
    */
   beforeSubmit?: (receipt: SubmitReceipt, signal: AbortSignal) => Promise<void>;
+  /**
+   * Browser only: `beforeSubmit` needs `receipt.payment`. If the engine cannot read it, or the
+   * payment takes two transactions, nothing is sent and the inputs are free again.
+   */
+  requirePayment?: boolean;
 };
 
 /** What `beforeSubmit` may save before the payment is sent. */
 export type SubmitReceipt = {
   txid: string;
   txids?: string[];
-  /** Absent for a two-step send, and with a WASM build that cannot tell. */
+  /** Absent for a two-step send, and if the engine cannot tell. See `requirePayment`. */
   payment?: PaymentInputs;
 };
 

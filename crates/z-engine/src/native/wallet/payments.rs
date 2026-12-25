@@ -1144,7 +1144,10 @@ impl NativeWallet {
             let txids = create_proposed_transactions::<_, _, Infallible, _, Infallible, _>(
                 wdb, &self.network, &*prover, &*prover,
                 &SpendingKeys::from_unified_spending_key(usk), OvkPolicy::Sender, &proposal, expiry,
-            ).map_err(|_| anyhow::anyhow!("payment_sign_failed"))?;
+            ).map_err(|e| match crate::inputs::is_expiry_conflict(&e) {
+                true => EngineError::ExpiryConflict.into(),
+                false => anyhow::anyhow!("payment_sign_failed"),
+            })?;
             let ids = txids.iter().map(ToString::to_string).collect::<Vec<_>>();
             if ids.is_empty() || ids.len() > 2 || ids.len() != proposal.steps().len() {
                 anyhow::bail!("payment_step_count_mismatch");

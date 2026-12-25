@@ -4452,10 +4452,23 @@ fn a_forgotten_payment_is_told_apart_by_its_inputs() {
 
     // It was mined after all: the answer turns, also after a reload.
     let mut w = WebWallet::from_snapshot(&kept).unwrap();
+    assert_eq!(w.inputs_spent(&names).unwrap().spent_by, vec![None]);
     w.apply_mined_raw_tx(&raw, 1).unwrap();
-    assert_eq!(w.inputs_spent(&names).unwrap().spent, vec![Some(true)]);
+    let by = Some(crate::inputs::Spender {
+        txid: txid.clone(),
+        height: w.scanned_height,
+    });
+    let answer = w.inputs_spent(&names).unwrap();
+    assert_eq!(
+        (answer.spent, answer.spent_by),
+        (vec![Some(true)], vec![by.clone()])
+    );
     let mut w = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
-    assert_eq!(w.inputs_spent(&names).unwrap().spent, vec![Some(true)]);
+    let answer = w.inputs_spent(&names).unwrap();
+    assert_eq!(
+        (answer.spent, answer.spent_by),
+        (vec![Some(true)], vec![by])
+    );
     // Until that block is undone.
     w.rewind_to_height(at).unwrap();
     assert_eq!(w.inputs_spent(&names).unwrap().spent, vec![Some(false)]);
@@ -4507,8 +4520,15 @@ fn a_transparent_input_is_unspent_only_where_every_block_was_read() {
     assert_eq!(w.inputs_spent(&names).unwrap().spent, vec![None]);
     w.transparent_scan = read_to(w.scanned_height);
     assert_eq!(w.inputs_spent(&names).unwrap().spent, vec![Some(false)]);
+    // The scan did not see the coin arrive, so it may have passed its spend too.
+    w.utxos[0].height = 0;
+    assert_eq!(w.inputs_spent(&names).unwrap().spent, vec![None]);
+    w.utxos[0].height = 1;
     w.txs.get_mut(&wire).unwrap().mined_height = Some(2);
-    assert_eq!(w.inputs_spent(&names).unwrap().spent, vec![Some(true)]);
+    let answer = w.inputs_spent(&names).unwrap();
+    assert_eq!(answer.spent, vec![Some(true)]);
+    let by = answer.spent_by[0].as_ref().unwrap();
+    assert_eq!((by.txid.as_str(), by.height), (txid.as_str(), 2));
     let other = vec![format!("transparent:{}:7", spent.txid())];
     assert_eq!(w.inputs_spent(&other).unwrap().spent, vec![None]);
 }

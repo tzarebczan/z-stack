@@ -1,4 +1,5 @@
 import {
+  classifyWalletError,
   isWalletError,
   WalletError
 } from "@z-stack/core";
@@ -60,14 +61,18 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
     }
   }
 
+  const noPayment = () =>
+    new WalletError("unknown", "The wallet cannot tell what this payment spends; nothing was broadcast.");
+
   function proveAndSubmit(
     kind: "send" | "sendTransparent" | "sendTransparentFunded" | "sendTex" | "sendPqShielded" | "sendPqTransparentFunded" | "shield",
     seed: SpendSeed,
     args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; expiryBlocks?: number; thresholdZat?: number; amountZat?: string; targetHeight?: number },
     beforeBroadcast?: () => boolean,
     beforeSubmit?: HardwareSendOptions["beforeSubmit"],
+    requirePayment = false,
   ): Promise<string | undefined> {
-    return runtime.withOriginSpendLock(() => proveAndSubmitHere(kind, seed, args, beforeBroadcast, beforeSubmit));
+    return runtime.withOriginSpendLock(() => proveAndSubmitHere(kind, seed, args, beforeBroadcast, beforeSubmit, requirePayment));
   }
 
   async function proveAndSubmitHere(
@@ -76,6 +81,7 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
     args: { to?: string; amountZec?: string; memo?: string; maxFeeZat?: string; minConfirmations?: number; expiryBlocks?: number; thresholdZat?: number; amountZat?: string; targetHeight?: number },
     beforeBroadcast?: () => boolean,
     beforeSubmit?: HardwareSendOptions["beforeSubmit"],
+    requirePayment = false,
   ): Promise<string | undefined> {
     if (!ctx.session) throw new Error("no wasm wallet");
     const source = ctx.session;
@@ -291,10 +297,11 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
       assertBroadcastAllowed();
       if (!sentTxid) throw new WalletError("unknown", "The engine did not return a transaction ID; nothing was broadcast.");
       ctx.assertSource(operation, source);
-      const payment = (beforeSubmit || args.expiryBlocks !== undefined) && allTxids.length === 1
+      const payment = (beforeSubmit || requirePayment || args.expiryBlocks !== undefined) && allTxids.length === 1
         ? await paymentInputs(source, sentTxid)
         : undefined;
       ctx.assertSource(operation, source);
+      if (requirePayment && !payment) throw noPayment();
       // An older engine ignores the limit. Never send what lives longer than the caller said.
       if (args.expiryBlocks !== undefined &&
           !(payment && payment.expiryHeight > 0 && payment.expiryHeight <= await source.scannedHeight() + args.expiryBlocks)) {
@@ -417,6 +424,7 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
       }
       if (isWalletError(e)) throw e;
       if (e instanceof DOMException && e.name === "AbortError") throw e;
+      if (classifyWalletError(message) === "expiry_conflict") throw new WalletError("expiry_conflict", message, e);
       throw new Error(treeConflictUserMessage(message));
     } finally {
       finishDrain?.(rollbackFailure);
@@ -501,7 +509,7 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
 
   async function hardwareSubmitHere(
     args: { to: string; amountZec: string; memo?: string },
-    { signer, onStage: userOnStage, signal, beforeBroadcast, beforeSubmit }: HardwareSendOptions,
+    { signer, onStage: userOnStage, signal, beforeBroadcast, beforeSubmit, requirePayment }: HardwareSendOptions,
   ): Promise<string | undefined> {
     if (!ctx.session) throw new Error("no wasm wallet");
     let source = ctx.session;
@@ -639,8 +647,9 @@ export function createSpendingController(ctx: Pick<WasmClientContext, "network" 
       onStage("broadcasting");
       ctx.assertSource(operation, source);
       assertReviewCurrent();
-      const payment = beforeSubmit ? await paymentInputs(source, finalizedTxid) : undefined;
+      const payment = beforeSubmit || requirePayment ? await paymentInputs(source, finalizedTxid) : undefined;
       ctx.assertSource(operation, source);
+      if (requirePayment && !payment) throw noPayment();
       assertReviewCurrent();
       if (beforeSubmit) {
         const reservedTxid = finalizedTxid;

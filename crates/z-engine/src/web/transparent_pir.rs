@@ -1191,6 +1191,78 @@ mod tests {
         let restored = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
         assert_eq!(restored.balance().transparent_available, 150000);
     }
+    fn outpoint_names() -> Vec<String> {
+        let id = zcash_protocol::TxId::from_bytes([1; 32]);
+        vec![format!("transparent:{id}:0")]
+    }
+    /// The scan passed the block that spends the coin before private lookup added the coin.
+    fn coin_added_after_its_spend_was_scanned() -> (WebWallet, TransparentPirCheckpoint) {
+        let mut w = wallet();
+        // Only the spend is in the scanned range: the coin is older than the birthday.
+        let mut blocks = public_range(&mut w, true);
+        blocks[0].vtx.truncate(1);
+        w.apply_transparent_blocks(&super::super::super::encode_delimited(blocks))
+            .unwrap();
+        assert_eq!(w.inputs_spent(&outpoint_names()).unwrap().spent, [None]);
+        let mut c = checkpoint(&mut w, vec![receive()]);
+        c.complete = false;
+        c.covered_through = 1;
+        c.pending_pages = 1;
+        apply_pir(&mut w, &c);
+        assert!(!w.utxos[0].spent);
+        (w, c)
+    }
+    #[test]
+    fn a_coin_from_an_incomplete_private_lookup_is_never_called_unspent() {
+        let (mut w, c) = coin_added_after_its_spend_was_scanned();
+        let names = outpoint_names();
+        assert_eq!(w.inputs_spent(&names).unwrap().spent, [None]);
+        let cold = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+        assert_eq!(cold.inputs_spent(&names).unwrap().spent, [None]);
+        // Complete to the scanned height: its spend is there, but only the publisher says so.
+        let mut done = checkpoint(&mut w, vec![spend()]);
+        done.checkpoint_id = "de".repeat(32);
+        done.previous_checkpoint_id = Some(c.checkpoint_id);
+        apply_pir(&mut w, &done);
+        let answer = w.inputs_spent(&names).unwrap();
+        assert_eq!(
+            (answer.spent, answer.spent_by),
+            (vec![Some(true)], vec![None])
+        );
+    }
+    #[test]
+    fn verified_funding_does_not_make_an_incomplete_private_lookup_complete() {
+        let (mut w, _) = coin_added_after_its_spend_was_scanned();
+        // What the 500-block check of the receiving block does.
+        w.confirm_public_transparent_output(&"01".repeat(32), 0);
+        assert!(!w.pir_funding_unverified(&"01".repeat(32), 0));
+        let names = outpoint_names();
+        assert_eq!(w.inputs_spent(&names).unwrap().spent, [None]);
+        let cold = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+        assert_eq!(cold.inputs_spent(&names).unwrap().spent, [None]);
+    }
+    #[test]
+    fn a_coin_from_a_private_lookup_is_unspent_only_up_to_a_complete_one() {
+        let mut w = wallet();
+        let blocks = public_range(&mut w, false);
+        w.apply_transparent_blocks(&super::super::super::encode_delimited(blocks))
+            .unwrap();
+        let c = checkpoint(&mut w, vec![receive()]);
+        apply_pir(&mut w, &c);
+        // The address pass may widen the scope; this test is about the height.
+        w.transparent_pir.complete = true;
+        let names = outpoint_names();
+        assert_eq!(w.inputs_spent(&names).unwrap().spent, [Some(false)]);
+        w.transparent_pir.covered_through = 2;
+        assert_eq!(w.inputs_spent(&names).unwrap().spent, [None]);
+        w.transparent_pir.covered_through = 3;
+        // It read this far, but then found addresses that it has not read.
+        w.transparent_pir.complete = false;
+        assert_eq!(w.inputs_spent(&names).unwrap().spent, [None]);
+        w.transparent_pir.complete = true;
+        w.transparent_pir.projection_invalidated = true;
+        assert_eq!(w.inputs_spent(&names).unwrap().spent, [None]);
+    }
     #[test]
     fn public_compact_spend_cannot_be_undone_by_pir_retirement() {
         let mut w = wallet();

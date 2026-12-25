@@ -1,6 +1,6 @@
 use super::{to_hex, WebWallet};
 use crate::error::{EngineError, Result};
-use crate::inputs::{Input, InputsSpent, PaymentInputs};
+use crate::inputs::{Input, InputsSpent, PaymentInputs, Spender};
 use zcash_protocol::TxId;
 
 impl WebWallet {
@@ -41,7 +41,7 @@ impl WebWallet {
     /// Whether a block that this wallet read spends each input. Reads nothing new.
     pub fn inputs_spent(&self, names: &[String]) -> Result<InputsSpent> {
         self.ensure_scan_healthy()?;
-        let spent = Input::parse_all(names)?
+        let inputs = Input::parse_all(names)?
             .iter()
             .map(|input| match input {
                 Input::Note { pool, nf } => {
@@ -49,34 +49,63 @@ impl WebWallet {
                     self.notes()
                         .iter()
                         .find(|note| note.pool == pool.name() && note.nf == nf)
-                        .map(|note| note.spent_height.is_some())
+                        .map_or((None, None), |note| {
+                            let by = note.spent_height.zip(note.spent_in.as_deref());
+                            (Some(note.spent_height.is_some()), by.map(spender))
+                        })
                 }
                 Input::Outpoint { txid, index } => self.outpoint_spent(txid, *index),
             })
             .collect();
-        Ok(InputsSpent {
-            height: self.scanned_height(),
-            spent,
-        })
+        Ok(InputsSpent::new(self.scanned_height(), inputs))
     }
 
-    fn outpoint_spent(&self, txid: &TxId, index: u32) -> Option<bool> {
+    fn outpoint_spent(&self, txid: &TxId, index: u32) -> (Option<bool>, Option<Spender>) {
         let wire = to_hex(txid.as_ref());
-        let utxo = self
+        let unknown = (None, None);
+        let Some(utxo) = self
             .utxos
             .iter()
-            .find(|utxo| utxo.txid == wire && utxo.index == index)?;
-        let spender = utxo.spent_in.as_ref().and_then(|id| self.txs().get(id));
-        if spender.is_some_and(|tx| tx.mined_height.is_some()) {
-            return Some(true);
+            .find(|utxo| utxo.txid == wire && utxo.index == index)
+        else {
+            return unknown;
+        };
+        let known = utxo.spent_in.as_deref().and_then(|id| {
+            let tx = self.txs().get(id)?;
+            Some((id, tx.mined_height))
+        });
+        if let Some((id, Some(height))) = known {
+            #[cfg(feature = "transparent-pir")]
+            if self.transparent_pir.only_claims_spend(id, &wire, index) {
+                return (Some(true), None);
+            }
+            return (Some(true), Some(spender((height, id))));
         }
         // Spent, but the wallet does not know by what.
-        if utxo.spent && spender.is_none() {
-            return None;
+        if utxo.spent && known.is_none() {
+            return unknown;
         }
-        // Address lookups and PIR do not read every block; only the compact scan does.
-        let read = self.transparent_scan.as_ref()?;
-        (read.height == self.scanned_height()).then_some(false)
+        // The scan did not see the coin arrive, so it may have passed its spend as well.
+        if utxo.height == 0 {
+            return unknown;
+        }
+        #[cfg(feature = "transparent-pir")]
+        if self
+            .transparent_pir
+            .may_miss_a_spend(&wire, index, self.scanned_height())
+        {
+            return unknown;
+        }
+        // Address lookups do not read every block; only the compact scan does.
+        let read = self.transparent_scan.as_ref().map(|scan| scan.height);
+        ((read == Some(self.scanned_height())).then_some(false), None)
+    }
+}
+
+fn spender((height, wire): (u32, &str)) -> Spender {
+    Spender {
+        txid: WebWallet::display_txid(wire),
+        height,
     }
 }
 

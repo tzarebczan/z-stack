@@ -772,7 +772,7 @@ export function createWasmClient(
           throw new Error("this wallet signs on its hardware wallet: pass { signer } to send");
         }
         txid = await proveAndSubmit("send", requireSeed("send"), { to: dest, amountZec, memo, maxFeeZat, minConfirmations, ...(blocks === undefined ? {} : { expiryBlocks: blocks }) },
-          () => !sendOpts?.signal?.aborted && (sendOpts?.beforeBroadcast?.() ?? true), sendOpts?.beforeSubmit);
+          () => !sendOpts?.signal?.aborted && (sendOpts?.beforeBroadcast?.() ?? true), sendOpts?.beforeSubmit, sendOpts?.requirePayment);
       }
       return finishSpend(txid, operation, source);
     },
@@ -792,7 +792,7 @@ export function createWasmClient(
       const seed = requireSeed("send a transparent swap deposit");
       const txid = await runtime.withOriginSpendLock(() => {
         assertSource(operation, source);
-        return proveAndSubmitHere("sendTransparent", seed, { to: to.trim(), amountZec, maxFeeZat, ...(blocks === undefined ? {} : { expiryBlocks: blocks }) }, beforeBroadcast, options?.beforeSubmit);
+        return proveAndSubmitHere("sendTransparent", seed, { to: to.trim(), amountZec, maxFeeZat, ...(blocks === undefined ? {} : { expiryBlocks: blocks }) }, beforeBroadcast, options?.beforeSubmit, options?.requirePayment);
       });
       return finishSpend(txid, operation, source);
     },

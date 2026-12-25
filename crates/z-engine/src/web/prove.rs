@@ -679,7 +679,10 @@ impl WebWallet {
             &proposal,
             expiry,
         )
-        .map_err(|e| map_funds(format!("create send tx: {e}")))?;
+        .map_err(|e| match crate::inputs::is_expiry_conflict(&e) {
+            true => EngineError::ExpiryConflict,
+            false => map_funds(format!("create send tx: {e}")),
+        })?;
 
         let txid = *txids.first();
         let raw = self

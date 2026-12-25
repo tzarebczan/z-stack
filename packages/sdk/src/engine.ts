@@ -141,7 +141,8 @@ export type SendOptions = Partial<HardwareSendOptions> & {
   minConfirmations?: number;
   /** Browser software wallets only, for `send` to one plain address and `sendTransparent`. It may be mined in
    * at most this many blocks after the scanned height: an integer from 20 to 120. Omitted uses the network's
-   * default, 120. Rejects for a canonical ZIP 318 pool crossing, whose expiry is shared by all wallets. */
+   * default, 120. Rejects with `expiry_conflict` for a canonical ZIP 318 pool crossing, whose expiry is shared
+   * by all wallets: nothing was reserved or sent, and one block later the same payment works. */
   expiryBlocks?: number;
 };
 
@@ -151,6 +152,12 @@ export type InputsSpent = {
   height: number;
   /** In the order asked. `null`: this wallet cannot tell. Never treat that as unspent. */
   spent: Array<boolean | null>;
+  /**
+   * In the order asked: the mined transaction (display-order ID) that spends it. `null` if it is
+   * not spent, or if this wallet did not read the spend itself and so does not know. The
+   * block can still be undone: compare its height with `height`.
+   */
+  spentBy: Array<{ txid: string; height: number } | null>;
 };
 
 /** Browser shielding cancellation. Once submission starts, preserve its outcome. */
@@ -194,7 +201,7 @@ export type EngineClient = {
   /** Explicit reviewed swap output. Bare network-correct P2PKH/P2SH only, shielded inputs.
    * No URI/memo/multipay; WASM software wallets only. Exposes recipient and amount. */
   /** Explicit public swap output from shielded notes. Optional maximum fee is an exact integer zatoshi string. */
-  sendTransparent: (to: string, amountZec: string, options?: Pick<SendOptions, "maxFeeZat" | "expiryBlocks" | "beforeBroadcast" | "beforeSubmit">) => Promise<SpendResult>;
+  sendTransparent: (to: string, amountZec: string, options?: Pick<SendOptions, "maxFeeZat" | "expiryBlocks" | "beforeBroadcast" | "beforeSubmit" | "requirePayment">) => Promise<SpendResult>;
   estimateTransparentFee: (to: string, amountZec: string) => Promise<FeeEstimate>;
   /** Runtime support only; spending still requires the matching seed and spendable notes. */
   supportsTransparentSend: () => Promise<boolean>;
@@ -269,7 +276,10 @@ export type EngineClient = {
   /**
    * Whether a scanned block spends each of these inputs, named by `beforeSubmit`'s receipt. Asks no
    * server. For a payment that this wallet no longer lists, because the network refused it or
-   * the user removed it: it was not mined if its inputs are unspent well past its expiry.
+   * the user removed it: it was not mined if every input is `false` at least 1,000 blocks past
+   * its expiry, or if a transaction at least that deep, other than the payment, spends one. A
+   * server that leaves out spends also leads to `false`: never use it against a payment that
+   * the wallet lists as mined.
    */
   inputsSpent: (inputs: readonly string[]) => Promise<InputsSpent>;
   /** Unmined rows that have not expired (`status=pending`). */
@@ -389,7 +399,7 @@ export function createEngineClient(baseUrl: string, opts?: EngineClientOpts): En
       if (sendOpts?.signer) {
         return Promise.reject(new WalletError("hardware_unsupported", "hardware wallets need the browser engine (createWallet)"));
       }
-      if (sendOpts?.signal || sendOpts?.beforeBroadcast || sendOpts?.beforeSubmit || sendOpts?.onStage || sendOpts?.maxFeeZat !== undefined || sendOpts?.expiryBlocks !== undefined) {
+      if (sendOpts?.signal || sendOpts?.beforeBroadcast || sendOpts?.beforeSubmit || sendOpts?.onStage || sendOpts?.maxFeeZat !== undefined || sendOpts?.expiryBlocks !== undefined || sendOpts?.requirePayment) {
         return Promise.reject(new WalletError("unknown", "Send review and cancellation hooks require the browser engine."));
       }
       const dest = to.trim();
