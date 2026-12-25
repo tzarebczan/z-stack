@@ -744,6 +744,7 @@ test("receivedAt validates minConfirmations, calls engine locally, and returns n
     handle.rescanFrom = () => {};
     handle.receivedAt = (address: string, minConfirmations: number) => {
       asked.push([address, minConfirmations]);
+      if (address !== "u1refund") throw new Error("address does not belong to this wallet");
       return JSON.stringify({ height: 2_000, receivedZat: 668_000 });
     };
   });
@@ -770,12 +771,17 @@ test("receivedAt validates minConfirmations, calls engine locally, and returns n
   assert.deepEqual(asked, [["u1refund", 1_000]]);
   await assert.rejects(c.receivedAt("u1refund", { minConfirmations: 0 }), /positive integer/);
 
-  // During a rescan, receivedAt returns null without touching the engine.
+  // During a rescan, receivedAt still rejects stranger/invalid addresses via the loaded engine,
+  // and returns null for an owned shielded address instead of leaking pre-rescan totals.
   pauseTip = true;
   const rescanning = c.rescan({ birthday: 1 });
   await inReset;
+  await assert.rejects(
+    c.receivedAt("u1stranger", { minConfirmations: 1_000 }),
+    /does not belong to this wallet/,
+  );
+  await assert.rejects(c.receivedAt("   ", { minConfirmations: 1_000 }), /invalid wallet address/);
   assert.equal(await c.receivedAt("u1refund", { minConfirmations: 1_000 }), null);
-  assert.equal(asked.length, 1);
   releaseReset();
   await rescanning;
   await forgetWasmWallet();

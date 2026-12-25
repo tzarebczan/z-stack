@@ -310,11 +310,14 @@ export type EngineClient = {
    */
   inputsSpent: (inputs: readonly string[]) => Promise<InputsSpent>;
   /**
-   * Total zatoshis received on one of this wallet's shielded addresses in scanned blocks at
-   * least `minConfirmations` deep (including spent notes). Local only: asks no server.
-   * Returns `null` during a rescan, while outputs await decryption, or before the wallet has
-   * scanned any block. Rejects any address that does not belong to this wallet or an invalid
-   * `minConfirmations`.
+   * Total zatoshis received on one of this wallet's external shielded-only addresses (no
+   * transparent, PQ-transparent, or unknown receivers) in scanned blocks at least
+   * `minConfirmations` deep, including spent notes and self-sends to that external address
+   * (excluding internal change notes). Local only: asks no server.
+   * Returns `null` during a rescan, while outputs await decryption, before any block is scanned,
+   * or on an upgraded native DB / legacy web snapshot whose local scanned history cannot cover
+   * back to birthday (until rescanned). Rejects non-own, internal, transparent, PQ-transparent,
+   * unknown-receiver, or invalid addresses and invalid `minConfirmations`.
    */
   receivedAt: (address: string, opts: ReceivedAtOptions) => Promise<ReceivedAt | null>;
   /** Unmined rows that have not expired (`status=pending`). */

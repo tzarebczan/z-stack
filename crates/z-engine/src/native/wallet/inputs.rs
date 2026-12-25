@@ -120,35 +120,56 @@ impl NativeWallet {
         Ok(InputsSpent::new(before.min(self.scanned_height()?), spent))
     }
 
-    /// Total zatoshis received on one of this wallet's shielded addresses in scanned blocks at
-    /// least `min_confirmations` deep (including spent notes). No network activity.
+    /// Total zatoshis received on one of this wallet's external shielded addresses in scanned
+    /// blocks at least `min_confirmations` deep (including spent notes and self-sends to that
+    /// external address, excluding internal change notes). No network activity.
     ///
-    /// Returns `Ok(None)` when the wallet has not scanned any block at or above its birthday.
-    /// Counts only notes placed by real block scanning whose transaction is anchored in
-    /// `ext_scanned_txs_v1` at a height still in the wallet's current chain (`<= cutoff`).
-    /// Refuses any address that does not belong to this wallet.
+    /// Returns `Ok(None)` when the wallet has not scanned any block at or above its birthday, or
+    /// when `ext_scanned_txs_v1` coverage does not reach back to the wallet's birthday (e.g. an
+    /// upgraded DB that has not rescanned yet). Counts only primary-account external-scope notes
+    /// placed by real block scanning whose transaction is anchored in `ext_scanned_txs_v1` at a
+    /// height still in the wallet's current chain (`<= cutoff`). Refuses any non-own,
+    /// transparent, PQ-transparent, unknown-receiver, or invalid address.
     pub fn received_at(&self, address: &str, min_confirmations: u32) -> Result<Option<ReceivedAt>> {
         let min_confirmations = validate_min_confirmations(min_confirmations)?;
-        let ufvk_str = self.viewing_key()?;
+        let _lease = database_lease::shared(&self.paths.data_db)?;
+        let mut conn = read_only(&self.paths.data_db)?;
+        let tx = conn.transaction().map_err(failed)?;
+        let (primary_account_id, db_ufvk): (i64, Option<String>) = tx
+            .query_row(
+                "SELECT id, ufvk FROM accounts ORDER BY id LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(failed)?
+            .ok_or(EngineError::NoAccount)?;
+        let ufvk_str = self
+            .meta
+            .ufvk
+            .as_deref()
+            .or(db_ufvk.as_deref())
+            .ok_or(EngineError::NoAccount)?;
         let ufvk = UnifiedFullViewingKey::decode(&self.network, ufvk_str.trim())
             .map_err(|_| EngineError::WalletDb("payment inputs were not read".into()))?;
         let owned = OwnedShieldedAddress::verify(self.network, &ufvk, address)?;
-        let _lease = database_lease::shared(&self.paths.data_db)?;
         let before = self.scanned_height()?;
         if before == 0 || before < self.birthday_height() {
             return Ok(None);
         }
-        let received_zat = {
-            let mut conn = read_only(&self.paths.data_db)?;
-            let conn = conn.transaction().map_err(failed)?;
-            if !has_scanned_txs_table(&conn)? {
-                0
-            } else if let Some(cutoff) = confirmations_cutoff(before, min_confirmations) {
-                sum_scanned_received(&conn, &owned, cutoff)?
-            } else {
-                0
-            }
+        let Some(complete_from) = scanned_txs_complete_from(&tx)? else {
+            return Ok(None);
         };
+        if complete_from > self.birthday_height().max(1) {
+            return Ok(None);
+        }
+        let received_zat = if let Some(cutoff) = confirmations_cutoff(before, min_confirmations) {
+            sum_scanned_received(&tx, primary_account_id, &owned, cutoff)?
+        } else {
+            0
+        };
+        drop(tx);
+        drop(conn);
         let after = self.scanned_height()?;
         if after == 0 || after < before || after < self.birthday_height() {
             return Ok(None);
@@ -160,9 +181,12 @@ impl NativeWallet {
     }
 }
 
-/// Extension table recording transaction inclusion heights observed ONLY by compact block
-/// scanning (never by coin lists, PIR, or node `set_transaction_status`). A trigger on
-/// `blocks` (`AFTER DELETE`) clears rows automatically on any `truncate_to_height` rewind.
+/// Extension tables recording transaction inclusion heights observed ONLY by compact block
+/// scanning (never by coin lists, PIR, or node `set_transaction_status`). `ext_scanned_txs_meta_v1`
+/// tracks the lowest height from which scanned-inclusion recording has been active, so upgraded
+/// DBs that scanned earlier blocks without this table safely return `None` until rescanned.
+/// Triggers on `blocks` and `transactions` clear rows automatically on rewinds; explicit rewind
+/// paths also call `truncate_scanned_txs` so pruned heights cannot leave stale rows behind.
 pub(in crate::native) const SCANNED_TXS_SCHEMA: &str =
     "CREATE TABLE IF NOT EXISTS ext_scanned_txs_v1 (
          txid BLOB PRIMARY KEY,
@@ -171,6 +195,10 @@ pub(in crate::native) const SCANNED_TXS_SCHEMA: &str =
      );
      CREATE INDEX IF NOT EXISTS idx_ext_scanned_txs_v1_height
          ON ext_scanned_txs_v1(height);
+     CREATE TABLE IF NOT EXISTS ext_scanned_txs_meta_v1 (
+         id INTEGER PRIMARY KEY CHECK (id = 1),
+         complete_from_height INTEGER NOT NULL CHECK (complete_from_height >= 0)
+     );
      CREATE TRIGGER IF NOT EXISTS ext_scanned_txs_v1_block_delete
          AFTER DELETE ON blocks
          BEGIN
@@ -183,7 +211,7 @@ pub(in crate::native) const SCANNED_TXS_SCHEMA: &str =
              DELETE FROM ext_scanned_txs_v1 WHERE txid = NEW.txid;
          END;";
 
-/// Install the scanned-inclusion evidence table and rewind triggers on a writable connection.
+/// Install the scanned-inclusion evidence tables and rewind triggers on a writable connection.
 pub(in crate::native) fn ensure_scanned_txs_schema(
     conn: &rusqlite::Connection,
 ) -> std::result::Result<(), rusqlite::Error> {
@@ -195,7 +223,78 @@ pub(in crate::native) fn ensure_scanned_txs_schema(
     if !has_blocks {
         return Ok(());
     }
-    conn.execute_batch(SCANNED_TXS_SCHEMA)
+    conn.execute_batch(SCANNED_TXS_SCHEMA)?;
+    let has_meta: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM ext_scanned_txs_meta_v1 WHERE id = 1)",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_meta {
+        let max_block: u32 =
+            conn.query_row("SELECT COALESCE(MAX(height), 0) FROM blocks", [], |r| {
+                r.get(0)
+            })?;
+        let has_queue: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_queue')",
+            [],
+            |r| r.get(0),
+        )?;
+        let max_queue: u32 = if has_queue {
+            conn.query_row(
+                "SELECT COALESCE(MAX(CASE WHEN block_range_end > 0 THEN block_range_end - 1 ELSE 0 END), 0)
+                 FROM scan_queue WHERE priority = 10",
+                [],
+                |r| r.get(0),
+            )?
+        } else {
+            0
+        };
+        let has_txs: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='transactions')",
+            [],
+            |r| r.get(0),
+        )?;
+        let max_tx: u32 = if has_txs {
+            conn.query_row(
+                "SELECT COALESCE(MAX(mined_height), 0) FROM transactions WHERE mined_height IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )?
+        } else {
+            0
+        };
+        let prior_max = max_block.max(max_queue).max(max_tx);
+        let complete_from = if prior_max == 0 {
+            0
+        } else {
+            prior_max.saturating_add(1)
+        };
+        conn.execute(
+            "INSERT OR IGNORE INTO ext_scanned_txs_meta_v1 (id, complete_from_height) VALUES (1, ?1)",
+            params![complete_from],
+        )?;
+    }
+    Ok(())
+}
+
+/// Explicitly delete scanned-inclusion rows above `keep_height` inside an active rewind
+/// transaction, so pruned `blocks` heights cannot leave stale evidence behind.
+pub(in crate::native) fn truncate_scanned_txs(
+    ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
+    keep_height: u32,
+) -> std::result::Result<(), rusqlite::Error> {
+    let has_table: bool = ext.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ext_scanned_txs_v1')",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_table {
+        ext.execute(
+            "DELETE FROM ext_scanned_txs_v1 WHERE height > ?1",
+            params![keep_height],
+        )?;
+    }
+    Ok(())
 }
 
 /// Record scanned transaction inclusions inside an active `ExtensionTransaction` (same SQLite
@@ -231,6 +330,29 @@ fn has_scanned_txs_table(conn: &rusqlite::Connection) -> Result<bool> {
     .map_err(failed)
 }
 
+fn scanned_txs_complete_from(conn: &rusqlite::Connection) -> Result<Option<u32>> {
+    if !has_scanned_txs_table(conn)? {
+        return Ok(None);
+    }
+    let has_meta: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ext_scanned_txs_meta_v1')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(failed)?;
+    if !has_meta {
+        return Ok(None);
+    }
+    conn.query_row(
+        "SELECT complete_from_height FROM ext_scanned_txs_meta_v1 WHERE id = 1",
+        [],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(failed)
+}
+
 /// Read the verified scanned inclusion height of `txid` (must lie at or below `scanned` and,
 /// if `blocks` still retains that height, match its hash).
 pub(in crate::native) fn scanned_mined_height_for(
@@ -261,14 +383,17 @@ pub(in crate::native) fn scanned_mined_height_for(
 
 fn sum_scanned_received(
     conn: &rusqlite::Connection,
+    account_id: i64,
     owned: &OwnedShieldedAddress,
     cutoff: u32,
 ) -> Result<u64> {
     let mut total = 0u64;
     let sum_pool = |pool: &str, diversifier: &[u8; 11]| -> Result<u64> {
-        // Count only external-scope notes placed by real block scanning (commitment_tree_position
-        // IS NOT NULL) whose transaction has scanned evidence <= cutoff matching blocks.hash if
-        // retained. Includes spent notes.
+        // Count primary-account external-scope notes placed by real block scanning
+        // (commitment_tree_position IS NOT NULL) whose transaction has scanned evidence <= cutoff
+        // matching blocks.hash if retained. Counts spent notes and self-sends to an external
+        // address (where zcash_client_backend sets is_change = 1, recipient_key_scope = 0) while
+        // excluding internal change notes (recipient_key_scope = 1).
         let val: i64 = conn
             .query_row(
                 &format!(
@@ -277,16 +402,19 @@ fn sum_scanned_received(
                      JOIN transactions t ON t.id_tx = n.transaction_id
                      JOIN ext_scanned_txs_v1 s ON s.txid = t.txid
                      LEFT JOIN blocks b ON b.height = s.height
-                     WHERE n.diversifier = ?1
-                       AND n.is_change = 0
-                       AND (n.recipient_key_scope IS NULL OR n.recipient_key_scope = 0)
+                     WHERE n.account_id = ?1
+                       AND n.diversifier = ?2
+                       AND (
+                         n.recipient_key_scope = 0
+                         OR (n.recipient_key_scope IS NULL AND n.is_change = 0)
+                       )
                        AND n.commitment_tree_position IS NOT NULL
                        AND t.mined_height IS NOT NULL
                        AND s.height > 0
-                       AND s.height <= ?2
+                       AND s.height <= ?3
                        AND (b.height IS NULL OR b.hash = s.block_hash)"
                 ),
-                params![diversifier.as_slice(), cutoff],
+                params![account_id, diversifier.as_slice(), cutoff],
                 |r| r.get(0),
             )
             .map_err(failed)?;
@@ -794,5 +922,363 @@ mod tests {
                 .and_then(|r| r.scanned_mined_height),
             None
         );
+    }
+
+    #[test]
+    fn native_self_send_counts_external_and_excludes_internal_change_and_other_accounts() {
+        use crate::keys::{unified_address_at, InvalidDiversifier, UaReceiverSet};
+        use crate::native::selective_scan::{
+            self,
+            tests::{compact_at, empty_state, pay_orchard},
+            NativeOffload,
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let wallet = fixture_wallet(root.path());
+        let (key, birthday) = fixture_account();
+        wallet.replace_scan_db(&key, &birthday).unwrap();
+        let ufvk_str = wallet.viewing_key().unwrap();
+        let addr0 = unified_address_at(
+            &ufvk_str,
+            crate::Network::Regtest,
+            UaReceiverSet::Orchard,
+            0,
+            InvalidDiversifier::Reject,
+            false,
+        )
+        .unwrap()
+        .address;
+
+        let mut db = wallet.open_db().unwrap();
+        db.update_chain_tip(100.into()).unwrap();
+        let mut b1: Vec<_> = (1..=8).map(compact_at).collect();
+        pay_orchard(&mut b1[0], &key);
+        crate::scan::ensure_compact_chain_metadata(&mut b1, 0, 0, 0);
+        let mut off = NativeOffload::new(0, 0, 0);
+        let (_, state) = selective_scan::scan_batch(
+            ZNetwork::Regtest,
+            &mut db,
+            &empty_state(0),
+            1.into(),
+            &b1,
+            &mut off,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        selective_scan::flush_remaining(&mut db, &mut off).unwrap();
+
+        let sql = rusqlite::Connection::open(&wallet.paths.data_db).unwrap();
+        let nf: [u8; 32] = sql
+            .query_row("SELECT nf FROM orchard_received_notes", [], |r| r.get(0))
+            .unwrap();
+        let val0: u64 = sql
+            .query_row("SELECT value FROM orchard_received_notes", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap() as u64;
+        assert_eq!(
+            wallet.received_at(&addr0, 1).unwrap(),
+            Some(crate::inputs::ReceivedAt {
+                height: 8,
+                received_zat: val0,
+            })
+        );
+
+        // Block 9: same tx spends our nf AND pays our own external addr0 (self-send:
+        // zakura-client-backend sets is_change = 1, recipient_key_scope = 0).
+        let mut b2: Vec<_> = (9..=16).map(compact_at).collect();
+        pay_orchard(&mut b2[0], &key);
+        let mut dummy_spend = b2[0].vtx[0].actions[0].clone();
+        dummy_spend.nullifier = nf.to_vec();
+        b2[0].vtx[0].actions.insert(0, dummy_spend);
+        b2[0].vtx[0].txid = vec![0x77; 32];
+        for b in &mut b2 {
+            b.chain_metadata = None;
+        }
+        let mut off = NativeOffload::new(0, 0, 0);
+        selective_scan::scan_batch(
+            ZNetwork::Regtest,
+            &mut db,
+            &state,
+            9.into(),
+            &b2,
+            &mut off,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        selective_scan::flush_remaining(&mut db, &mut off).unwrap();
+
+        // Also insert an internal change note with the same diversifier (scope = 1):
+        // must NEVER be counted.
+        sql.execute(
+            "INSERT INTO orchard_received_notes
+             (transaction_id, action_index, account_id, address_id, diversifier, value, rho, rseed, nf, is_change, commitment_tree_position, recipient_key_scope, note_version)
+             SELECT transaction_id, 99, account_id, address_id, diversifier, 555_555, rho, rseed, x'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, 999, 1, note_version
+             FROM orchard_received_notes LIMIT 1",
+            [],
+        )
+        .unwrap();
+
+        // Also insert a second account with an external note on the same diversifier:
+        // must be excluded because sum_scanned_received filters by primary account_id.
+        sql.execute(
+            "INSERT INTO accounts (name, uuid, account_kind, uivk, birthday_height)
+             VALUES ('other', x'22222222222222222222222222222222', 1, 'uivk', 1)",
+            [],
+        )
+        .unwrap();
+        let other_acct: i64 = sql.last_insert_rowid();
+        sql.execute(
+            "INSERT INTO orchard_received_notes
+             (transaction_id, action_index, account_id, address_id, diversifier, value, rho, rseed, nf, is_change, commitment_tree_position, recipient_key_scope, note_version)
+             SELECT transaction_id, 98, ?1, address_id, diversifier, 777_777, rho, rseed, x'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 0, 998, 0, note_version
+             FROM orchard_received_notes LIMIT 1",
+            [other_acct],
+        )
+        .unwrap();
+
+        assert_eq!(
+            wallet.received_at(&addr0, 1).unwrap(),
+            Some(crate::inputs::ReceivedAt {
+                height: 16,
+                received_zat: val0 * 2,
+            }),
+            "self-send to own external address must count while internal change and other accounts are excluded"
+        );
+    }
+
+    #[test]
+    fn native_upgraded_db_returns_none_before_and_after_partial_sync_until_rescan() {
+        use crate::keys::{unified_address_at, InvalidDiversifier, UaReceiverSet};
+        use crate::native::selective_scan::{
+            self,
+            tests::{compact_at, empty_state, pay_orchard},
+            NativeOffload,
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let wallet = fixture_wallet(root.path());
+        let (key, birthday) = fixture_account();
+        wallet.replace_scan_db(&key, &birthday).unwrap();
+        let ufvk_str = wallet.viewing_key().unwrap();
+        let addr0 = unified_address_at(
+            &ufvk_str,
+            crate::Network::Regtest,
+            UaReceiverSet::Orchard,
+            0,
+            InvalidDiversifier::Reject,
+            false,
+        )
+        .unwrap()
+        .address;
+
+        // Simulate a pre-upgrade DB that has no ext_scanned_txs_v1 / meta table yet.
+        let sql = rusqlite::Connection::open(&wallet.paths.data_db).unwrap();
+        sql.execute_batch(
+            "DROP TRIGGER IF EXISTS ext_scanned_txs_v1_block_delete;
+             DROP TRIGGER IF EXISTS ext_scanned_txs_v1_tx_unmine;
+             DROP TABLE IF EXISTS ext_scanned_txs_v1;
+             DROP TABLE IF EXISTS ext_scanned_txs_meta_v1;",
+        )
+        .unwrap();
+
+        let mut db = wallet.open_db().unwrap();
+        db.update_chain_tip(100.into()).unwrap();
+        let mut b1: Vec<_> = (1..=10).map(compact_at).collect();
+        pay_orchard(&mut b1[4], &key);
+        crate::scan::ensure_compact_chain_metadata(&mut b1, 0, 0, 0);
+        let mut off = NativeOffload::new(0, 0, 0);
+        let (_, state) = selective_scan::scan_batch(
+            ZNetwork::Regtest,
+            &mut db,
+            &empty_state(0),
+            1.into(),
+            &b1,
+            &mut off,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        selective_scan::flush_remaining(&mut db, &mut off).unwrap();
+
+        // Pre-upgrade DB with scanned blocks and no ext_scanned_txs_v1 MUST return None, never 0!
+        assert_eq!(wallet.received_at(&addr0, 1).unwrap(), None);
+
+        // Upgrade installs schema and syncs newer blocks 11..=18 without rescanning 1..=10:
+        // coverage only started after birthday, so received_at MUST STILL return None!
+        ensure_scanned_txs_schema(&sql).unwrap();
+        let b2: Vec<_> = (11..=18).map(compact_at).collect();
+        let mut off = NativeOffload::new(0, 0, 0);
+        selective_scan::scan_batch(
+            ZNetwork::Regtest,
+            &mut db,
+            &state,
+            11.into(),
+            &b2,
+            &mut off,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        selective_scan::flush_remaining(&mut db, &mut off).unwrap();
+        assert_eq!(wallet.received_at(&addr0, 1).unwrap(), None);
+
+        // After a full rescan (replace_scan_db), complete_from_height is 0 and received_at works.
+        drop(db);
+        drop(sql);
+        wallet.replace_scan_db(&key, &birthday).unwrap();
+        let mut db2 = wallet.open_db().unwrap();
+        db2.update_chain_tip(100.into()).unwrap();
+        let mut off = NativeOffload::new(0, 0, 0);
+        selective_scan::scan_batch(
+            ZNetwork::Regtest,
+            &mut db2,
+            &empty_state(0),
+            1.into(),
+            &b1,
+            &mut off,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        selective_scan::flush_remaining(&mut db2, &mut off).unwrap();
+        let res = wallet.received_at(&addr0, 1).unwrap().unwrap();
+        assert_eq!(res.height, 10);
+        assert!(res.received_zat > 0);
+    }
+
+    #[test]
+    fn native_received_at_works_on_read_only_db_without_meta_ufvk_and_explicit_rewind_prunes() {
+        use crate::keys::{unified_address_at, InvalidDiversifier, UaReceiverSet};
+        use crate::native::selective_scan::{
+            self,
+            tests::{compact_at, empty_state, pay_orchard},
+            NativeOffload,
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let mut wallet = fixture_wallet(root.path());
+        let (key, birthday) = fixture_account();
+        wallet.replace_scan_db(&key, &birthday).unwrap();
+        let ufvk_str = wallet.viewing_key().unwrap();
+        let addr0 = unified_address_at(
+            &ufvk_str,
+            crate::Network::Regtest,
+            UaReceiverSet::Orchard,
+            0,
+            InvalidDiversifier::Reject,
+            false,
+        )
+        .unwrap()
+        .address;
+
+        let mut db = wallet.open_db().unwrap();
+        db.update_chain_tip(100.into()).unwrap();
+        let mut b1: Vec<_> = (1..=10).map(compact_at).collect();
+        pay_orchard(&mut b1[4], &key); // height 5
+        crate::scan::ensure_compact_chain_metadata(&mut b1, 0, 0, 0);
+        let mut off = NativeOffload::new(0, 0, 0);
+        selective_scan::scan_batch(
+            ZNetwork::Regtest,
+            &mut db,
+            &empty_state(0),
+            1.into(),
+            &b1,
+            &mut off,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        selective_scan::flush_remaining(&mut db, &mut off).unwrap();
+
+        // Drop meta.ufvk and verify received_at reads UFVK from a truly read-only DB without writing.
+        wallet.meta.ufvk = None;
+        drop(db);
+        let check_conn = rusqlite::Connection::open(&wallet.paths.data_db).unwrap();
+        let dv_before: i64 = check_conn
+            .pragma_query_value(None, "data_version", |r| r.get(0))
+            .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                &wallet.paths.data_db,
+                std::fs::Permissions::from_mode(0o444),
+            )
+            .unwrap();
+        }
+        let res_result = wallet.received_at(&addr0, 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                &wallet.paths.data_db,
+                std::fs::Permissions::from_mode(0o644),
+            )
+            .unwrap();
+        }
+        let res = res_result.unwrap().unwrap();
+        assert_eq!(res.height, 10);
+        assert!(res.received_zat > 0);
+        let dv_after: i64 = check_conn
+            .pragma_query_value(None, "data_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            dv_before, dv_after,
+            "received_at must never write to data_db"
+        );
+        drop(check_conn);
+        let check_conn = rusqlite::Connection::open(&wallet.paths.data_db).unwrap();
+        let mut db = wallet.open_db().unwrap();
+
+        // Block hash mismatch at s.height (no DELETE) invalidates scanned evidence.
+        let txid: [u8; 32] = check_conn
+            .query_row(
+                "SELECT t.txid FROM orchard_received_notes n JOIN transactions t ON t.id_tx = n.transaction_id",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let tx_display = TxId::from_bytes(txid).to_string();
+        check_conn
+            .execute(
+                "UPDATE blocks SET hash = ?1 WHERE height = 5",
+                [[0xeeu8; 32].as_slice()],
+            )
+            .unwrap();
+        assert_eq!(
+            wallet
+                .transaction(&tx_display)
+                .unwrap()
+                .and_then(|r| r.scanned_mined_height),
+            None
+        );
+        assert_eq!(
+            wallet.received_at(&addr0, 1).unwrap(),
+            Some(crate::inputs::ReceivedAt {
+                height: 10,
+                received_zat: 0,
+            })
+        );
+
+        // Explicit truncate_scanned_txs clears rows above keep even if their block row was pruned.
+        check_conn
+            .execute(
+                "INSERT OR REPLACE INTO ext_scanned_txs_v1 (txid, height, block_hash) VALUES (?1, 999, ?2)",
+                params![[0xabu8; 32].as_slice(), [0xcdu8; 32].as_slice()],
+            )
+            .unwrap();
+        db.transactionally_with_extension(|_wdb, ext| truncate_scanned_txs(ext, 4))
+            .unwrap();
+        let left: i64 = check_conn
+            .query_row(
+                "SELECT COUNT(*) FROM ext_scanned_txs_v1 WHERE height > 4",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
     }
 }

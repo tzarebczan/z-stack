@@ -1471,13 +1471,17 @@ export function createWasmClient(
     },
     receivedAt: async (address, opts) => {
       const minConfirmations = receivedAtConfirmations(opts?.minConfirmations);
-      if (rescanning) return null;
-      if (!currentSession() && !(await loadIfNeeded())) return null;
+      if (typeof address !== "string" || !address.trim()) {
+        throw new Error("invalid wallet address");
+      }
+      const wasRescanning = rescanning;
+      if (!currentSession() && (wasRescanning || !(await loadIfNeeded()))) return null;
       const operation = sessionOperation!;
       const source = session!;
       const json = await source.receivedAt?.(address, minConfirmations);
       assertSource(operation, source);
       if (json === undefined) throw new Error("this wasm build cannot read received funds by address");
+      if (wasRescanning || rescanning) return null;
       return parseReceivedAt(JSON.parse(json));
     },
     pending: (limit = 50) => loadHistory(limit, { status: "pending" }),

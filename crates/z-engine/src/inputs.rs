@@ -106,7 +106,10 @@ impl OwnedShieldedAddress {
                 })
             }
             Address::Unified(ua) => {
-                if ua.transparent().is_some() || (ua.orchard().is_none() && ua.sapling().is_none())
+                if ua.has_transparent()
+                    || ua.has_pq_transparent()
+                    || !ua.unknown().is_empty()
+                    || (ua.orchard().is_none() && ua.sapling().is_none())
                 {
                     return Err(EngineError::Message(
                         "receivedAt requires a shielded-only address of this wallet".into(),

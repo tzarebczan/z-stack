@@ -4925,3 +4925,144 @@ fn scanned_mined_height_ignores_server_heights_and_coin_lists() {
     assert_eq!(coin_row.mined_height, Some(2));
     assert_eq!(coin_row.scanned_mined_height, None);
 }
+
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn web_received_at_rejects_pq_transparent_unknown_internal_and_legacy_unattributed_returns_none() {
+    use crate::keys::{unified_address_at, InvalidDiversifier, UaReceiverSet};
+    use zcash_keys::address::UnifiedAddress;
+    use zcash_keys::encoding::AddressCodec;
+
+    let (mut w, _) = funded_wallet();
+    let ufvk_str = w.ufvk().to_string();
+    let ufvk =
+        zcash_keys::keys::UnifiedFullViewingKey::decode(&Network::Regtest, &ufvk_str).unwrap();
+
+    // 1. UA with Orchard + PQ-transparent receiver MUST be rejected (not shielded-only).
+    let orch_addr = ufvk
+        .orchard()
+        .unwrap()
+        .address_at(7u32, orchard::keys::Scope::External);
+    let pq_ua = UnifiedAddress::from_receivers(Some(orch_addr), None, None, None, None)
+        .unwrap()
+        .with_pq_transparent_receiver(zcash_address::unified::PqScheme::Bonsai, [0x11u8; 32])
+        .unwrap()
+        .encode(&Network::Regtest);
+    let pq_err = w.received_at(&pq_ua, 1).unwrap_err().to_string();
+    assert!(!pq_err.contains(&pq_ua));
+
+    // 2. UA with unknown receiver MUST be rejected.
+    let unknown_ua = {
+        use zcash_address::unified::{
+            Address as RawUa, Container, Encoding, Receiver, Revision, Uitem,
+        };
+        RawUa::try_from_items(
+            Revision::R0,
+            vec![
+                Uitem::Data(Receiver::Orchard(orch_addr.to_raw_address_bytes())),
+                Uitem::Data(Receiver::Unknown {
+                    typecode: 0xff,
+                    data: vec![0x42u8; 32],
+                }),
+            ],
+        )
+        .unwrap()
+        .encode(&zcash_protocol::consensus::NetworkType::Regtest)
+    };
+    let unk_err = w.received_at(&unknown_ua, 1).unwrap_err().to_string();
+    assert!(!unk_err.contains(&unknown_ua));
+
+    // 3. Internal (change) Orchard and Sapling addresses MUST be rejected.
+    let internal_orch = ufvk
+        .orchard()
+        .unwrap()
+        .address_at(0u32, orchard::keys::Scope::Internal);
+    let internal_ua = UnifiedAddress::from_receivers(Some(internal_orch), None, None, None, None)
+        .unwrap()
+        .encode(&Network::Regtest);
+    assert!(w.received_at(&internal_ua, 1).is_err());
+
+    let internal_sap = ufvk
+        .sapling()
+        .unwrap()
+        .change_address()
+        .1
+        .encode(&Network::Regtest);
+    assert!(w.received_at(&internal_sap, 1).is_err());
+
+    // 4. Full UA and TEX address rejected without leaking address text.
+    let full_ua = unified_address_at(
+        &ufvk_str,
+        Network::Regtest,
+        UaReceiverSet::Full,
+        0,
+        InvalidDiversifier::Next,
+        true,
+    )
+    .unwrap()
+    .address;
+    let full_err = w.received_at(&full_ua, 1).unwrap_err().to_string();
+    assert!(!full_err.contains(&full_ua));
+
+    let tex = zcash_keys::address::Address::Tex([0x22u8; 20]).encode(&Network::Regtest);
+    let tex_err = w.received_at(&tex, 1).unwrap_err().to_string();
+    assert!(!tex_err.contains(&tex));
+
+    // 5. Legacy snapshot with Sapling note (diversifier = None) MUST return None, never 0.
+    let sap_str = ufvk
+        .sapling()
+        .unwrap()
+        .default_address()
+        .1
+        .encode(&Network::Regtest);
+    let mut legacy_sap = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+    legacy_sap.notes.push(super::TrackedNote {
+        pool: "sapling".into(),
+        txid: "cc".repeat(32),
+        output_index: 0,
+        value_zat: 123_456,
+        nf: "dd".repeat(32),
+        is_change: false,
+        spent: false,
+        spent_in: None,
+        spent_height: None,
+        mined_height: 1,
+        diversifier: None,
+    });
+    assert_eq!(legacy_sap.received_at(&sap_str, 1).unwrap(), None);
+
+    // 6. Legacy snapshot with Orchard note (diversifier = None) missing from spend_notes MUST return None.
+    let mut legacy_orch = WebWallet::from_snapshot(&w.to_snapshot().unwrap()).unwrap();
+    let refund_7 = unified_address_at(
+        &ufvk_str,
+        Network::Regtest,
+        UaReceiverSet::Orchard,
+        7,
+        InvalidDiversifier::Reject,
+        false,
+    )
+    .unwrap()
+    .address;
+    legacy_orch.notes.push(super::TrackedNote {
+        pool: "orchard".into(),
+        txid: "ee".repeat(32),
+        output_index: 0,
+        value_zat: 777_000,
+        nf: "ff".repeat(32),
+        is_change: false,
+        spent: true,
+        spent_in: Some("11".repeat(32)),
+        spent_height: Some(2),
+        mined_height: 1,
+        diversifier: None,
+    });
+    assert_eq!(legacy_orch.received_at(&refund_7, 1).unwrap(), None);
+
+    // 7. Self-send to own external address counts on web, matching native.
+    let pay = w
+        .prove_send(REGTEST_FAUCET_MNEMONIC, &refund_7, "0.1", None)
+        .unwrap();
+    w.apply_mined_raw_tx(&pay, 1).unwrap();
+    let res = w.received_at(&refund_7, 1).unwrap().unwrap();
+    assert_eq!(res.received_zat, 10_000_000);
+}

@@ -172,9 +172,12 @@ impl NativeWallet {
         }
         let tip = blocks.len() as u32;
         let mut db = self.open_db()?;
-        if let Ok(conn) = rusqlite::Connection::open(&self.paths.data_db) {
+        {
+            let conn = rusqlite::Connection::open(&self.paths.data_db)
+                .map_err(|e| EngineError::WalletDb(format!("scanned_txs_schema open: {e}")))?;
             let _ = conn.busy_timeout(Duration::from_secs(5));
-            let _ = super::inputs::ensure_scanned_txs_schema(&conn);
+            super::inputs::ensure_scanned_txs_schema(&conn)
+                .map_err(|e| EngineError::WalletDb(format!("scanned_txs_schema: {e}")))?;
         }
         db.transactionally_with_extension(|wdb, ext| -> anyhow::Result<()> {
             // Recheck under the scanner's write transaction so recovery cannot
@@ -314,11 +317,14 @@ pub(super) fn scan_in_transaction(
     wdb.update_chain_tip(tip.into())?;
     let block_txs: Vec<(TxId, u32, [u8; 32])> = blocks
         .iter()
-        .filter(|b| (b.height as u32) >= start && (b.height as u32) <= tip && b.hash.len() == 32)
+        .filter(|b| {
+            (b.height as u32) >= start
+                && (b.height as u32) <= tip
+                && (b.header().is_some() || b.hash.len() == 32)
+        })
         .flat_map(|b| {
             let h = b.height as u32;
-            let mut hash = [0u8; 32];
-            hash.copy_from_slice(&b.hash);
+            let hash = b.hash().0;
             b.vtx.iter().filter_map(move |tx| {
                 let raw: [u8; 32] = tx.txid.as_slice().try_into().ok()?;
                 Some((TxId::from_bytes(raw), h, hash))
@@ -335,25 +341,23 @@ pub(super) fn scan_in_transaction(
     )
     .map_err(|_| anyhow::anyhow!("public_scan_failed"))?;
     if let Some(ext) = ext {
-        let has_table: bool = ext
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ext_scanned_txs_v1')",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap_or(false);
+        let has_table: bool = ext.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ext_scanned_txs_v1')",
+            [],
+            |r| r.get(0),
+        )?;
         if has_table {
-            let present: Vec<_> = block_txs
-                .into_iter()
-                .filter(|(txid, h, _)| {
-                    ext.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM transactions WHERE txid = ?1 AND mined_height = ?2)",
-                        rusqlite::params![txid.as_ref(), h],
-                        |r| r.get::<_, bool>(0),
-                    )
-                    .unwrap_or(false)
-                })
-                .collect();
+            let mut present = Vec::new();
+            for (txid, h, hash) in block_txs {
+                let matched: bool = ext.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM transactions WHERE txid = ?1 AND block = ?2 AND mined_height = ?2)",
+                    rusqlite::params![txid.as_ref(), h],
+                    |r| r.get(0),
+                )?;
+                if matched {
+                    present.push((txid, h, hash));
+                }
+            }
             super::inputs::record_scanned_txs(ext, &present)?;
         }
     }

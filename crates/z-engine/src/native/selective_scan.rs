@@ -1246,13 +1246,11 @@ fn persist(
                 span.first().expect("nonempty persist span").height..(last_height + 1),
                 &note_positions,
             )?;
-            let has_table: bool = ext
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ext_scanned_txs_v1')",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap_or(false);
+            let has_table: bool = ext.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ext_scanned_txs_v1')",
+                [],
+                |r| r.get(0),
+            )?;
             if has_table {
                 super::wallet::inputs::record_scanned_txs(ext, &scanned_txs)?;
             }

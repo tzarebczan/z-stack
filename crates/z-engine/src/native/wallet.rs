@@ -1028,9 +1028,12 @@ impl NativeWallet {
         if needs_migrate(&mut db)? {
             init_wallet_db(&mut db, None)
                 .map_err(|e| EngineError::WalletDb(format!("migrate: {e}")))?;
-            if let Ok(conn) = rusqlite::Connection::open(&self.paths.data_db) {
+            {
+                let conn = rusqlite::Connection::open(&self.paths.data_db)
+                    .map_err(|e| EngineError::WalletDb(format!("scanned_txs_schema open: {e}")))?;
                 let _ = conn.busy_timeout(Duration::from_secs(5));
-                let _ = inputs::ensure_scanned_txs_schema(&conn);
+                inputs::ensure_scanned_txs_schema(&conn)
+                    .map_err(|e| EngineError::WalletDb(format!("scanned_txs_schema: {e}")))?;
             }
         }
         Ok(db)
@@ -1420,9 +1423,12 @@ impl NativeWallet {
             Some(SecretVec::new(seed_bytes.expose_secret().clone())),
         )
         .map_err(|e| EngineError::WalletDb(format!("init: {e}")))?;
-        if let Ok(conn) = rusqlite::Connection::open(&paths.data_db) {
+        {
+            let conn = rusqlite::Connection::open(&paths.data_db)
+                .map_err(|e| EngineError::WalletDb(format!("scanned_txs_schema open: {e}")))?;
             let _ = conn.busy_timeout(Duration::from_secs(5));
-            let _ = inputs::ensure_scanned_txs_schema(&conn);
+            inputs::ensure_scanned_txs_schema(&conn)
+                .map_err(|e| EngineError::WalletDb(format!("scanned_txs_schema: {e}")))?;
         }
 
         let (_id, usk) = if account_index == 0 {
@@ -1665,9 +1671,12 @@ impl NativeWallet {
             Some(SecretVec::new(seed_bytes.expose_secret().clone())),
         )
         .map_err(|e| EngineError::WalletDb(format!("init: {e}")))?;
-        if let Ok(conn) = rusqlite::Connection::open(&paths.data_db) {
+        {
+            let conn = rusqlite::Connection::open(&paths.data_db)
+                .map_err(|e| EngineError::WalletDb(format!("scanned_txs_schema open: {e}")))?;
             let _ = conn.busy_timeout(Duration::from_secs(5));
-            let _ = inputs::ensure_scanned_txs_schema(&conn);
+            inputs::ensure_scanned_txs_schema(&conn)
+                .map_err(|e| EngineError::WalletDb(format!("scanned_txs_schema: {e}")))?;
         }
 
         let (_acct, usk) = db
@@ -1899,9 +1908,12 @@ impl NativeWallet {
 
         let mut db = open_wallet_db(&paths.data_db, network)?;
         init_wallet_db(&mut db, None).map_err(|e| EngineError::WalletDb(format!("init: {e}")))?;
-        if let Ok(conn) = rusqlite::Connection::open(&paths.data_db) {
+        {
+            let conn = rusqlite::Connection::open(&paths.data_db)
+                .map_err(|e| EngineError::WalletDb(format!("scanned_txs_schema open: {e}")))?;
             let _ = conn.busy_timeout(Duration::from_secs(5));
-            let _ = inputs::ensure_scanned_txs_schema(&conn);
+            inputs::ensure_scanned_txs_schema(&conn)
+                .map_err(|e| EngineError::WalletDb(format!("scanned_txs_schema: {e}")))?;
         }
         db.import_account_ufvk(
             "primary",
@@ -3057,9 +3069,15 @@ impl NativeWallet {
             ))
         })?;
         let mut db = self.open_db()?;
-        db.truncate_to_height(BlockHeight::from_u32(target))
-            .map(u32::from)
-            .map_err(|e| EngineError::WalletDb(format!("rewind scan gap at {target}: {e}")))
+        db.transactionally_with_extension(
+            |wdb, ext| -> std::result::Result<u32, zcash_client_sqlite::error::SqliteClientError> {
+                let actual = wdb.truncate_to_height(BlockHeight::from_u32(target))?;
+                let keep = u32::from(actual);
+                inputs::truncate_scanned_txs(ext, keep)?;
+                Ok(keep)
+            },
+        )
+        .map_err(|e| EngineError::WalletDb(format!("rewind scan gap at {target}: {e}")))
     }
 
     /// Wipe sqlite + compact-block cache and re-import the UFVK at birthday.
@@ -3216,9 +3234,12 @@ impl NativeWallet {
             let mut db = open_wallet_db(&fresh, self.network)?;
             init_wallet_db(&mut db, None)
                 .map_err(|e| EngineError::WalletDb(format!("init: {e}")))?;
-            if let Ok(conn) = rusqlite::Connection::open(&fresh) {
+            {
+                let conn = rusqlite::Connection::open(&fresh)
+                    .map_err(|e| EngineError::WalletDb(format!("scanned_txs_schema open: {e}")))?;
                 let _ = conn.busy_timeout(Duration::from_secs(5));
-                let _ = inputs::ensure_scanned_txs_schema(&conn);
+                inputs::ensure_scanned_txs_schema(&conn)
+                    .map_err(|e| EngineError::WalletDb(format!("scanned_txs_schema: {e}")))?;
             }
             db.import_account_ufvk(
                 "primary",

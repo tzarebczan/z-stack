@@ -156,17 +156,22 @@ impl WebWallet {
             } else if note.pool == "orchard" || note.pool == "ironwood" {
                 // Legacy snapshot before `TrackedNote.diversifier`: `StoredNote.recipient`
                 // begins with the 11-byte diversifier (22 hex chars), and `scope == 0` is external.
-                let matched = self.spend_notes.iter().any(|s| {
+                // If no `StoredNote` exists for this note, we cannot attribute it to an address
+                // and must return `Ok(None)` instead of silently skipping and returning 0.
+                let Some(stored) = self.spend_notes.iter().find(|s| {
                     s.pool == note.pool
                         && s.txid == note.txid
                         && u32::from(s.output_index) == note.output_index
-                        && s.scope == 0
                         && s.recipient.len() >= 22
-                        && &s.recipient[..22] == expected
-                });
-                if matched {
+                }) else {
+                    return Ok(None);
+                };
+                if stored.scope == 0 && &stored.recipient[..22] == expected {
                     received_zat = received_zat.saturating_add(note.value_zat);
                 }
+            } else {
+                // Legacy Sapling note without `diversifier` cannot be attributed to an address.
+                return Ok(None);
             }
         }
         Ok(Some(ReceivedAt {
