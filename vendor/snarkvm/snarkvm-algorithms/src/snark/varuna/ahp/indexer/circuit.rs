@@ -114,10 +114,15 @@ impl<F: PrimeField, SM: SNARKMode> Circuit<F, SM> {
     ) -> Result<CircuitId, SerializationError> {
         // Unkeyed BLAKE2s-256.
         let mut hasher = blake2s_simd::Params::new().hash_length(32).to_state();
-        index_info.serialize_uncompressed(&mut hasher)?;
-        a.serialize_uncompressed(&mut hasher)?;
-        b.serialize_uncompressed(&mut hasher)?;
-        c.serialize_uncompressed(&mut hasher)?;
+        {
+            // [z-stack] Buffer tiny per-entry writes before feeding BLAKE2s.
+            let mut writer = std::io::BufWriter::with_capacity(65536, &mut hasher);
+            index_info.serialize_uncompressed(&mut writer)?;
+            a.serialize_uncompressed(&mut writer)?;
+            b.serialize_uncompressed(&mut writer)?;
+            c.serialize_uncompressed(&mut writer)?;
+            std::io::Write::flush(&mut writer)?;
+        }
         Ok(CircuitId(*hasher.finalize().as_array()))
     }
 
@@ -178,13 +183,33 @@ impl<F: PrimeField, SM: SNARKMode> Circuit<F, SM> {
     pub(crate) fn compute_matrix_evals(&self, matrix: usize) -> Result<MatrixEvals<F>> {
         let domain = |size| EvaluationDomain::<F>::new(size).ok_or_else(|| anyhow!("The circuit is too large"));
         let info = &self.index_info;
+        let constraint_domain = domain(info.num_constraints)?;
+        let variable_domain = domain(info.num_public_and_private_variables)?;
+        let (rows, columns) = (
+            crate::snark::varuna::matrices::domain_elements_in_parallel(&constraint_domain),
+            crate::snark::varuna::matrices::domain_elements_in_parallel(&variable_domain),
+        );
+        self.compute_matrix_evals_with_domains(matrix, &rows, &columns)
+    }
+
+    /// [z-stack] Same as [`Self::compute_matrix_evals`], reusing precomputed `constraint_domain` and `variable_domain`
+    /// element tables across all three matrices (A, B, C) of a circuit.
+    pub(crate) fn compute_matrix_evals_with_domains(
+        &self,
+        matrix: usize,
+        rows: &[F],
+        columns: &[F],
+    ) -> Result<MatrixEvals<F>> {
+        let domain = |size| EvaluationDomain::<F>::new(size).ok_or_else(|| anyhow!("The circuit is too large"));
+        let info = &self.index_info;
         let (matrix, arith) = [(&self.a, &self.a_arith), (&self.b, &self.b_arith), (&self.c, &self.c_arith)][matrix];
         matrix_evals_in_parallel(
             matrix,
             &arith.row.domain(),
-            &domain(info.num_constraints)?,
             &domain(info.num_public_and_private_variables)?,
             &domain(info.num_public_inputs)?,
+            rows,
+            columns,
         )
     }
 }

@@ -27,7 +27,9 @@ pub use polynomial::{DensePolynomial, Polynomial, SparsePolynomial};
 
 // [z-stack]
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-mod wasm32;
+pub(crate) mod wasm32;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod fast_ntt;
 
 #[cfg(test)]
 mod tests;

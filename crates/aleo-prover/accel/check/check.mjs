@@ -19,6 +19,7 @@ for (const [kernel, name] of kernels.entries()) {
   }
   for (let log = 8; log <= 14; log++) wasm.check_transform(log);
   wasm.check_powers();
+  wasm.check_fr_ops();
   for (const [count, kind] of [[256, 0], [257, 0], [1000, 0], [1000, 2], [5000, 1], [20000, 0]]) wasm.check_msm(count, kind);
   wasm.check_identity();
   console.log(`${name}: all checks passed`);

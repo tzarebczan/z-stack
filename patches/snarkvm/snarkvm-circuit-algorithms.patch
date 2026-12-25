@@ -1,0 +1,72 @@
+diff --git a/snarkvm-circuit-algorithms/src/bhp/hasher/mod.rs b/snarkvm-circuit-algorithms/src/bhp/hasher/mod.rs
+index 1dcce5a..784864c 100644
+--- a/snarkvm-circuit-algorithms/src/bhp/hasher/mod.rs
++++ b/snarkvm-circuit-algorithms/src/bhp/hasher/mod.rs
+@@ -70,8 +70,16 @@ impl<E: Environment, const NUM_WINDOWS: u8, const WINDOW_SIZE: u8> Inject for BH
+                 // Construct the window with the base.
+                 let mut powers = Vec::with_capacity(WINDOW_SIZE as usize);
+                 for base in window.iter().take(WINDOW_SIZE as usize) {
+-                    let base =
+-                        if base.is_zero() { E::halt("BHP base point is the identity") } else { Group::constant(*base) };
++                    // [z-stack] `console::BHP` bases come from `hash_to_generator` (already cofactor-cleared & non-zero);
++                    // avoid 1,600+ redundant 254-bit `div_by_cofactor` scalar multiplications on constants.
++                    let base = if base.is_zero() {
++                        E::halt("BHP base point is the identity")
++                    } else {
++                        Group::from_xy_coordinates_unchecked(
++                            Field::constant(base.to_x_coordinate()),
++                            Field::constant(base.to_y_coordinate()),
++                        )
++                    };
+                     let mut x_bases = Vec::with_capacity(Self::BHP_LOOKUP_SIZE);
+                     let mut y_bases = Vec::with_capacity(Self::BHP_LOOKUP_SIZE);
+                     let mut accumulator = base.clone();
+@@ -94,10 +102,19 @@ impl<E: Environment, const NUM_WINDOWS: u8, const WINDOW_SIZE: u8> Inject for BH
+         bases.iter().for_each(|window| assert_eq!(window.len(), WINDOW_SIZE as usize));
+ 
+         // Initialize the random base.
+-        let random_base = if bhp.random_base().iter().any(|base| base.is_zero()) {
++        // [z-stack] Same as above: `console::BHP` random bases are pre-validated prime-subgroup generators.
++        let random_base: Vec<Group<E>> = if bhp.random_base().iter().any(|base| base.is_zero()) {
+             E::halt("BHP random base point is the identity")
+         } else {
+-            Vec::constant(bhp.random_base().iter().copied().collect())
++            bhp.random_base()
++                .iter()
++                .map(|base| {
++                    Group::from_xy_coordinates_unchecked(
++                        Field::constant(base.to_x_coordinate()),
++                        Field::constant(base.to_y_coordinate()),
++                    )
++                })
++                .collect()
+         };
+         assert_eq!(random_base.len(), console::Scalar::<E::Network>::size_in_bits());
+ 
+diff --git a/snarkvm-circuit-algorithms/src/pedersen/mod.rs b/snarkvm-circuit-algorithms/src/pedersen/mod.rs
+index 10fb9ec..11ad262 100644
+--- a/snarkvm-circuit-algorithms/src/pedersen/mod.rs
++++ b/snarkvm-circuit-algorithms/src/pedersen/mod.rs
+@@ -43,12 +43,18 @@ impl<E: Environment, const NUM_BITS: u8> Inject for Pedersen<E, NUM_BITS> {
+ 
+     /// Initializes a new instance of Pedersen with the given Pedersen variant.
+     fn new(_mode: Mode, pedersen: Self::Primitive) -> Self {
+-        // Initialize the base window.
+-        let base_window = Vec::constant(pedersen.base_window().iter().copied().collect());
++        // [z-stack] `console::Pedersen` bases come from `hash_to_generator` (already cofactor-cleared);
++        // skip ~700 redundant 254-bit `div_by_cofactor()` scalar multiplications on constants.
++        let to_const_group = |base: &console::Group<E::Network>| {
++            Group::from_xy_coordinates_unchecked(
++                Field::constant(base.to_x_coordinate()),
++                Field::constant(base.to_y_coordinate()),
++            )
++        };
++        let base_window: Vec<Group<E>> = pedersen.base_window().iter().map(to_const_group).collect();
+         assert_eq!(base_window.len(), NUM_BITS as usize);
+ 
+-        // Initialize the random base.
+-        let random_base = Vec::constant(pedersen.random_base_window().iter().copied().collect());
++        let random_base: Vec<Group<E>> = pedersen.random_base_window().iter().map(to_const_group).collect();
+         assert_eq!(random_base.len(), E::ScalarField::size_in_bits());
+ 
+         Self { base_window, random_base }

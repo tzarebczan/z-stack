@@ -1290,8 +1290,6 @@ dependencies = [
 [[package]]
 name = "snarkvm-circuit-algorithms"
 version = "5.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e9bea6c0cfa1e9e73cd7f9c35d0c66a5228266e47c59e75fb8494b130c93e70"
 dependencies = [
  "snarkvm-circuit-types",
  "snarkvm-console-algorithms",
@@ -1495,8 +1493,6 @@ dependencies = [
 [[package]]
 name = "snarkvm-console-algorithms"
 version = "5.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b32ebfa8649ed6e7a523a44236c6c0a5dc3f9eb21b2be49ac7d93b170948a6e4"
 dependencies = [
  "blake2s_simd",
  "hex",

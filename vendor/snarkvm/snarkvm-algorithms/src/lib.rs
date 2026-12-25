@@ -38,6 +38,7 @@ pub use errors::*;
 // [z-stack]
 pub mod interrupt;
 mod large_jobs;
+pub use large_jobs::{is_low_memory, set_low_memory};
 pub(crate) use large_jobs::LargeJobs;
 
 /// Seals [`EvaluationsProvider`](snark::varuna::EvaluationsProvider). Only this

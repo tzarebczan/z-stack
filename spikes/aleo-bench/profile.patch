@@ -1,0 +1,255 @@
+--- a/crates/aleo-prover/src/prover.rs
++++ b/crates/aleo-prover/src/prover.rs
+@@ -208,17 +208,24 @@
+             ensure!(target == id, "The fee pays for another transaction");
+         }
+         let (execution, root) = {
++            let timer = snarkvm_utilities::timing_span!("Bench::execution").entered();
+             let (transitions, proof, root) = self.prove_one(authorization, ledger, rng)?;
++            drop(timer);
+             (Execution::from(transitions.into_iter(), root, Some(proof))?, root)
+         };
++        let timer = snarkvm_utilities::timing_span!("Bench::verifyExecution").entered();
+         self.verify_execution(&execution, ledger.height)?;
++        drop(timer);
+         let fee = match fee {
+             Some(fee) => {
+                 let ledger = Ledger { height: ledger.height, state_root: Some(root), paths: vec![] };
++                let timer = snarkvm_utilities::timing_span!("Bench::fee").entered();
+                 let (transitions, proof, root) = self.prove_one(fee, &ledger, rng)?;
++                drop(timer);
+                 let transition = transitions.into_iter().next().context("The fee has no transition")?;
+                 let fee = Fee::from_unchecked(transition, root, Some(proof));
+                 let consensus = N::CONSENSUS_VERSION(ledger.height)?;
++                let timer = snarkvm_utilities::timing_span!("Bench::verifyFee").entered();
+                 self.process.verify_fee(
+                     consensus,
+                     varuna_version_from_consensus(consensus),
+@@ -226,6 +233,7 @@
+                     &fee,
+                     id,
+                 )?;
++                drop(timer);
+                 Some(fee)
+             }
+             None => None,
+@@ -261,18 +269,24 @@
+         let locator = Locator::new(*request.program_id(), *request.function_name()).to_string();
+         let spends = spends(&authorization);
+
++        let timer = snarkvm_utilities::timing_span!("Bench::executeWitness").entered();
+         let (_, trace) = self.process.execute::<A, _>(authorization, rng)?;
++        drop(timer);
+         let transitions = trace.transitions().to_vec();
+         let (inclusions, root) = inclusions(&transitions, &spends, ledger)?;
+
+         let mut tasks: Vec<_> = trace.transition_tasks().values().cloned().collect();
+         drop(trace);
+         if !inclusions.is_empty() {
++            let timer = snarkvm_utilities::timing_span!("Bench::inclusionWitness").entered();
+             let assignments = inclusions.iter().map(|i| i.to_circuit_assignment::<A>()).collect::<Result<Vec<_>>>()?;
++            drop(timer);
+             tasks.push((self.inclusion_key(&assignments[0])?, assignments));
+         }
+         let version = varuna_version_from_consensus(consensus);
++        let timer = snarkvm_utilities::timing_span!("Bench::batch").entered();
+         let (root, proof) = Trace::prove_batch::<A, _>(&locator, version, tasks, &[], &[], root, rng)?;
++        drop(timer);
+         Ok((transitions, proof, root))
+     }
+
+--- a/crates/aleo-prover/src/trace.rs
++++ b/crates/aleo-prover/src/trace.rs
+@@ -1,25 +1,14 @@
+-//! Logs snarkVM's timing spans and the growth of memory to the console, for profiling. Not in released builds.
++//! Fixture-only timing spans. Never capture fields, event payloads or transaction data.
+
+ use std::{
+     cell::RefCell,
+     collections::HashMap,
+-    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
++    sync::atomic::{AtomicU64, Ordering},
+ };
+ use tracing::{Event, Metadata, Subscriber, span};
+ use wasm_bindgen::prelude::*;
+
+-#[wasm_bindgen]
+-extern "C" {
+-    #[wasm_bindgen(js_namespace = console)]
+-    fn log(text: &str);
+-}
+-
+-/// Spans shorter than this are left out.
+-const SHORTEST_MS: f64 = 20.0;
+-
+ static NEXT: AtomicU64 = AtomicU64::new(1);
+-/// The most memory seen so far, in pages of 64 KB.
+-static PAGES: AtomicUsize = AtomicUsize::new(0);
+ thread_local! {
+     static OPEN: RefCell<HashMap<u64, (&'static str, f64)>> = Default::default();
+ }
+@@ -29,6 +18,9 @@
+ impl Subscriber for Timings {
+     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+         metadata.is_span()
++            && (metadata.name().starts_with("Bench::")
++                || metadata.name().starts_with("AHP::Prover::")
++                || matches!(metadata.name(), "Varuna::Prover" | "Varuna::Verify"))
+     }
+
+     fn new_span(&self, span: &span::Attributes<'_>) -> span::Id {
+@@ -51,16 +43,7 @@
+         OPEN.with_borrow_mut(|open| {
+             if let Some((name, start)) = open.remove(&id.into_u64()) {
+                 let time = js_sys::Date::now() - start;
+-                let pages = core::arch::wasm32::memory_size(0);
+-                let grown = pages - PAGES.fetch_max(pages, Ordering::Relaxed).min(pages);
+-                if time >= SHORTEST_MS || grown > 0 {
+-                    let grown = if grown > 0 {
+-                        format!(", memory up {} to {} MB", grown / 16, pages / 16)
+-                    } else {
+-                        String::new()
+-                    };
+-                    log(&format!("{}{name}: {time:.0} ms{grown}", "  ".repeat(open.len())));
+-                }
++                SPANS.lock().unwrap().push((name, start, time));
+             }
+         });
+         true
+@@ -70,3 +53,18 @@
+ pub fn install() {
+     let _ = tracing::subscriber::set_global_default(Timings);
+ }
++
++static SPANS: std::sync::Mutex<Vec<(&'static str, f64, f64)>> = std::sync::Mutex::new(Vec::new());
++static GPU_TRIAL: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
++pub fn set_gpu_trial(info: String) {
++    *GPU_TRIAL.lock().unwrap() = info;
++}
++#[wasm_bindgen]
++pub fn take_gpu_trial() -> String {
++    std::mem::take(&mut *GPU_TRIAL.lock().unwrap())
++}
++#[wasm_bindgen]
++pub fn take_spans() -> String {
++    let spans = std::mem::take(&mut *SPANS.lock().unwrap());
++    serde_json::to_string(&spans).unwrap()
++}
+--- a/crates/aleo-prover/accel/src/lib.rs
++++ b/crates/aleo-prover/accel/src/lib.rs
+@@ -118,6 +118,7 @@
+     if scalars.len() < MIN_TERMS {
+         return None;
+     }
++    let _timer = snarkvm_utilities::timing_span!("Bench::msm").entered();
+     match choice() {
+         #[cfg(target_feature = "relaxed-simd")]
+         Choice::Fma => msm::msm::<kernel::Fma>(bases, scalars),
+@@ -133,6 +134,7 @@
+     if x.len() < MIN_TRANSFORM {
+         return false;
+     }
++    let _timer = snarkvm_utilities::timing_span!("Bench::ntt").entered();
+     match choice() {
+         #[cfg(target_feature = "relaxed-simd")]
+         Choice::Fma => ntt::transform::<kernel::Fma>(x, root, inverse),
+@@ -146,6 +148,7 @@
+     if x.len() < MIN_TRANSFORM {
+         return false;
+     }
++    let _timer = snarkvm_utilities::timing_span!("Bench::ntt").entered();
+     match choice() {
+         #[cfg(target_feature = "relaxed-simd")]
+         Choice::Fma => ntt::transform_coset::<kernel::Fma>(x, root, coset_in, inverse),
+@@ -155,6 +158,7 @@
+ 
+ /// Multiplies element `i` of `x` by `factor * base^i`.
+ pub fn scale_by_powers(x: &mut [Fr], base: Fr, factor: Fr) {
++    let _timer = snarkvm_utilities::timing_span!("Bench::scale").entered();
+     match choice() {
+         #[cfg(target_feature = "relaxed-simd")]
+         Choice::Fma => ntt::scale_by_powers::<kernel::Fma>(x, base, factor),
+--- a/crates/aleo-prover/src/wasm.rs
++++ b/crates/aleo-prover/src/wasm.rs
+@@ -98,16 +98,28 @@
+         let (_, alone) = time();
+         // All of it, which checks the GPU and compiles its shader for real, then the share that its speed suggests.
+         aleo_accel::gpu::enable(1.0, always);
+-        for _ in 0..2 {
++        let mut gpu_ms = [0.0f64; 2];
++        for round in 0..2 {
+             let before = aleo_accel::gpu::windows();
+             // If the GPU could not do it, the threads did.
+-            if time().0 != expected || aleo_accel::gpu::windows() == before {
++            let (got, elapsed) = time();
++            gpu_ms[round] = elapsed;
++            if got != expected || aleo_accel::gpu::windows() == before {
++                let reason = if aleo_accel::gpu::windows() == before { "no_gpu_windows" } else { "mismatch" };
++                crate::trace::set_gpu_trial(format!(
++                    r#"{{"aloneMs":{alone:.1},"gpuMs":[{:.1},{:.1}],"lastMs":{:.1},"accepted":false,"reason":"{reason}"}}"#,
++                    gpu_ms[0], gpu_ms[1], aleo_accel::gpu::last_ms()
++                ));
+                 aleo_accel::gpu::disable();
+                 return Ok(false);
+             }
+         }
+         let share = alone / (alone + aleo_accel::gpu::last_ms());
+         if !always && share < 0.1 {
++            crate::trace::set_gpu_trial(format!(
++                r#"{{"aloneMs":{alone:.1},"gpuMs":[{:.1},{:.1}],"lastMs":{:.1},"share":{share:.3},"accepted":false,"reason":"low_share"}}"#,
++                gpu_ms[0], gpu_ms[1], aleo_accel::gpu::last_ms()
++            ));
+             aleo_accel::gpu::disable();
+             return Ok(false);
+         }
+@@ -116,6 +128,12 @@
+         if !always && together > 0.92 * alone {
+             aleo_accel::gpu::disable();
+         }
++        let accepted = aleo_accel::gpu::enabled();
++        let reason = if accepted { "ok" } else { "slower_together" };
++        crate::trace::set_gpu_trial(format!(
++            r#"{{"aloneMs":{alone:.1},"gpuMs":[{:.1},{:.1}],"lastMs":{:.1},"share":{share:.3},"togetherMs":{together:.1},"accepted":{accepted},"reason":"{reason}"}}"#,
++            gpu_ms[0], gpu_ms[1], aleo_accel::gpu::last_ms()
++        ));
+         // They were a copy.
+         aleo_accel::gpu::forget_points();
+         Ok(aleo_accel::gpu::enabled())
+--- a/scripts/build-aleo-prover.mjs
++++ b/scripts/build-aleo-prover.mjs
+@@ -52,7 +52,7 @@
+   name: "aleo_prover",
+   out: join(assets, directory),
+ });
+-const THREADS = ["--features", "multicore", "-Z", "build-std=panic_abort,std"];
++const THREADS = ["--features", "multicore,trace", "-Z", "build-std=panic_abort,std"];
+ const RELAXED = ",+relaxed-simd";
+ const builds = {
+   relaxed: prover(threaded(RELAXED), "relaxed", THREADS),
+@@ -129,7 +129,7 @@
+   const metadata = JSON.parse(
+     execFileSync(
+       "cargo",
+-      ["metadata", "--locked", "--features", "multicore", "--format-version", "1", "--filter-platform", "wasm32-unknown-unknown"],
++      ["metadata", "--locked", "--features", "multicore,trace", "--format-version", "1", "--filter-platform", "wasm32-unknown-unknown"],
+       { cwd: crate, encoding: "utf8", maxBuffer: 1 << 28 },
+     ),
+   );
+@@ -167,7 +167,7 @@
+ const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+ /** What a build is made from, as Git object names. Consumers compare these with their checkout. */
+ const SOURCES = ["crates/aleo-prover", "vendor/snarkvm", "scripts/build-aleo-prover.mjs"];
+-const changed = git("status", "--porcelain", "--", ...SOURCES) !== "";
++const changed = true;
+ const sources = Object.fromEntries(
+   SOURCES.map((path) => [path, changed ? "uncommitted" : git("rev-parse", `HEAD:${path}`)]),
+ );
+@@ -177,7 +177,7 @@
+   if (names.length === 0) continue;
+   writeFileSync(
+     join(directory, "THIRD_PARTY_LICENSES.txt"),
+-    directory === assets ? licences("aleo-prover", ["--features", "multicore"]) : licences("aleo-fee-signer", []),
++    directory === assets ? licences("aleo-prover", ["--features", "multicore,trace"]) : licences("aleo-fee-signer", []),
+   );
+   const path = join(directory, "manifest.json");
+   const previous = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};

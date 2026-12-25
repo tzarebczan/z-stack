@@ -455,8 +455,15 @@ impl<P: Fp256Parameters> PrimeField for Fp256<P> {
 
     #[inline]
     fn to_bigint(&self) -> BigInteger {
+        // [z-stack] Fast-path 0 and 1 (common in sparse R1CS matrices and witnesses).
+        if (self.0).0 == [0u64; 4] {
+            return BigInteger([0u64; 4]);
+        }
+        if (self.0).0 == P::R.0 {
+            return BigInteger([1, 0, 0, 0]);
+        }
         #[cfg(target_arch = "wasm32")]
-        return BigInteger(crate::wasm32::fp256::mul(&(self.0).0, &[1, 0, 0, 0], &P::MODULUS.0, P::INV));
+        return BigInteger(crate::wasm32::fp256::reduce_one(&(self.0).0, &P::MODULUS.0, P::INV));
         #[cfg(not(target_arch = "wasm32"))]
         {
         let mut tmp = self.0;
