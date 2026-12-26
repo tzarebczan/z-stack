@@ -53,13 +53,13 @@ const transitionsOf = (name: string) => [
 type Answer = Response | Error;
 
 /** A network whose answers a test can replace by path, and a log of the requests it got. */
-function network(answers: Record<string, () => Answer> = {}) {
+function network(answers: Record<string, (init?: RequestInit) => Answer | Promise<Response>> = {}) {
   const requests: Array<{ path: string; method: string; body?: string }> = [];
   const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
   const fetch = async (input: unknown, init?: RequestInit): Promise<Response> => {
     const path = String(input).split("/api/v2/mainnet")[1]!;
     requests.push({ path, method: init?.method ?? "GET", body: init?.body as string | undefined });
-    const answer = Object.entries(answers).find(([prefix]) => path.startsWith(prefix))?.[1]();
+    const answer = Object.entries(answers).find(([prefix]) => path.startsWith(prefix))?.[1](init);
     if (answer instanceof Error) throw answer;
     if (answer) return answer;
     const program = /^\/program\/([a-z_]+\.aleo)(\/latest_edition)?$/.exec(path);
@@ -211,6 +211,94 @@ describe("proving USDCx transfers on this device", () => {
     assert.equal(proofs.length, 1);
   });
 
+  for (const stop of ["lock", "deadline"] as const) {
+    it(`aborts SDK transport on ${stop} without waiting for a late authorization`, async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const controller = new AbortController();
+      const started = Promise.withResolvers<RequestInit>();
+      const late = Promise.withResolvers<Response>();
+      const path = "/program/usdcx_stablecoin.aleo/amendment_count";
+      const { rpc, requests } = network({
+        [path]: (init) => {
+          started.resolve(init!);
+          return late.promise; // Deliberately ignores abort.
+        },
+      });
+      const { instance, proofs, kept } = prover();
+      const local = { prover: { ...instance, native: true }, feePayer: { kind: "self" }, programs } as const;
+      const { module, fees } = sdk();
+      const disposed = Promise.withResolvers<void>();
+      module.Account = class extends module.Account {
+        destroy() { disposed.resolve(); }
+      };
+      let retried = false;
+      module.ProgramManager = class extends module.ProgramManager {
+        networkClient = {
+          headers: { "X-Aleo-SDK-Version": "0.13.2" },
+          ctx: { "X-ALEO-METHOD": "getProgramAmendmentCount" },
+        };
+        constructor(...args: ConstructorParameters<ProvableSdkModule["ProgramManager"]>) {
+          super(...args);
+          const transport = args[3]!.transport!;
+          const url = args[0] + "/mainnet" + path;
+          this.buildAuthorization = async () => {
+            await transport(url, { headers: { Accept: "application/json" } }).catch(() => undefined);
+            // Like the SDK, try another import and fall back even after an aborted read.
+            await transport(url).catch(() => { retried = true; });
+            return "late authorization";
+          };
+        }
+      };
+      let submissions = 0;
+      const attempt = send({ sdk: module, rpc, local, signal: controller.signal, beforeSubmit: () => { submissions++; } });
+      const init = await started.promise;
+      const headers = new Headers(init.headers);
+      assert.equal(headers.get("X-Aleo-SDK-Version"), "0.13.2");
+      assert.equal(headers.get("X-ALEO-METHOD"), "getProgramAmendmentCount");
+      assert.equal(headers.get("Accept"), "application/json");
+      assert.equal(init.signal?.aborted, false);
+      if (stop === "lock") controller.abort();
+      else t.mock.timers.tick(30_000);
+      await assert.rejects(attempt, failsWith(stop === "lock" ? "cancelled" : "rpc_unavailable"));
+      assert.ok(init.signal?.aborted);
+      assert.ok(!kept());
+      assert.ok(!retried);
+      late.resolve(new Response("{}"));
+      await disposed.promise;
+      assert.ok(retried);
+      assert.equal(requests.filter((r) => r.path === path).length, 1);
+      assert.equal(fees.length, 0);
+      assert.equal(proofs.length, 0);
+      assert.equal(submissions, 0);
+      assert.ok(!requests.some(({ method }) => method === "POST"));
+    });
+  }
+
+  it("stops waiting for SDK fee authorization without proving a late signature", async () => {
+    const controller = new AbortController();
+    const { module } = sdk();
+    const { rpc, requests } = network();
+    const { instance, proofs, kept } = prover();
+    const started = Promise.withResolvers<void>();
+    const late = Promise.withResolvers<string>();
+    module.ProgramManager = class extends module.ProgramManager {
+      async buildFeeAuthorization() {
+        started.resolve();
+        return late.promise;
+      }
+    };
+    const local = { prover: instance, feePayer: { kind: "self" }, programs } as const;
+    const attempt = send({ sdk: module, rpc, local, signal: controller.signal });
+    await started.promise;
+    controller.abort();
+    await assert.rejects(attempt, failsWith("cancelled"));
+    assert.ok(!kept());
+    late.resolve("late fee");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(proofs.length, 0);
+    assert.ok(!requests.some(({ method }) => method === "POST"));
+  });
+
   it("caps self-paid fees before signing the fee authorization", async () => {
     const { module, fees } = sdk();
     const { instance, proofs } = prover();
@@ -350,7 +438,7 @@ describe("proving USDCx transfers on this device", () => {
       { program: "credits.aleo", function: "fee_public" },
       { program: "usdcx_stablecoin.aleo", function: "transfer_public" },
     ];
-    assert.deepEqual(prepared, [fee, transfer]);
+    assert.deepEqual([...prepared], [fee, transfer]);
     assert.equal(loaded.length, 1);
     assert.equal(proofs.length, 0);
     assert.ok(!requests.some(({ path, method }) => method === "POST" || path.includes(SENDER)));

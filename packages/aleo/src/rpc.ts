@@ -174,6 +174,9 @@ async function fetchJsonOrNull<T>(
   }
 }
 
+/** Package-private access to the configured RPC transport for SDK program reads. */
+export const sdkRequest = Symbol("sdkRequest");
+
 export class AleoRpcClient {
   readonly network: AleoNetworkConfig;
   private readonly fetchFn: FetchLike;
@@ -181,6 +184,10 @@ export class AleoRpcClient {
   constructor(options: AleoRpcOptions = {}) {
     this.network = freezeAleoNetwork(options.network ?? ALEO_MAINNET);
     this.fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis);
+  }
+
+  [sdkRequest](input: RequestInfo | URL, init: RequestInit): Promise<Response> {
+    return this.fetchFn(input, init);
   }
 
   private url(path: string): string {

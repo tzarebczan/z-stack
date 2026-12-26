@@ -3,7 +3,7 @@ import { AleoError, aleoOperation } from "./errors";
 import type { AleoLocalProver } from "./local-prover";
 import type { AleoNetworkConfig } from "./network";
 import type { AleoCircuit, AleoProgramSource, AleoProverProgress } from "./prover-protocol";
-import type { AleoRpcClient } from "./rpc";
+import { sdkRequest, type AleoRpcClient } from "./rpc";
 import type { ProvableSdkModule } from "./sdk";
 import { USDCX_PROGRAMS } from "./usdcx-programs";
 import type { UsdcxBeforeSubmit, UsdcxTransferProgress } from "./usdcx";
@@ -61,6 +61,8 @@ function setupExponent(local: Pick<AleoLocalProving, "programs">, program: strin
 
 /** How long an unused preparation is good for, and holds the prover's memory. */
 const KEEP_MS = 5 * 60_000;
+/** Includes amendment lookups, response bodies and SDK retry delays, per authorization. */
+const SDK_AUTHORIZATION_MS = 30_000;
 
 export interface AleoLocalProving {
   readonly prover: AleoLocalProver;
@@ -178,7 +180,6 @@ export async function executeLocalProgram(options: {
 
   // Requests to the network may take longer than the prover would wait for its next call.
   const release = prover.keep();
-  let sdkAccount: InstanceType<ProvableSdkModule["Account"]> | undefined;
   // Ends what is still running if something else fails.
   const ending = new AbortController();
   const abort = () => ending.abort();
@@ -201,7 +202,7 @@ export async function executeLocalProgram(options: {
     checkCancelled();
 
     const loaded = warm.then(async ({ lowMemory }) => {
-      await prover.load([...programs.values()], verifyingKeys, { signal });
+      await prover.load([...programs.values()], verifyingKeys, { signal: ending.signal });
       if (!lowMemory || prover.native || !options.burn) return;
       // Prepare the inner transfer before its wrapper, then inclusion. This avoids synthesizing keys
       // alongside live witness data, and leaves smaller reusable holes in the linear heap.
@@ -222,7 +223,7 @@ export async function executeLocalProgram(options: {
           checkCancelled();
           return prover.authorize!({ ...call, privateKey: account.privateKey }, { signal });
         }
-      : sdkSigner(sdk, rpc, account, programs, (created) => (sdkAccount = created));
+      : sdkSigner(sdk, rpc, account, programs, ending);
     // Not long before the proof, which depends on it.
     const chain = loaded.then(() => rpc.getLatestHeight(ending.signal));
     chain.catch(() => undefined);
@@ -243,8 +244,8 @@ export async function executeLocalProgram(options: {
     checkCancelled();
 
     const ledger = quote.commitments.length
-      ? rpc.getStatePaths(quote.commitments, signal).then((statePaths) => ({ statePaths }))
-      : rpc.getLatestStateRoot(signal).then((stateRoot) => ({ statePaths: [], stateRoot }));
+      ? rpc.getStatePaths(quote.commitments, ending.signal).then((statePaths) => ({ statePaths }))
+      : rpc.getLatestStateRoot(ending.signal).then((stateRoot) => ({ statePaths: [], stateRoot }));
     ledger.catch(() => undefined);
     let fee: string;
     if (feePayer.kind === "self") {
@@ -292,12 +293,10 @@ export async function executeLocalProgram(options: {
   } finally {
     signal?.removeEventListener("abort", abort);
     ending.abort();
-    for (const cleanUp of [release, () => sdkAccount?.free?.()]) {
-      try {
-        cleanUp();
-      } catch {
-        // As above.
-      }
+    try {
+      release();
+    } catch {
+      // As above.
     }
   }
 }
@@ -308,14 +307,42 @@ function sdkSigner(
   rpc: AleoRpcClient,
   account: AleoDerivedAccount,
   programs: PinnedPrograms["programs"],
-  created: (sdkAccount: InstanceType<ProvableSdkModule["Account"]>) => void,
+  ending: AbortController,
 ): (call: AleoCircuit & { inputs: string[] }) => Promise<string> {
-  const manager = new sdk.ProgramManager(bareUrl(rpc.network.rpcUrl), undefined, undefined);
+  const { signal } = ending;
+  if (signal.aborted) throw new AleoError("cancelled");
+  const manager = new sdk.ProgramManager(bareUrl(rpc.network.rpcUrl), undefined, undefined, {
+    async transport(input, init): Promise<Response> {
+      // Also gate retries scheduled before cancellation, even for a custom fetch that ignores signals.
+      if (signal.aborted) throw new AleoError("cancelled");
+      // The SDK omits its identification and method headers when given a custom transport.
+      const client = manager.networkClient;
+      const headers = new Headers({ ...client?.headers, ...client?.ctx });
+      const request = input instanceof Request ? input : undefined;
+      new Headers(init?.headers ?? request?.headers).forEach((value, name) => headers.set(name, value));
+      const other = init?.signal ?? request?.signal;
+      return rpc[sdkRequest](input, { ...init, headers, signal: other ? AbortSignal.any([signal, other]) : signal });
+    },
+  });
   if (!manager.buildAuthorization || !manager.buildFeeAuthorization) throw new AleoError("sdk_unavailable");
   const sdkAccount = new sdk.Account({ privateKey: account.privateKey });
-  created(sdkAccount);
+  // buildAuthorization borrows the account's WASM key across awaits. Release it only after the
+  // SDK settles, even if the caller has already stopped waiting and released the wallet lock.
+  let pending: Promise<string> | undefined;
+  const dispose = () => {
+    try {
+      if (sdkAccount.destroy) sdkAccount.destroy();
+      else sdkAccount.free?.();
+    } catch {
+      // Cleanup must not mask the outcome.
+    }
+  };
+  signal.addEventListener("abort", () => {
+    if (pending) void pending.then(dispose, dispose);
+    else dispose();
+  }, { once: true });
   manager.setAccount(sdkAccount);
-  return async ({ program, function: functionName, inputs }) => {
+  const authorize = async ({ program, function: functionName, inputs }: AleoCircuit & { inputs: string[] }) => {
     if (program === "credits.aleo" && functionName === "fee_public") {
       const [microcredits, , executionId] = inputs;
       const authorization = await manager.buildFeeAuthorization!({
@@ -338,6 +365,27 @@ function sdkSigner(
       edition,
     });
     return String(authorization);
+  };
+  return async (call) => {
+    if (signal.aborted) throw new AleoError("cancelled");
+    // The SDK catches amendment read failures and can still return an authorization. Race only
+    // signing, never the continuation that proves, journals and broadcasts the transaction.
+    let cancel!: () => void;
+    const stopped = new Promise<never>((_, reject) => {
+      cancel = () => reject(signal.reason instanceof AleoError ? signal.reason : new AleoError("cancelled"));
+      signal.addEventListener("abort", cancel, { once: true });
+    });
+    const timer = setTimeout(() => ending.abort(new AleoError("rpc_unavailable")), SDK_AUTHORIZATION_MS);
+    try {
+      pending = Promise.resolve().then(() => {
+        if (signal.aborted) throw new AleoError("cancelled");
+        return authorize(call);
+      });
+      return await Promise.race([stopped, pending]);
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", cancel);
+    }
   };
 }
 
