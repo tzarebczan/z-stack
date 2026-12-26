@@ -459,6 +459,12 @@ impl Request {
             *share = (*share + gpu_rate / (gpu_rate + own_rate)) / 2.0;
         }
 
+        // DONE guarantees the worker finished reading all inputs. Release the upload
+        // before allocating conversion scratch; never free a timed-out request here.
+        drop(self._bases);
+        drop(self._index);
+        drop(self._tasks);
+
         // Convert each window's normalized affine buckets and weigh in parallel across all CPU threads!
         let out_pts = &self.out_pts;
         let mut sums: Vec<G1Projective> = self

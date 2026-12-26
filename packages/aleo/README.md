@@ -132,8 +132,9 @@ or `"arc"` (26). These numbers are **not** EVM chain IDs. No delegated fallback,
 sender or new program deployment is needed.
 
 After confirmed joins, a low-memory browser can restart an idle worker before the burn. This releases the
-join heap and reloads public setup files (normally cached; they may download again if not). The prover
-prepares the nested transfer before the wrapper and inclusion. It never interrupts another caller's proof.
+join heap and reloads public setup files (normally cached; they may download again if not). A threaded worker can reuse
+the compiled WebAssembly module when the URL and manifest digest match. It does not reuse an instance,
+heap or wallet state. The prover prepares the nested transfer before the wrapper and inclusion. It never interrupts another caller's proof.
 Native and high-memory workers keep their session. This is a memory optimization, not a hard heap limit.
 
 ```ts
