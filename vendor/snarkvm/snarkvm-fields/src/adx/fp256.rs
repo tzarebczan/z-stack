@@ -83,7 +83,7 @@ macro_rules! reduce {
 #[inline(always)]
 pub(crate) fn mul(a: &[u64; 4], b: &[u64; 4], q: &[u64; 5]) -> [u64; 4] {
     let (t0, t1, t2, t3): (u64, u64, u64, u64);
-    // SAFETY: The module compiles only with `target_feature = "adx"` and `"bmi2"`, so `mulx`,
+    // SAFETY: `adx_or!` checks for both `adx` and `bmi2` before calling this code, so `mulx`,
     // `adcx` and `adox` exist. `b` and `q` are references to 4 and 5 limbs, and the assembly reads
     // only `[rsi]` to `[rsi + 24]` and `[rdi]` to `[rdi + 32]`. It writes no memory and no stack.
     unsafe {
@@ -137,7 +137,7 @@ pub(crate) fn mul(a: &[u64; 4], b: &[u64; 4], q: &[u64; 5]) -> [u64; 4] {
 #[inline(always)]
 pub(crate) fn square(a: &[u64; 4], q: &[u64; 5]) -> [u64; 4] {
     let (t0, t1, t2, t3): (u64, u64, u64, u64);
-    // SAFETY: The module compiles only with `target_feature = "adx"` and `"bmi2"`, so `mulx`,
+    // SAFETY: `adx_or!` checks for both `adx` and `bmi2` before calling this code, so `mulx`,
     // `adcx` and `adox` exist. `q` is a reference to 5 limbs, and the assembly reads only `[rdi]`
     // to `[rdi + 32]`. It writes no memory and no stack.
     unsafe {

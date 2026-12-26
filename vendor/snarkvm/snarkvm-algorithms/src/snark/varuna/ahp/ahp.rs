@@ -453,10 +453,9 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
             let circuit = circuits[&id];
             if [&circuit.a_arith, &circuit.b_arith, &circuit.c_arith].iter().any(|a| a.row.evaluations.is_empty()) {
                 let rows = crate::snark::varuna::matrices::domain_elements_in_parallel(&state_i.constraint_domain);
-                let cols = crate::snark::varuna::matrices::domain_elements_in_parallel(&state_i.variable_domain);
-                let reindexed_cols: Vec<F> = (0..state_i.variable_domain.size())
-                    .map(|idx| state_i.variable_domain.reindex_by_subdomain(&state_i.input_domain, idx).map(|m| cols[m]))
-                    .collect::<Result<Vec<_>>>()?;
+                let reindexed_cols = crate::snark::varuna::matrices::matrix_columns(
+                    &state_i.variable_domain, &state_i.input_domain,
+                )?;
                 circuit_tables.insert(id, (rows, reindexed_cols));
             }
         }

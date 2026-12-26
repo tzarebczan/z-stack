@@ -105,7 +105,7 @@ class NativeWorker implements Pick<Worker, "postMessage" | "terminate" | "onmess
  * keeps the setup files. Nothing is loaded before the first call.
  */
 export function createAleoNativeProver({ port, threads, idleMs }: AleoNativeProverOptions): AleoLocalProver {
-  return createAleoLocalProver({
+  const prover = createAleoLocalProver({
     // The app has its own.
     assetsUrl: "",
     setupUrl: "",
@@ -114,4 +114,5 @@ export function createAleoNativeProver({ port, threads, idleMs }: AleoNativeProv
     gpu: "off",
     createWorker: () => new NativeWorker(port) as unknown as Worker,
   });
+  return { ...prover, native: true };
 }

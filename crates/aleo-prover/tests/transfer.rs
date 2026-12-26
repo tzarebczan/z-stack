@@ -32,6 +32,12 @@ fn add_setup(prover: &Prover, files: Vec<SetupFile>) -> bool {
     true
 }
 
+fn program_pins() -> serde_json::Value {
+    let pins = include_str!("../../../packages/aleo/src/usdcx-programs.ts");
+    let pins = &pins[pins.find("= {").unwrap() + 2..pins.rfind(';').unwrap()];
+    serde_json::from_str(pins).unwrap()
+}
+
 /// The browser relies on these before the prover has loaded.
 #[test]
 fn published_sizes_are_right() {
@@ -47,9 +53,7 @@ fn published_sizes_are_right() {
         }
     }
 
-    let pins = include_str!("../../../packages/aleo/src/usdcx-programs.ts");
-    let pins = &pins[pins.find("= {").unwrap() + 2..pins.rfind(';').unwrap()];
-    let pins: serde_json::Value = serde_json::from_str(pins).unwrap();
+    let pins = program_pins();
     let functions = pins["usdcx_stablecoin.aleo"]["functions"].as_object().unwrap();
     assert_eq!(functions.len(), 5);
     for (name, function) in functions {
@@ -57,9 +61,10 @@ fn published_sizes_are_right() {
         assert_eq!(function["setupExponent"], exponent, "{name}");
     }
     let autojoin = pins["aj_usdcx_stablecoin_2_10.aleo"]["functions"].as_object().unwrap();
-    assert_eq!(autojoin.len(), 3);
+    assert_eq!(autojoin.len(), 7);
     for (name, function) in autojoin {
         let exponent = Prover::setup_exponent(function["verifyingKey"].as_str().unwrap()).unwrap();
+        assert!(exponent <= MAX_EXPONENT);
         assert_eq!(function["setupExponent"], exponent, "autojoin/{name}");
     }
     // `FEE_EXPONENT` and `INCLUSION_EXPONENT` in packages/aleo/src/local.ts.
@@ -331,4 +336,63 @@ constructor:
     let join3_ledger = Ledger { height, state_root: None, paths };
     let join3_tx = prover.prove(join3, None, &join3_ledger, rng).unwrap();
     assert_eq!(join3_tx.transitions().count(), 3);
+}
+
+/// Opt-in end-to-end timing on the pinned join circuits. Run separately so no other test competes for the pool.
+#[test]
+#[ignore = "needs ALEO_PROGRAM_DIR and the universal setup; see README.md"]
+fn measure_usdcx_join() {
+    use sha2::{Digest, Sha256};
+    use snarkvm_console::types::Group;
+
+    let count: usize = std::env::var("ALEO_JOIN_INPUTS").unwrap_or_else(|_| "5".into()).parse().unwrap();
+    assert!((2..=9).contains(&count));
+    let dir = PathBuf::from(std::env::var_os("ALEO_PROGRAM_DIR").expect("set ALEO_PROGRAM_DIR"));
+    let pins = program_pins();
+    let mut prover = Prover::new().unwrap();
+    assert!(add_setup(&prover, prover.missing_setup_files(MAX_EXPONENT).unwrap()));
+    const TOKEN: &str = "usdcx_stablecoin.aleo";
+    const AUTOJOIN: &str = "aj_usdcx_stablecoin_2_10.aleo";
+    for id in ["merkle_tree.aleo", "usdcx_multisig_core.aleo", "usdcx_freezelist.aleo", TOKEN, AUTOJOIN] {
+        let pin = &pins[id];
+        let source = std::fs::read_to_string(dir.join(id)).unwrap();
+        assert_eq!(hex::encode(Sha256::digest(source.as_bytes())), pin["sha256"].as_str().unwrap(), "{id}");
+        prover.add_program(&source, pin["edition"].as_u64().unwrap().try_into().unwrap()).unwrap();
+        for function in pin["functions"].as_object().unwrap().values() {
+            prover.add_verifying_key(function["verifyingKey"].as_str().unwrap()).unwrap();
+        }
+    }
+
+    // These records and their ledger exist only in this process.
+    let rng = &mut TestRng::fixed(3456);
+    let key = PrivateKey::<N>::new(rng).unwrap();
+    let owner = Address::try_from(&key).unwrap();
+    let inputs = (0..count)
+        .map(|i| {
+            let nonce = Group::<N>::rand(rng);
+            format!("{{ owner: {owner}.private, amount: {}u128.private, _nonce: {nonce}.public }}", 100 + i)
+        })
+        .collect::<Vec<_>>();
+    let (program, function) = if count == 2 { (TOKEN, "join".to_owned()) } else { (AUTOJOIN, format!("join_{count}")) };
+    let call = prover.authorize(&key.to_string(), program, &function, &inputs, rng).unwrap();
+    let height = 22_000_000;
+    let quote = prover.quote(&call, height).unwrap();
+    assert_eq!(quote.commitments.len(), count);
+    let commitments = quote.commitments.iter().map(|c| Field::from_str(c).unwrap()).collect::<Vec<_>>();
+    let paths = sample_global_state_paths(&commitments, rng);
+    let ledger = Ledger { height, state_root: None, paths };
+    let fee = aleo_fee_signer::authorize(&key.to_string(), &quote.execution_id, quote.microcredits, rng).unwrap();
+    let fee = Authorization::from_str(&fee).unwrap();
+
+    let start = Instant::now();
+    prover.prepare_inclusion().unwrap();
+    prover.prepare("credits.aleo", "fee_public", rng).unwrap();
+    prover.prepare(program, &function, rng).unwrap();
+    eprintln!("{function} prepared in {:?}, low memory: {}", start.elapsed(), snarkvm_algorithms::is_low_memory());
+    for _ in 0..2 {
+        let start = Instant::now();
+        let tx = prover.prove(call.replicate(), Some(fee.replicate()), &ledger, rng).unwrap();
+        eprintln!("{function} proved and verified with fee in {:?}", start.elapsed());
+        assert_eq!(*tx.fee_transition().unwrap().base_amount().unwrap(), quote.microcredits);
+    }
 }

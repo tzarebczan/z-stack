@@ -52,6 +52,7 @@ describe("a prover in a native app", () => {
       result: call === "start" ? setup : call === "quote" ? quote : call === "prove" ? "{}" : null,
     }));
     const prover = createAleoNativeProver({ port: app, threads: 8 });
+    assert.equal(prover.native, true);
     // It cannot sign, and would be sent the private key if it seemed to.
     assert.equal(prover.authorize, undefined);
     assert.deepEqual(await prover.warmUp({ setupExponent: 16 }), setup);

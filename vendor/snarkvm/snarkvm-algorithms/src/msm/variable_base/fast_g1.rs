@@ -241,6 +241,7 @@ fn add_all_pts(
     src: &[Pt],
     jobs: &[(u32, u32, u32)],
     out: &mut [Pt],
+    offset: usize,
     prefix: &mut Vec<Fq>,
     delta: &mut Vec<Fq>,
 ) -> bool {
@@ -259,26 +260,31 @@ fn add_all_pts(
         };
         for k in (0..chunk.len()).rev() {
             let (i, j, to) = chunk[k];
-            finish_affine_pair(&src[i as usize], &src[j as usize], &prefix[k], &delta[k], &mut inv, &mut out[to as usize], 0);
+            finish_affine_pair(&src[i as usize], &src[j as usize], &prefix[k], &delta[k], &mut inv, &mut out[to as usize - offset], 0);
         }
     }
     true
 }
 
+/// Destinations are strictly increasing, so even sparse jobs can split the output safely.
 fn add_all_pts_par(src: &[Pt], jobs: &[(u32, u32, u32)], out: &mut [Pt]) -> bool {
     if jobs.len() < 2 * BATCH {
-        return with_scratch(|s| add_all_pts(src, jobs, out, &mut s.prefix, &mut s.delta));
+        return with_scratch(|s| add_all_pts(src, jobs, out, 0, &mut s.prefix, &mut s.delta));
     }
     let chunk_size = (jobs.len() / 16).clamp(BATCH, 2048);
-    let out_ptr = out.as_mut_ptr() as usize;
-    let out_len = out.len();
-    jobs.par_chunks(chunk_size)
-        .map(|chunk| {
-            // SAFETY: each job in `jobs` writes to a distinct `to` index in `0..out_len`.
-            let out_slice = unsafe { core::slice::from_raw_parts_mut(out_ptr as *mut Pt, out_len) };
-            with_scratch(|s| add_all_pts(src, chunk, out_slice, &mut s.prefix, &mut s.delta))
-        })
-        .reduce(|| true, |a, b| a && b)
+    let mut tasks = Vec::with_capacity(jobs.len().div_ceil(chunk_size));
+    let mut rest = out;
+    let mut offset = 0;
+    for chunk in jobs.chunks(chunk_size) {
+        let end = chunk.last().unwrap().2 as usize + 1;
+        let (dst, tail) = rest.split_at_mut(end - offset);
+        tasks.push((chunk, dst, offset));
+        rest = tail;
+        offset = end;
+    }
+    tasks.into_par_iter().all(|(chunk, dst, offset)| {
+        with_scratch(|s| add_all_pts(src, chunk, dst, offset, &mut s.prefix, &mut s.delta))
+    })
 }
 
 fn sum_buckets(bases: &[Pt], index: &[u32], counts: &[u32], out: &mut [Pt], s: &mut Scratch) -> Option<()> {
@@ -295,7 +301,7 @@ fn sum_buckets(bases: &[Pt], index: &[u32], counts: &[u32], out: &mut [Pt], s: &
     }
     while counts.iter().any(|&c| c > 1) {
         at_least(next, plan.next(&mut counts));
-        if !add_all_pts(cur, &plan.jobs, next, prefix, delta) {
+        if !add_all_pts(cur, &plan.jobs, next, 0, prefix, delta) {
             return None;
         }
         for &(from, to) in &plan.lone {
@@ -320,18 +326,23 @@ fn weigh(buckets: Vec<Pt>, full: Vec<bool>) -> Option<G1Projective> {
         return Some(G1Projective::zero());
     }
     let levels = m.trailing_zeros() as usize;
-    let mut odd: Vec<Vec<Pt>> = vec![vec![]; levels + 1];
-    odd[levels].extend(full[m - 1].then_some(buckets[m - 1]));
+    // Store the odd points in level order. There are at most m/2 + m/4 + ... + 1
+    // of them plus the weight-m point. Avoid growing and concatenating one Vec per level.
+    let mut odd = Vec::with_capacity(m);
+    let mut counts = Vec::with_capacity(levels + 1);
+    let top = full[m - 1].then_some(buckets[m - 1]);
     let mut cur: Vec<Option<u32>> = (0..m).map(|w| (w > 0 && full[w - 1]).then(|| w as u32 - 1)).collect();
     let mut pts = buckets;
-    for level in 0..levels {
+    let mut jobs = Vec::with_capacity(m / 2);
+    for _ in 0..levels {
+        let begin = odd.len();
         let half = cur.len() / 2;
         let mut out = vec![EMPTY; half];
-        let mut jobs = Vec::with_capacity(half);
+        jobs.clear();
         let mut next = vec![None; half];
         for w in 0..half {
             if let Some(i) = cur[2 * w + 1] {
-                odd[level].push(pts[i as usize]);
+                odd.push(pts[i as usize]);
             }
             if w == 0 {
                 continue;
@@ -351,12 +362,14 @@ fn weigh(buckets: Vec<Pt>, full: Vec<bool>) -> Option<G1Projective> {
         if !add_all_pts_par(&pts, &jobs, &mut out) {
             return None;
         }
+        counts.push((odd.len() - begin) as u32);
         pts = out;
         cur = next;
     }
-    let mut counts: Vec<u32> = odd.iter().map(|o| o.len() as u32).collect();
-    let mut cur: Vec<Pt> = odd.concat();
-    let mut plan = Plan::default();
+    counts.push(u32::from(top.is_some()));
+    odd.extend(top);
+    let mut cur = odd;
+    let mut plan = Plan { jobs, lone: Vec::new() };
     while counts.iter().any(|&c| c > 1) {
         let mut next = vec![EMPTY; plan.next(&mut counts)];
         if !add_all_pts_par(&cur, &plan.jobs, &mut next) {

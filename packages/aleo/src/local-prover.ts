@@ -17,6 +17,8 @@ import {
 
 /** Proves transactions on this device. */
 export interface AleoLocalProver {
+  /** Absent for browser and unknown implementations: use conservative batch sizes. */
+  readonly native?: boolean;
   /** Loads the prover and the setup files it needs, so that a later proof starts at once. */
   warmUp(options?: AleoWarmUpOptions): Promise<AleoProverSetup>;
   /** Adds programs, imports first, and any verifying keys known for their functions. */

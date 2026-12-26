@@ -59,7 +59,7 @@ pub struct Fp256<P: Fp256Parameters>(pub BigInteger, #[doc(hidden)] pub PhantomD
 
 impl<P: Fp256Parameters> Fp256<P> {
     /// The limbs of the modulus, then `P::INV`, for the assembly in `crate::adx`.
-    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64", target_feature = "adx", target_feature = "bmi2"))]
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
     const ADX_MODULUS: [u64; 5] = {
         // Without this bound the assembly drops a carry.
         assert!(P::MODULUS.0[3] < (1 << 63) - 1);

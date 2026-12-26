@@ -177,8 +177,11 @@ pub extern "C" fn check_fr_ops() {
 #[unsafe(no_mangle)]
 pub extern "C" fn check_msm(count: u32, kind: u32) {
     let (bases, scalars, expected) = msm_case(count as usize, kind);
-    let sum = aleo_accel::msm_g1(&bases, &scalars).expect("too few terms");
-    assert_eq!(sum.to_affine(), expected);
+    for low in [true, false] {
+        aleo_accel::msm::set_low_memory(low);
+        let sum = aleo_accel::msm_g1(&bases, &scalars).expect("too few terms");
+        assert_eq!(sum.to_affine(), expected);
+    }
 }
 
 type Case = (Vec<G1Affine>, Vec<<Fr as PrimeField>::BigInteger>, G1Affine);
@@ -223,9 +226,11 @@ fn msm_case(count: usize, kind: u32) -> Case {
 /// Points in the setup shipped to browsers never include the identity, but the function accepts any point.
 #[unsafe(no_mangle)]
 pub extern "C" fn check_identity() {
-    let (mut bases, scalars, _) = msm_case(300, 0);
-    bases[7] = G1Affine::zero();
-    assert!(aleo_accel::msm_g1(&bases, &scalars).is_none());
+    for index in [6, 7, 300] {
+        let (mut bases, scalars, _) = msm_case(301, 0);
+        bases[index] = G1Affine::zero();
+        assert!(aleo_accel::msm_g1(&bases, &scalars).is_none());
+    }
 }
 
 thread_local! {

@@ -300,10 +300,10 @@ index c097198..995ff16 100644
              return Some(Cow::Owned(Self { inverse_roots: vec![], domain: *domain }));
 diff --git b/snarkvm-algorithms/src/fft/fast_ntt.rs b/snarkvm-algorithms/src/fft/fast_ntt.rs
 new file mode 100644
-index 0000000..ef24876
+index 0000000..629023e
 --- /dev/null
 +++ b/snarkvm-algorithms/src/fft/fast_ntt.rs
-@@ -0,0 +1,533 @@
+@@ -0,0 +1,539 @@
 +#![allow(unsafe_code)]
 +//! [z-stack] Cache-blocked radix-4 NTT and zero-bit-reversal fused coset polynomial multiplication for native CPUs.
 +//!
@@ -324,47 +324,53 @@ index 0000000..ef24876
 +/// Parallel chunk size for top-level butterflies.
 +const PIECE: usize = 1 << 10;
 +
-+type Layer = Vec<Fr>;
-+static TABLES: RwLock<Vec<(Fr, Arc<Vec<Layer>>)>> = RwLock::new(Vec::new());
++// [z-stack] As on wasm, share the lower-order roots between domains. Never hold the
++// lock over a Rayon join: a stolen task may itself need a table on the same worker.
++type Layer = Arc<Vec<Fr>>;
++static TABLES: RwLock<Vec<Option<(Fr, Layer)>>> = RwLock::new(Vec::new());
 +
-+/// Returns forward twiddle layers `layers[k]` (length `2^(k-1)`) for root `r` of order `2^log`.
-+fn layers(log: usize, root: Fr) -> Arc<Vec<Layer>> {
-+    {
-+        let guard = TABLES.read().unwrap();
-+        if let Some((_, existing)) = guard.iter().find(|(r, t)| *r == root && t.len() > log) {
-+            return Arc::clone(existing);
++fn layers(log: usize, root: Fr) -> Vec<Layer> {
++    let mut roots = vec![root; log + 1];
++    for k in (0..log).rev() {
++        roots[k] = roots[k + 1].square();
++    }
++    let known: Vec<_> = {
++        let tables = TABLES.read().unwrap();
++        roots.iter().enumerate().map(|(k, r)| {
++            tables.get(k)?.as_ref().filter(|(key, _)| key == r).map(|(_, layer)| Arc::clone(layer))
++        }).collect()
++    };
++    if known.iter().all(Option::is_some) {
++        return known.into_iter().flatten().collect();
++    }
++    let mut out = Vec::with_capacity(log + 1);
++    for (k, (layer, &r)) in known.into_iter().zip(&roots).enumerate() {
++        if let Some(layer) = layer {
++            out.push(layer);
++            continue;
 +        }
-+    }
-+    let mut guard = TABLES.write().unwrap();
-+    if let Some((_, existing)) = guard.iter().find(|(r, t)| *r == root && t.len() > log) {
-+        return Arc::clone(existing);
-+    }
-+    let mut out: Vec<Layer> = vec![Vec::new(); log + 1];
-+    let mut r = root;
-+    for k in (1..=log).rev() {
-+        let half = 1usize << (k - 1);
-+        let mut tw = vec![Fr::one(); half];
-+        if half >= PIECE {
-+            tw.par_chunks_mut(PIECE).enumerate().for_each(|(chunk, dst)| {
-+                let mut cur = r.pow([(chunk * PIECE) as u64]);
-+                for slot in dst {
-+                    *slot = cur;
-+                    cur *= r;
-+                }
-+            });
-+        } else {
-+            let mut cur = Fr::one();
-+            for slot in &mut tw {
++        let mut tw = vec![Fr::one(); (1usize << k) / 2];
++        tw.par_chunks_mut(PIECE).enumerate().for_each(|(chunk, dst)| {
++            let mut cur = r.pow([(chunk * PIECE) as u64]);
++            for slot in dst {
 +                *slot = cur;
 +                cur *= r;
 +            }
-+        }
-+        out[k] = tw;
-+        r.square_in_place();
++        });
++        out.push(Arc::new(tw));
 +    }
-+    let arc = Arc::new(out);
-+    guard.push((root, Arc::clone(&arc)));
-+    arc
++    let mut tables = TABLES.write().unwrap();
++    if tables.len() <= log {
++        tables.resize_with(log + 1, || None);
++    }
++    for (slot, (r, layer)) in tables.iter_mut().zip(roots.into_iter().zip(&mut out)) {
++        if let Some((_, existing)) = slot.as_ref().filter(|(key, _)| *key == r) {
++            *layer = Arc::clone(existing);
++        } else {
++            *slot = Some((r, Arc::clone(layer)));
++        }
++    }
++    out
 +}
 +
 +/// Top-down radix-4 DIF butterflies (input natural order -> output bit-reversed order).
@@ -794,9 +800,9 @@ index 0000000..ef24876
 +        return;
 +    }
 +    let ptr = x.as_mut_ptr() as usize;
-+    (0..n).into_par_iter().chunks(PIECE).for_each(|range| {
++    (0..n / PIECE).into_par_iter().for_each(|chunk| {
 +        let p = ptr as *mut Fr;
-+        for i in range {
++        for i in chunk * PIECE..(chunk + 1) * PIECE {
 +            let j = i.reverse_bits() >> shift;
 +            if i < j {
 +                // SAFETY: `i < j` guarantees each pair `(i, j)` is swapped by at most one thread.
@@ -1215,10 +1221,10 @@ index 10c27a6..d84941e 100644
  ///
 diff --git b/snarkvm-algorithms/src/msm/variable_base/fast_g1.rs b/snarkvm-algorithms/src/msm/variable_base/fast_g1.rs
 new file mode 100644
-index 0000000..4f7fdda
+index 0000000..c609302
 --- /dev/null
 +++ b/snarkvm-algorithms/src/msm/variable_base/fast_g1.rs
-@@ -0,0 +1,530 @@
+@@ -0,0 +1,543 @@
 +#![allow(unsafe_code)]
 +//! [z-stack] Work-stealing, counting-sorted, tree-weighed Pippenger MSM for native BLS12-377 G1.
 +//!
@@ -1462,6 +1468,7 @@ index 0000000..4f7fdda
 +    src: &[Pt],
 +    jobs: &[(u32, u32, u32)],
 +    out: &mut [Pt],
++    offset: usize,
 +    prefix: &mut Vec<Fq>,
 +    delta: &mut Vec<Fq>,
 +) -> bool {
@@ -1480,26 +1487,31 @@ index 0000000..4f7fdda
 +        };
 +        for k in (0..chunk.len()).rev() {
 +            let (i, j, to) = chunk[k];
-+            finish_affine_pair(&src[i as usize], &src[j as usize], &prefix[k], &delta[k], &mut inv, &mut out[to as usize], 0);
++            finish_affine_pair(&src[i as usize], &src[j as usize], &prefix[k], &delta[k], &mut inv, &mut out[to as usize - offset], 0);
 +        }
 +    }
 +    true
 +}
 +
++/// Destinations are strictly increasing, so even sparse jobs can split the output safely.
 +fn add_all_pts_par(src: &[Pt], jobs: &[(u32, u32, u32)], out: &mut [Pt]) -> bool {
 +    if jobs.len() < 2 * BATCH {
-+        return with_scratch(|s| add_all_pts(src, jobs, out, &mut s.prefix, &mut s.delta));
++        return with_scratch(|s| add_all_pts(src, jobs, out, 0, &mut s.prefix, &mut s.delta));
 +    }
 +    let chunk_size = (jobs.len() / 16).clamp(BATCH, 2048);
-+    let out_ptr = out.as_mut_ptr() as usize;
-+    let out_len = out.len();
-+    jobs.par_chunks(chunk_size)
-+        .map(|chunk| {
-+            // SAFETY: each job in `jobs` writes to a distinct `to` index in `0..out_len`.
-+            let out_slice = unsafe { core::slice::from_raw_parts_mut(out_ptr as *mut Pt, out_len) };
-+            with_scratch(|s| add_all_pts(src, chunk, out_slice, &mut s.prefix, &mut s.delta))
-+        })
-+        .reduce(|| true, |a, b| a && b)
++    let mut tasks = Vec::with_capacity(jobs.len().div_ceil(chunk_size));
++    let mut rest = out;
++    let mut offset = 0;
++    for chunk in jobs.chunks(chunk_size) {
++        let end = chunk.last().unwrap().2 as usize + 1;
++        let (dst, tail) = rest.split_at_mut(end - offset);
++        tasks.push((chunk, dst, offset));
++        rest = tail;
++        offset = end;
++    }
++    tasks.into_par_iter().all(|(chunk, dst, offset)| {
++        with_scratch(|s| add_all_pts(src, chunk, dst, offset, &mut s.prefix, &mut s.delta))
++    })
 +}
 +
 +fn sum_buckets(bases: &[Pt], index: &[u32], counts: &[u32], out: &mut [Pt], s: &mut Scratch) -> Option<()> {
@@ -1516,7 +1528,7 @@ index 0000000..4f7fdda
 +    }
 +    while counts.iter().any(|&c| c > 1) {
 +        at_least(next, plan.next(&mut counts));
-+        if !add_all_pts(cur, &plan.jobs, next, prefix, delta) {
++        if !add_all_pts(cur, &plan.jobs, next, 0, prefix, delta) {
 +            return None;
 +        }
 +        for &(from, to) in &plan.lone {
@@ -1541,18 +1553,23 @@ index 0000000..4f7fdda
 +        return Some(G1Projective::zero());
 +    }
 +    let levels = m.trailing_zeros() as usize;
-+    let mut odd: Vec<Vec<Pt>> = vec![vec![]; levels + 1];
-+    odd[levels].extend(full[m - 1].then_some(buckets[m - 1]));
++    // Store the odd points in level order. There are at most m/2 + m/4 + ... + 1
++    // of them plus the weight-m point. Avoid growing and concatenating one Vec per level.
++    let mut odd = Vec::with_capacity(m);
++    let mut counts = Vec::with_capacity(levels + 1);
++    let top = full[m - 1].then_some(buckets[m - 1]);
 +    let mut cur: Vec<Option<u32>> = (0..m).map(|w| (w > 0 && full[w - 1]).then(|| w as u32 - 1)).collect();
 +    let mut pts = buckets;
-+    for level in 0..levels {
++    let mut jobs = Vec::with_capacity(m / 2);
++    for _ in 0..levels {
++        let begin = odd.len();
 +        let half = cur.len() / 2;
 +        let mut out = vec![EMPTY; half];
-+        let mut jobs = Vec::with_capacity(half);
++        jobs.clear();
 +        let mut next = vec![None; half];
 +        for w in 0..half {
 +            if let Some(i) = cur[2 * w + 1] {
-+                odd[level].push(pts[i as usize]);
++                odd.push(pts[i as usize]);
 +            }
 +            if w == 0 {
 +                continue;
@@ -1572,12 +1589,14 @@ index 0000000..4f7fdda
 +        if !add_all_pts_par(&pts, &jobs, &mut out) {
 +            return None;
 +        }
++        counts.push((odd.len() - begin) as u32);
 +        pts = out;
 +        cur = next;
 +    }
-+    let mut counts: Vec<u32> = odd.iter().map(|o| o.len() as u32).collect();
-+    let mut cur: Vec<Pt> = odd.concat();
-+    let mut plan = Plan::default();
++    counts.push(u32::from(top.is_some()));
++    odd.extend(top);
++    let mut cur = odd;
++    let mut plan = Plan { jobs, lone: Vec::new() };
 +    while counts.iter().any(|&c| c > 1) {
 +        let mut next = vec![EMPTY; plan.next(&mut counts)];
 +        if !add_all_pts_par(&cur, &plan.jobs, &mut next) {
@@ -1852,7 +1871,7 @@ index 118264a..680beab 100644
              let seed = rng.as_mut().map(|r| {
                  let mut seed = [0u8; 32];
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/ahp.rs b/snarkvm-algorithms/src/snark/varuna/ahp/ahp.rs
-index fb9004a..b3c0e8e 100644
+index fb9004a..da79ad8 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/ahp.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/ahp/ahp.rs
 @@ -362,7 +362,15 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
@@ -1902,7 +1921,7 @@ index fb9004a..b3c0e8e 100644
  
                      linear_combinations.insert(g_m.label.clone(), g_m);
                  }
-@@ -410,6 +420,117 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+@@ -410,6 +420,116 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
          Ok(linear_combinations)
      }
  
@@ -1939,10 +1958,9 @@ index fb9004a..b3c0e8e 100644
 +            let circuit = circuits[&id];
 +            if [&circuit.a_arith, &circuit.b_arith, &circuit.c_arith].iter().any(|a| a.row.evaluations.is_empty()) {
 +                let rows = crate::snark::varuna::matrices::domain_elements_in_parallel(&state_i.constraint_domain);
-+                let cols = crate::snark::varuna::matrices::domain_elements_in_parallel(&state_i.variable_domain);
-+                let reindexed_cols: Vec<F> = (0..state_i.variable_domain.size())
-+                    .map(|idx| state_i.variable_domain.reindex_by_subdomain(&state_i.input_domain, idx).map(|m| cols[m]))
-+                    .collect::<Result<Vec<_>>>()?;
++                let reindexed_cols = crate::snark::varuna::matrices::matrix_columns(
++                    &state_i.variable_domain, &state_i.input_domain,
++                )?;
 +                circuit_tables.insert(id, (rows, reindexed_cols));
 +            }
 +        }
@@ -2021,7 +2039,7 @@ index fb9004a..b3c0e8e 100644
          gamma: F,
          g_m_at_gamma: F,
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/indexer/circuit.rs b/snarkvm-algorithms/src/snark/varuna/ahp/indexer/circuit.rs
-index 332556b..b847e3c 100644
+index 332556b..8a13166 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/indexer/circuit.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/ahp/indexer/circuit.rs
 @@ -27,7 +27,7 @@ use crate::{
@@ -2071,7 +2089,7 @@ index 332556b..b847e3c 100644
              iters.push(MatrixArithmetization::new::<SM>(&self.id, label, evals)?.into_iter());
          }
          Ok(iters.into_iter().flatten())
-@@ -156,6 +170,47 @@ impl<F: PrimeField, SM: SNARKMode> Circuit<F, SM> {
+@@ -156,6 +170,38 @@ impl<F: PrimeField, SM: SNARKMode> Circuit<F, SM> {
          self.a_arith.row_col = None;
          self.b_arith.row_col = None;
          self.c_arith.row_col = None;
@@ -2092,7 +2110,7 @@ index 332556b..b847e3c 100644
 +        let variable_domain = domain(info.num_public_and_private_variables)?;
 +        let (rows, columns) = (
 +            crate::snark::varuna::matrices::domain_elements_in_parallel(&constraint_domain),
-+            crate::snark::varuna::matrices::domain_elements_in_parallel(&variable_domain),
++            crate::snark::varuna::matrices::matrix_columns(&variable_domain, &domain(info.num_public_inputs)?)?,
 +        );
 +        self.compute_matrix_evals_with_domains(matrix, &rows, &columns)
 +    }
@@ -2103,19 +2121,10 @@ index 332556b..b847e3c 100644
 +        &self,
 +        matrix: usize,
 +        rows: &[F],
-+        columns: &[F],
++        reindexed_columns: &[F],
 +    ) -> Result<MatrixEvals<F>> {
-+        let domain = |size| EvaluationDomain::<F>::new(size).ok_or_else(|| anyhow!("The circuit is too large"));
-+        let info = &self.index_info;
 +        let (matrix, arith) = [(&self.a, &self.a_arith), (&self.b, &self.b_arith), (&self.c, &self.c_arith)][matrix];
-+        matrix_evals_in_parallel(
-+            matrix,
-+            &arith.row.domain(),
-+            &domain(info.num_public_and_private_variables)?,
-+            &domain(info.num_public_inputs)?,
-+            rows,
-+            columns,
-+        )
++        matrix_evals_in_parallel(matrix, &arith.row.domain(), rows, reindexed_columns)
      }
  }
  
@@ -2224,7 +2233,7 @@ index 6fe2984..1f6fb30 100644
          Ok(IndexerState {
              constraint_domain,
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/matrices.rs b/snarkvm-algorithms/src/snark/varuna/ahp/matrices.rs
-index 3fdacd1..6c328a9 100644
+index 3fdacd1..7dabde0 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/matrices.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/ahp/matrices.rs
 @@ -25,7 +25,7 @@ use crate::{
@@ -2274,7 +2283,7 @@ index 3fdacd1..6c328a9 100644
      pub(crate) fn evaluate(&self, lagrange_coefficients_at_point: &[F]) -> Result<[F; 4]> {
          Ok([
              self.row.evaluate_with_coeffs(lagrange_coefficients_at_point),
-@@ -213,6 +226,160 @@ pub(crate) fn matrix_evals<F: PrimeField>(
+@@ -213,6 +226,165 @@ pub(crate) fn matrix_evals<F: PrimeField>(
      })
  }
  
@@ -2299,14 +2308,23 @@ index 3fdacd1..6c328a9 100644
 +    elements
 +}
 +
++/// [z-stack] Reindex the column domain once for all three matrices, not once per matrix.
++pub(crate) fn matrix_columns<F: PrimeField>(
++    variable_domain: &EvaluationDomain<F>,
++    input_domain: &EvaluationDomain<F>,
++) -> Result<Vec<F>> {
++    let columns = domain_elements_in_parallel(variable_domain);
++    (0..columns.len())
++        .map(|idx| variable_domain.reindex_by_subdomain(input_domain, idx).map(|mapped| columns[mapped]))
++        .collect()
++}
++
 +/// [z-stack] What [`matrix_evals`] returns, but for `row_col`, without a copy of that and with every thread at work.
 +pub(crate) fn matrix_evals_in_parallel<F: PrimeField>(
 +    matrix: &Matrix<F>,
 +    non_zero_domain: &EvaluationDomain<F>,
-+    variable_domain: &EvaluationDomain<F>,
-+    input_domain: &EvaluationDomain<F>,
 +    rows: &[F],
-+    columns: &[F],
++    reindexed_columns: &[F],
 +) -> Result<MatrixEvals<F>> {
 +    /// Rows, columns and values that a task fills in. Rows have two or three entries on average.
 +    const CHUNK: usize = 1 << 11;
@@ -2335,10 +2353,6 @@ index 3fdacd1..6c328a9 100644
 +    let vectorized = false;
 +
 +    let _total_entries: usize = tasks.iter().map(|t| t.2.len()).sum();
-+    // [z-stack] Pre-map `columns` by subdomain index once (O(|C|)) so the O(|K|) scatter loop does zero integer divisions.
-+    let reindexed_columns: Vec<F> = (0..variable_domain.size())
-+        .map(|idx| variable_domain.reindex_by_subdomain(input_domain, idx).map(|mapped| columns[mapped]))
-+        .collect::<Result<Vec<_>>>()?;
 +    cfg_into_iter!(tasks).try_for_each(|(rows, entries, row, col, val)| {
 +        let mut k = 0;
 +        for (entries, &r) in entries.iter().zip(rows) {
@@ -2435,7 +2449,7 @@ index 3fdacd1..6c328a9 100644
  // TODO for debugging: add test that checks result of arithmetize_matrix(M).
  /// Contains information about the arithmetization of the matrices
  #[derive(Clone, Debug, CanonicalSerialize, CanonicalDeserialize, PartialEq, Eq)]
-@@ -279,22 +446,10 @@ impl<F: PrimeField> MatrixArithmetization<F> {
+@@ -279,22 +451,10 @@ impl<F: PrimeField> MatrixArithmetization<F> {
      }
  }
  
@@ -2462,16 +2476,15 @@ index 3fdacd1..6c328a9 100644
  }
  
  #[cfg(test)]
-@@ -365,6 +520,16 @@ mod tests {
+@@ -365,6 +525,15 @@ mod tests {
                  &variable_domain_elements,
              )
              .unwrap();
 +            let parallel = matrix_evals_in_parallel(
 +                &matrix,
 +                &interpolation_domain,
-+                &constraint_domain,
-+                &variable_domain,
-+                &input_domain,
++                &constraint_domain_elements,
++                &matrix_columns(&variable_domain, &input_domain).unwrap(),
 +            )
 +            .unwrap();
 +            assert!(parallel.row == evals.row && parallel.col == evals.col);
@@ -2568,7 +2581,7 @@ index f3f3389..34ed7f1 100644
  }
  
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/fourth.rs b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/fourth.rs
-index a0523be..54ef464 100644
+index a0523be..083126a 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/fourth.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/fourth.rs
 @@ -30,12 +30,13 @@ use crate::{
@@ -2607,7 +2620,7 @@ index a0523be..54ef464 100644
 +            let shared_domains = if ariths.iter().any(|a| a.row.evaluations.is_empty()) {
 +                Some(std::sync::Arc::new((
 +                    crate::snark::varuna::matrices::domain_elements_in_parallel(&state_i.constraint_domain),
-+                    crate::snark::varuna::matrices::domain_elements_in_parallel(&state_i.variable_domain),
++                    crate::snark::varuna::matrices::matrix_columns(&state_i.variable_domain, &state_i.input_domain)?,
 +                )))
 +            } else {
 +                None
@@ -3248,7 +3261,7 @@ index bd42474..6ba528f 100644
              // Sanity check that we're collecting data from the same circuits.
              assert_eq!(circuit_a, circuit_b);
 diff --git a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/second.rs b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/second.rs
-index 4169c2a..c150ff7 100644
+index 4169c2a..d2618e5 100644
 --- a/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/second.rs
 +++ b/snarkvm-algorithms/src/snark/varuna/ahp/prover/round_functions/second.rs
 @@ -30,7 +30,7 @@ use crate::{
@@ -3413,7 +3426,32 @@ index 4169c2a..c150ff7 100644
                      )
                  });
              }
-@@ -162,3 +229,22 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+@@ -144,17 +211,21 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
+         let poly_time = timing_span!("Computing polynomial", %label).entered();
+ 
+         let evals = EvaluationsOnDomain::from_vec_and_domain(evaluations, constraint_domain);
+-        let poly = evals.interpolate_with_pc_by_ref(&circuit.ifft_precomputation);
++        // [z-stack] Only the debug round-trip needs the original evaluations.
++        #[cfg(debug_assertions)]
++        let original = evals.evaluations.clone();
++        let poly = evals.interpolate_with_pc(&circuit.ifft_precomputation);
+ 
++        #[cfg(debug_assertions)]
+         debug_assert!(
+             poly.evaluate_over_domain_by_ref(constraint_domain)
+                 .evaluations
+                 .into_iter()
+-                .zip(&evals.evaluations)
++                .zip(&original)
+                 .all(|(z, e)| *e == z),
+             "Label: {label}\n1: {:#?}\n2: {:#?}",
+             poly.evaluate_over_domain_by_ref(constraint_domain).evaluations,
+-            &evals.evaluations,
++            &original,
+         );
+ 
+         drop(poly_time);
+@@ -162,3 +233,22 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
          poly
      }
  }

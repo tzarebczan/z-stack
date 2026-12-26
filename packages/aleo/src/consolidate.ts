@@ -13,8 +13,10 @@ import { USDCX_PROGRAMS } from "./usdcx-programs";
 /** Default cap on records combined in one automatic transfer or consolidation run. */
 export const DEFAULT_MAX_JOIN_RECORDS = 16;
 const MIN_JOIN_BATCH = 2;
-/** Default max records per local join tx: `join` (2) and pinned `aj_usdcx_stablecoin_2_10.aleo/join_3..join_5` (all exp <= 18, < 900 MiB). */
+/** Browser and unknown local provers: stay on the smaller wrapper circuits (exponent <= 18). */
 export const LOCAL_MAX_JOIN_BATCH = 5;
+/** Largest native batch within setup exponent 19. */
+export const NATIVE_MAX_JOIN_BATCH = 9;
 /** Provable delegated proving supports `aj_usdcx_stablecoin_2_10.aleo/join_3..join_10`. */
 export const DELEGATED_MAX_JOIN_BATCH = 10;
 
@@ -29,15 +31,14 @@ const DEFAULT_STATE_PATH_ATTEMPTS = 6;
 const DEFAULT_STATE_PATH_BACKOFF_MS = 1_000;
 const MAX_STATE_PATH_BACKOFF_MS = 5_000;
 
+export type UsdcxJoinStrategy = "balanced" | "economy" | "fastest";
+
 export interface PlanUsdcxTransferOptions {
-  /** Local proving defaults to `maxBatchSize = 5` (bare `usdcx_stablecoin.aleo/join` for 2 records,
-   * pinned `aj_usdcx_stablecoin_2_10.aleo/join_3..join_5` for 3..5 records — all exp <= 18 and < 900 MiB);
-   * Provable delegated proving defaults to `maxBatchSize = 10` (`aj_usdcx_stablecoin_2_10.aleo/join_3..join_10`). */
-  readonly local?: boolean;
-  /** Optional override for the maximum records combined per join tx (`2`..`10`). Defaults to `5`
-   * for local proving (when `aj_usdcx_stablecoin_2_10.aleo` is pinned, falling back to `2` for custom
-   * `localPrograms` that omit it) and `10` for delegated proving. Values `> 5` with `local: true`
-   * require the corresponding `join_N` functions to be pinned in `localPrograms` (`local.programs`). */
+  /** `true` means browser or unknown prover. Native SDK provers automatically select `"native"` during execution. */
+  readonly local?: boolean | "native";
+  /** Default: balanced. Economy minimizes base fees; fastest minimizes sequential confirmations. */
+  readonly joinStrategy?: UsdcxJoinStrategy;
+  /** Optional batch ceiling. Defaults to 5 on web, 9 on native, 10 delegated. Local calls require pins. */
   readonly maxBatchSize?: number;
   /** Pinned local programs (`local.programs`). Defaults to {@link USDCX_PROGRAMS}. */
   readonly localPrograms?: Readonly<Record<string, AleoProgramPin>>;
@@ -70,8 +71,10 @@ export interface UsdcxTransferPlan {
   readonly joinCount: number;
   /** Number of reduction rounds before the final transfer (`0` when `joinCount === 0`). */
   readonly rounds: number;
-  /** Maximum records combined per join tx (`2` for local, `10` for Provable delegated). */
+  /** Resolved batch ceiling, not necessarily the size of any scheduled join. */
   readonly maxBatchSize: number;
+  /** Estimated mainnet join base fees only, excluding the payment, priority fees and safety margins. */
+  readonly joinBaseFeeMicrocredits: bigint;
   /** Ordered join steps that reduce `records` down to 1 covering record. */
   readonly steps: readonly UsdcxJoinStepPlan[];
 }
@@ -138,7 +141,7 @@ export function dedupeUsdcxRecords(
 
 /** Validates and resolves `maxBatchSize`, verifying required `aj_usdcx_stablecoin_2_10.aleo/join_N` pins for local proving. */
 export function resolveJoinMaxBatchSize(options: {
-  local?: boolean;
+  local?: boolean | "native";
   maxBatchSize?: number;
   autojoinProgram?: string;
   localPrograms?: Readonly<Record<string, AleoProgramPin>>;
@@ -149,7 +152,8 @@ export function resolveJoinMaxBatchSize(options: {
 
   let defaultLocalBatch = MIN_JOIN_BATCH;
   if (pinnedAutojoinFns) {
-    for (let n = MIN_JOIN_BATCH + 1; n <= LOCAL_MAX_JOIN_BATCH; n++) {
+    const limit = options.local === "native" ? NATIVE_MAX_JOIN_BATCH : LOCAL_MAX_JOIN_BATCH;
+    for (let n = MIN_JOIN_BATCH + 1; n <= limit; n++) {
       if (Object.hasOwn(pinnedAutojoinFns, `join_${n}`)) {
         defaultLocalBatch = n;
       } else {
@@ -171,6 +175,12 @@ export function resolveJoinMaxBatchSize(options: {
       `maxBatchSize must be an integer between ${MIN_JOIN_BATCH} and ${DELEGATED_MAX_JOIN_BATCH}`,
     );
   }
+  if (options.local && maxBatchSize > NATIVE_MAX_JOIN_BATCH) {
+    throw new AleoError("invalid_configuration", undefined, "join_10 exceeds the local setup");
+  }
+  if (options.local === true && maxBatchSize > LOCAL_MAX_JOIN_BATCH && !options.localPrograms) {
+    throw new AleoError("invalid_configuration", undefined, "The browser batch limit is 5");
+  }
   if (options.local && maxBatchSize > MIN_JOIN_BATCH) {
     if (!pinnedAutojoinFns || !Object.hasOwn(pinnedAutojoinFns, `join_${maxBatchSize}`)) {
       throw new AleoError(
@@ -183,56 +193,67 @@ export function resolveJoinMaxBatchSize(options: {
   return maxBatchSize;
 }
 
+// USDCx base fees in microcredits from mainnet execution quotes, not signing limits or balance reserves.
+// https://docs.aleo.org/build/common-uses/record_autojoin#cost-table (bare join for two).
+const BASE_FEES = [0, 0, 2123, 3842, 4806, 6658, 9069, 11851, 15006, 18531, 22433];
+// A policy tradeoff, not a network charge: accept ~one bare join's premium to avoid a confirmation.
+const CONFIRMATION_WEIGHT = 2_000;
+
+/** A k-input join removes k-1 records. Find the cheapest way to remove exactly count-1, not a greedy prefix. */
+function joinSizes(count: number, limit: number, strategy: UsdcxJoinStrategy): number[] {
+  if (strategy !== "balanced" && strategy !== "economy" && strategy !== "fastest") {
+    throw new AleoError("invalid_configuration", undefined, "Unknown USDCx join strategy");
+  }
+  const best = [{ cost: 0, joins: 0, size: 0 }];
+  for (let remove = 1; remove < count; remove++) {
+    let chosen = { cost: Infinity, joins: Infinity, size: 0 };
+    for (let size = 2; size <= Math.min(remove + 1, limit); size++) {
+      const rest = best[remove - (size - 1)]!;
+      const cost = rest.cost + BASE_FEES[size]! + (strategy === "balanced" ? CONFIRMATION_WEIGHT : 0);
+      const joins = rest.joins + 1;
+      const better = strategy === "fastest"
+        ? joins < chosen.joins || (joins === chosen.joins && cost < chosen.cost)
+        : cost < chosen.cost || (cost === chosen.cost && joins < chosen.joins);
+      if (better) chosen = { cost, joins, size };
+    }
+    best.push(chosen);
+  }
+  const sizes: number[] = [];
+  for (let left = count - 1; left > 0;) {
+    const size = best[left]!.size;
+    sizes.push(size);
+    left -= size - 1;
+  }
+  return sizes.sort((a, b) => b - a);
+}
+
 /** Pure helper building the ordered join schedule reducing `records` down to 1 record. */
 export function buildJoinSchedule(
   records: readonly AleoUsdcxTokenRecord[],
-  options: {
-    local?: boolean;
-    maxBatchSize?: number;
-    usdcxProgram?: string;
-    autojoinProgram?: string;
-    localPrograms?: Readonly<Record<string, AleoProgramPin>>;
-  } = {},
+  options: Omit<PlanUsdcxTransferOptions, "maxJoinRecords" | "excludeRecordKeys"> = {},
 ): {
   readonly joinCount: number;
   readonly rounds: number;
   readonly maxBatchSize: number;
+  readonly joinBaseFeeMicrocredits: bigint;
   readonly steps: readonly UsdcxJoinStepPlan[];
 } {
   const usdcxProgram = options.usdcxProgram ?? ALEO_MAINNET.usdcxProgram;
   const autojoinProgram = options.autojoinProgram ?? ALEO_MAINNET.usdcxAutojoinProgram;
-  const maxBatchSize = resolveJoinMaxBatchSize({
-    local: options.local,
-    maxBatchSize: options.maxBatchSize,
-    autojoinProgram,
-    localPrograms: options.localPrograms,
-  });
-
-  if (records.length <= 1) {
-    return { joinCount: 0, rounds: 0, maxBatchSize, steps: [] };
-  }
-
+  const maxBatchSize = resolveJoinMaxBatchSize(options);
+  const sizes = joinSizes(records.length, maxBatchSize, options.joinStrategy ?? "balanced");
   const steps: UsdcxJoinStepPlan[] = [];
   let pool: Array<string | null> = records.map((r) => usdcxRecordKey(r));
   let round = 0;
-  let stepIndex = 0;
-
   while (pool.length > 1) {
     round += 1;
     const nextPool: Array<string | null> = [];
     let cursor = 0;
-    while (cursor < pool.length) {
-      const remaining = pool.length - cursor;
-      if (remaining === 1) {
-        // Carry one straggler directly to the next round without an unnecessary tx.
-        nextPool.push(pool[cursor]!);
-        cursor += 1;
-        continue;
-      }
-      const batchSize = Math.min(maxBatchSize, remaining);
+    while (steps.length < sizes.length) {
+      const batchSize = sizes[steps.length]!;
+      if (cursor + batchSize > pool.length) break;
       const batchKeys = pool.slice(cursor, cursor + batchSize);
       cursor += batchSize;
-      stepIndex += 1;
       const useBareJoin = batchSize === 2;
       const programName = useBareJoin ? usdcxProgram : autojoinProgram;
       const functionName = useBareJoin ? "join" : `join_${batchSize}`;
@@ -248,7 +269,7 @@ export function buildJoinSchedule(
         }
       }
       steps.push({
-        stepIndex,
+        stepIndex: steps.length + 1,
         round,
         programName,
         functionName,
@@ -257,10 +278,11 @@ export function buildJoinSchedule(
       });
       nextPool.push(null);
     }
-    pool = nextPool;
+    pool = nextPool.concat(pool.slice(cursor));
   }
 
-  return { joinCount: steps.length, rounds: round, maxBatchSize, steps };
+  const joinBaseFeeMicrocredits = steps.reduce((sum, step) => sum + BigInt(BASE_FEES[step.recordCount]!), 0n);
+  return { joinCount: steps.length, rounds: round, maxBatchSize, joinBaseFeeMicrocredits, steps };
 }
 
 type SubsetOutcome =
@@ -320,9 +342,7 @@ function selectMinimalSubset(
  * - When a single record covers `amount`, picks the smallest covering record (`joinCount: 0`).
  * - Otherwise picks the minimal-count subset (tightening the final record to minimize excess),
  *   capped at `maxJoinRecords` (default `16`).
- * - Local proving always schedules bare `usdcx_stablecoin.aleo/join` (2 records/tx); Provable
- *   delegated proving schedules `aj_usdcx_stablecoin_2_10.aleo/join_3..join_10` (and bare `join`
- *   for 2 records).
+ * - Every route uses the bare two-record join and pinned wrappers for larger local batches.
  */
 export function planUsdcxTransfer(
   records: readonly AleoUsdcxTokenRecord[],
@@ -337,12 +357,7 @@ export function planUsdcxTransfer(
     throw new AleoError("invalid_configuration", undefined, "maxJoinRecords must be an integer >= 2");
   }
   // Validate batch config up front even if a single record covers amount.
-  resolveJoinMaxBatchSize({
-    local: options.local,
-    maxBatchSize: options.maxBatchSize,
-    autojoinProgram: options.autojoinProgram,
-    localPrograms: options.localPrograms,
-  });
+  resolveJoinMaxBatchSize(options);
 
   const uniqueRecords = dedupeUsdcxRecords(records);
   const excluded = new Set(options.excludeRecordKeys ?? []);

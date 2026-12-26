@@ -211,17 +211,21 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
         let poly_time = timing_span!("Computing polynomial", %label).entered();
 
         let evals = EvaluationsOnDomain::from_vec_and_domain(evaluations, constraint_domain);
-        let poly = evals.interpolate_with_pc_by_ref(&circuit.ifft_precomputation);
+        // [z-stack] Only the debug round-trip needs the original evaluations.
+        #[cfg(debug_assertions)]
+        let original = evals.evaluations.clone();
+        let poly = evals.interpolate_with_pc(&circuit.ifft_precomputation);
 
+        #[cfg(debug_assertions)]
         debug_assert!(
             poly.evaluate_over_domain_by_ref(constraint_domain)
                 .evaluations
                 .into_iter()
-                .zip(&evals.evaluations)
+                .zip(&original)
                 .all(|(z, e)| *e == z),
             "Label: {label}\n1: {:#?}\n2: {:#?}",
             poly.evaluate_over_domain_by_ref(constraint_domain).evaluations,
-            &evals.evaluations,
+            &original,
         );
 
         drop(poly_time);

@@ -23,8 +23,8 @@
 //! The method needs the top limb of the modulus to be below `2^63 - 1`, as the Rust bodies do.
 //! Every routine returns its result in `[0, 2p)`; the caller reduces it.
 //!
-//! The crate compiles this module only when the target enables `adx` and `bmi2`, for example
-//! with `-C target-cpu=broadwell` or newer. Otherwise the field types run their Rust bodies.
+//! [z-stack] Only call these routines via `adx_or!`, which checks for both instructions at runtime.
+//! On unsupported machines the field types use their Rust implementations.
 
 #![allow(unsafe_code)]
 

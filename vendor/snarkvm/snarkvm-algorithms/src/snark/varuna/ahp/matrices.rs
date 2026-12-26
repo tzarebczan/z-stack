@@ -247,14 +247,23 @@ pub(crate) fn domain_elements_in_parallel<F: PrimeField>(domain: &EvaluationDoma
     elements
 }
 
+/// [z-stack] Reindex the column domain once for all three matrices, not once per matrix.
+pub(crate) fn matrix_columns<F: PrimeField>(
+    variable_domain: &EvaluationDomain<F>,
+    input_domain: &EvaluationDomain<F>,
+) -> Result<Vec<F>> {
+    let columns = domain_elements_in_parallel(variable_domain);
+    (0..columns.len())
+        .map(|idx| variable_domain.reindex_by_subdomain(input_domain, idx).map(|mapped| columns[mapped]))
+        .collect()
+}
+
 /// [z-stack] What [`matrix_evals`] returns, but for `row_col`, without a copy of that and with every thread at work.
 pub(crate) fn matrix_evals_in_parallel<F: PrimeField>(
     matrix: &Matrix<F>,
     non_zero_domain: &EvaluationDomain<F>,
-    variable_domain: &EvaluationDomain<F>,
-    input_domain: &EvaluationDomain<F>,
     rows: &[F],
-    columns: &[F],
+    reindexed_columns: &[F],
 ) -> Result<MatrixEvals<F>> {
     /// Rows, columns and values that a task fills in. Rows have two or three entries on average.
     const CHUNK: usize = 1 << 11;
@@ -283,10 +292,6 @@ pub(crate) fn matrix_evals_in_parallel<F: PrimeField>(
     let vectorized = false;
 
     let _total_entries: usize = tasks.iter().map(|t| t.2.len()).sum();
-    // [z-stack] Pre-map `columns` by subdomain index once (O(|C|)) so the O(|K|) scatter loop does zero integer divisions.
-    let reindexed_columns: Vec<F> = (0..variable_domain.size())
-        .map(|idx| variable_domain.reindex_by_subdomain(input_domain, idx).map(|mapped| columns[mapped]))
-        .collect::<Result<Vec<_>>>()?;
     cfg_into_iter!(tasks).try_for_each(|(rows, entries, row, col, val)| {
         let mut k = 0;
         for (entries, &r) in entries.iter().zip(rows) {
@@ -523,9 +528,8 @@ mod tests {
             let parallel = matrix_evals_in_parallel(
                 &matrix,
                 &interpolation_domain,
-                &constraint_domain,
-                &variable_domain,
-                &input_domain,
+                &constraint_domain_elements,
+                &matrix_columns(&variable_domain, &input_domain).unwrap(),
             )
             .unwrap();
             assert!(parallel.row == evals.row && parallel.col == evals.col);

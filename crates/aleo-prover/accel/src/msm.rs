@@ -48,7 +48,7 @@ pub(crate) fn store<K: Kernel>(x: &K::V, y: &K::V) -> [Pt; 2] {
 }
 
 /// Runtime memory-mode flag: when `true` (iOS / <=4 GB phones / <=1 GiB WASM memory), uses 1-slot base cache
-/// (64 MiB cap) and sequential outer windows (~5 MiB scratch). When `false` (plenty of RAM), keeps both SRS
+/// (64 MiB cap) and bounded batches of windows. When `false` (plenty of RAM), keeps both SRS
 /// base arrays cached (2 slots) and runs outer windows in parallel for maximum throughput.
 static LOW_MEMORY: AtomicBool = AtomicBool::new(false);
 
@@ -127,19 +127,20 @@ fn load_bases<K: Kernel>(bases: &[G1Affine]) -> Option<(Arc<Vec<Pt>>, usize)> {
         *BASE_CACHE.lock().unwrap_or_else(|p| p.into_inner()) = [const { None }; 2];
     }
 
-    let converted: Vec<Pt> = bases
-        .par_iter()
-        .with_min_len(1024)
-        .map(|p| {
-            if p.is_zero() {
-                return None;
-            }
-            let v = K::load_mont(&raw(&p.to_x_coordinate()), &raw(&p.to_y_coordinate()));
-            let mut point = EMPTY;
-            K::store(&v, &mut point.x, &mut point.y);
-            Some(point)
-        })
-        .collect::<Option<Vec<Pt>>>()?;
+    // Convert two bases per SIMD operation directly into the final allocation.
+    // Collecting Option<Pt> through Rayon otherwise needs a second full-size buffer.
+    let mut converted = vec![EMPTY; len];
+    converted.par_chunks_mut(2).with_min_len(512).zip_eq(bases.par_chunks(2)).try_for_each(|(dst, pair)| {
+        let a = &pair[0];
+        let b = pair.last().unwrap();
+        if a.is_zero() || b.is_zero() {
+            return None;
+        }
+        let x = K::load_mont(&raw(&a.to_x_coordinate()), &raw(&b.to_x_coordinate()));
+        let y = K::load_mont(&raw(&a.to_y_coordinate()), &raw(&b.to_y_coordinate()));
+        dst.copy_from_slice(&store::<K>(&x, &y)[..dst.len()]);
+        Some(())
+    })?;
     let arc = Arc::new(converted);
 
     if len >= MIN_CACHE {
@@ -154,13 +155,8 @@ fn load_bases<K: Kernel>(bases: &[G1Affine]) -> Option<(Arc<Vec<Pt>>, usize)> {
                 .or_else(|| guard.iter().position(|s| s.is_none()))
                 .unwrap_or(1)
         };
-        guard[target] = Some(BaseSlot {
-            choice: K::CHOICE,
-            from,
-            len,
-            samples: sample_points(bases),
-            points: Arc::clone(&arc),
-        });
+        guard[target] =
+            Some(BaseSlot { choice: K::CHOICE, from, len, samples: sample_points(bases), points: Arc::clone(&arc) });
     }
     Some((arc, 0))
 }
@@ -306,6 +302,7 @@ fn add_all<K: Kernel, S: Source<K> + ?Sized>(
     src: &S,
     jobs: &[(u32, u32, u32)],
     out: &mut [Pt],
+    offset: usize,
     prefix: &mut Vec<K::V>,
     delta: &mut Vec<K::V>,
 ) -> bool {
@@ -335,8 +332,8 @@ fn add_all<K: Kernel, S: Source<K> + ?Sized>(
             let x3 = K::norm(&K::sub(&K::sub(&K::sqr(&l), &x1), &x2));
             let y3 = K::norm(&K::sub(&K::mul(&K::sub(&x1, &x3), &l), &y1));
             let [a, b] = store::<K>(&x3, &y3);
-            out[q.2 as usize] = b;
-            out[p.2 as usize] = a;
+            out[q.2 as usize - offset] = b;
+            out[p.2 as usize - offset] = a;
         }
     }
     true
@@ -354,7 +351,7 @@ fn sum_buckets<K: Kernel>(
     let mut counts = counts.to_vec();
     let src = Selected { bases, index };
     at_least(cur, plan.next(&mut counts));
-    if !add_all::<K, _>(&src, &plan.jobs, cur, prefix, delta) {
+    if !add_all::<K, _>(&src, &plan.jobs, cur, 0, prefix, delta) {
         return None;
     }
     for &(from, to) in &plan.lone {
@@ -369,7 +366,7 @@ fn sum_buckets<K: Kernel>(
     }
     while counts.iter().any(|&c| c > 1) {
         at_least(next, plan.next(&mut counts));
-        if !add_all::<K, _>(&cur[..], &plan.jobs, next, prefix, delta) {
+        if !add_all::<K, _>(&cur[..], &plan.jobs, next, 0, prefix, delta) {
             return None;
         }
         for &(from, to) in &plan.lone {
@@ -387,25 +384,26 @@ fn sum_buckets<K: Kernel>(
     Some(())
 }
 
-/// Runs `add_all` in parallel chunks when there are enough independent jobs to keep multiple cores busy.
-/// SAFETY invariant required from caller: every job in `jobs` writes to a distinct index in `out`.
+/// Destinations are strictly increasing, so even sparse jobs can split the output safely.
 fn add_all_par<K: Kernel>(src: &[Pt], jobs: &[(u32, u32, u32)], out: &mut [Pt]) -> bool {
     if jobs.len() < 2 * BATCH {
-        return Scratch::<K>::with(|s| add_all::<K, _>(src, jobs, out, &mut s.prefix, &mut s.delta));
+        return Scratch::<K>::with(|s| add_all::<K, _>(src, jobs, out, 0, &mut s.prefix, &mut s.delta));
     }
     let chunk_size = (jobs.len() / 8).clamp(BATCH, 2048);
-    let out_ptr = out.as_mut_ptr() as usize;
-    let out_len = out.len();
-    jobs.par_chunks(chunk_size)
-        .map(|chunk| {
-            // SAFETY: each job in `jobs` writes to a distinct `to` index in `0..out_len`.
-            let out_slice = unsafe { core::slice::from_raw_parts_mut(out_ptr as *mut Pt, out_len) };
-            Scratch::<K>::with(|s| add_all::<K, _>(src, chunk, out_slice, &mut s.prefix, &mut s.delta))
-        })
-        .reduce(|| true, |a, b| a && b)
+    let mut tasks = Vec::with_capacity(jobs.len().div_ceil(chunk_size));
+    let mut rest = out;
+    let mut offset = 0;
+    for chunk in jobs.chunks(chunk_size) {
+        let end = chunk.last().unwrap().2 as usize + 1;
+        let (dst, tail) = rest.split_at_mut(end - offset);
+        tasks.push((chunk, dst, offset));
+        rest = tail;
+        offset = end;
+    }
+    tasks.into_par_iter().all(|(chunk, dst, offset)| {
+        Scratch::<K>::with(|s| add_all::<K, _>(src, chunk, dst, offset, &mut s.prefix, &mut s.delta))
+    })
 }
-
-/// The sum of `(k + 1) * buckets[k]` over the buckets that hold a point. The number of buckets is a power of two.
 
 /// Converts raw snarkVM radix-2^384 affine coordinates `(x, y)` (where `(0, 0)` marks empty) into a kernel `Pt` array
 /// and `full` bitmap for [`weigh`]. Runs two points per SIMD lane.
@@ -426,8 +424,12 @@ pub(crate) fn convert_packed<K: Kernel>(raw_pts: &[([u64; 6], [u64; 6])]) -> (Ve
                 let x = K::load_mont(&a.0, &b.0);
                 let y = K::load_mont(&a.1, &b.1);
                 let [pa, pb] = store::<K>(&x, &y);
-                if a_ok { pts[i] = pa; }
-                if b_ok { pts[i + 1] = pb; }
+                if a_ok {
+                    pts[i] = pa;
+                }
+                if b_ok {
+                    pts[i + 1] = pb;
+                }
             }
             i += 2;
         } else {
@@ -443,24 +445,29 @@ pub(crate) fn convert_packed<K: Kernel>(raw_pts: &[([u64; 6], [u64; 6])]) -> (Ve
     (pts, full)
 }
 
+/// The sum of `(k + 1) * buckets[k]` over the buckets that hold a point. The number of buckets is a power of two.
 pub(crate) fn weigh<K: Kernel>(buckets: Vec<Pt>, full: Vec<bool>) -> Option<G1Projective> {
     // Level by level, halve the weights: sum w * C[w] = 2 * sum w * (C[2w] + C[2w + 1]) + sum C[2w + 1].
     let m = buckets.len();
     let levels = m.trailing_zeros() as usize;
-    // Each level's odd entries, summed later in shared batches.
-    let mut odd: Vec<Vec<Pt>> = vec![vec![]; levels + 1];
-    odd[levels].extend(full[m - 1].then_some(buckets[m - 1]));
+    // Store the odd points in level order. There are at most m/2 + m/4 + ... + 1
+    // of them plus the weight-m point. Avoid growing and concatenating one Vec per level.
+    let mut odd = Vec::with_capacity(m);
+    let mut counts = Vec::with_capacity(levels + 1);
+    let top = full[m - 1].then_some(buckets[m - 1]);
     // C[w] is bucket w - 1; the last bucket has weight m, one at the top level.
     let mut cur: Vec<Option<u32>> = (0..m).map(|w| (w > 0 && full[w - 1]).then(|| w as u32 - 1)).collect();
     let mut pts = buckets;
-    for level in 0..levels {
+    let mut jobs = Vec::with_capacity(m / 2);
+    for _ in 0..levels {
+        let begin = odd.len();
         let half = cur.len() / 2;
         let mut out = vec![EMPTY; half];
-        let mut jobs = vec![];
+        jobs.clear();
         let mut next = vec![None; half];
         for w in 0..half {
             if let Some(i) = cur[2 * w + 1] {
-                odd[level].push(pts[i as usize]);
+                odd.push(pts[i as usize]);
             }
             // Weight zero from here on.
             if w == 0 {
@@ -481,12 +488,14 @@ pub(crate) fn weigh<K: Kernel>(buckets: Vec<Pt>, full: Vec<bool>) -> Option<G1Pr
         if !add_all_par::<K>(&pts[..], &jobs, &mut out) {
             return None;
         }
+        counts.push((odd.len() - begin) as u32);
         pts = out;
         cur = next;
     }
-    let mut counts: Vec<u32> = odd.iter().map(|o| o.len() as u32).collect();
-    let mut cur: Vec<Pt> = odd.concat();
-    let mut plan = Plan::default();
+    counts.push(u32::from(top.is_some()));
+    odd.extend(top);
+    let mut cur = odd;
+    let mut plan = Plan { jobs, lone: Vec::new() };
     while counts.iter().any(|&c| c > 1) {
         let mut next = vec![EMPTY; plan.next(&mut counts)];
         if !add_all_par::<K>(&cur[..], &plan.jobs, &mut next) {
@@ -689,23 +698,7 @@ pub fn msm<K: Kernel>(bases: &[G1Affine], scalars: &[BigInteger256]) -> Option<G
         let rest: Vec<G1Projective> = if n_gpu < layout.len() {
             let (loaded, off) = load_bases::<K>(bases)?;
             let pts = &loaded[off..off + bases.len()];
-            let r = if is_low_memory() {
-                let mut out = Vec::with_capacity(layout.len() - n_gpu);
-                let indices: Vec<usize> = (n_gpu..layout.len()).collect();
-                for chunk in indices.chunks(4) {
-                    let part: Vec<_> = chunk
-                        .par_iter()
-                        .map(|&w| window::<K>(pts, &sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx)))
-                        .collect();
-                    out.extend(part);
-                }
-                out
-            } else {
-                (n_gpu..layout.len())
-                    .into_par_iter()
-                    .map(|w| window::<K>(pts, &sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx)))
-                    .collect()
-            };
+            let r = cpu_windows::<K>(pts, &recoded, &layout, n_gpu);
             points = Some((loaded, off));
             r
         } else {
@@ -738,25 +731,7 @@ pub fn msm<K: Kernel>(bases: &[G1Affine], scalars: &[BigInteger256]) -> Option<G
     let recoded = recode_layout(scalars, &layout);
     let (points, off) = load_bases::<K>(bases)?;
     let pts = &points[off..off + bases.len()];
-    // In low-memory mode, process windows in parallel chunks of 4 (~20 MiB transient scratch vs ~90 MiB
-    // for all 18 windows at once), keeping threads saturated while staying well under 1 GiB.
-    let sums: Vec<G1Projective> = if is_low_memory() {
-        let mut out = Vec::with_capacity(layout.len());
-        let indices: Vec<usize> = (0..layout.len()).collect();
-        for chunk in indices.chunks(4) {
-            let part: Vec<_> = chunk
-                .par_iter()
-                .map(|&w| window::<K>(pts, &sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx)))
-                .collect();
-            out.extend(part);
-        }
-        out
-    } else {
-        (0..layout.len())
-            .into_par_iter()
-            .map(|w| window::<K>(pts, &sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx)))
-            .collect()
-    };
+    let sums = cpu_windows::<K>(pts, &recoded, &layout, 0);
     let mut total = sums[last_idx];
     for w in (0..last_idx).rev() {
         for _ in 0..layout[w].1 {
@@ -765,4 +740,36 @@ pub fn msm<K: Kernel>(bases: &[G1Affine], scalars: &[BigInteger256]) -> Option<G
         total += sums[w];
     }
     Some(total)
+}
+
+/// Keep the four-window bound for the largest commitments. For smaller ones,
+/// spend the same scratch budget on more independent windows, with fewer barriers.
+fn cpu_windows<K: Kernel>(
+    pts: &[Pt],
+    recoded: &[[u64; 4]],
+    layout: &[(usize, usize)],
+    start: usize,
+) -> Vec<G1Projective> {
+    let batch = if is_low_memory() {
+        match pts.len() {
+            0..=65_536 => 16,
+            65_537..=131_072 => 8,
+            _ => 4,
+        }
+    } else {
+        layout.len()
+    };
+    let mut out = Vec::with_capacity(layout.len() - start);
+    for first in (start..layout.len()).step_by(batch) {
+        let end = (first + batch).min(layout.len());
+        let part: Vec<_> = (first..end)
+            .into_par_iter()
+            .map(|w| {
+                let (bit, width) = layout[w];
+                window::<K>(pts, &sort_window_at(recoded, bit, width, w + 1 == layout.len()))
+            })
+            .collect();
+        out.extend(part);
+    }
+    out
 }
