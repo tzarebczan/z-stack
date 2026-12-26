@@ -3,7 +3,7 @@ import {
   type AleoDerivedAccount,
   type AleoDeriveOptions,
 } from "./account";
-import type { ConsolidateUsdcxResult, UsdcxJoinStepHooks } from "./consolidate";
+import type { ConsolidateUsdcxResult, UsdcxJoinStepHooks, UsdcxJoinStrategy } from "./consolidate";
 import type { AleoLocalProving } from "./local";
 import { ALEO_MAINNET, freezeAleoNetwork, type AleoNetworkConfig } from "./network";
 import { AleoRpcClient, type AleoTransactionStatus, type FetchLike } from "./rpc";
@@ -71,6 +71,7 @@ export interface AleoWallet {
     autoConsolidate?: boolean;
     maxJoinRecords?: number;
     maxBatchSize?: number;
+    joinStrategy?: UsdcxJoinStrategy;
     records?: readonly AleoUsdcxTokenRecord[];
     excludeRecordKeys?: readonly string[];
     onRecordSelected?: (recordKey: string) => void;
@@ -115,6 +116,7 @@ export interface AleoWallet {
     excludeRecordKeys?: readonly string[];
     maxRecords?: number;
     maxBatchSize?: number;
+    joinStrategy?: UsdcxJoinStrategy;
     useFeeMaster?: boolean;
     local?: AleoLocalProving;
     signal?: AbortSignal;
@@ -291,6 +293,7 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
           autoConsolidate: params.autoConsolidate,
           maxJoinRecords: params.maxJoinRecords,
           maxBatchSize: params.maxBatchSize,
+          joinStrategy: params.joinStrategy,
           records: params.records,
           scanner: spends && !params.records ? scannerFor(account, sdk, params.onScannerRegistered) : undefined,
           excludeRecordKeys: params.excludeRecordKeys,
@@ -360,6 +363,7 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
           excludeRecordKeys: params.excludeRecordKeys,
           maxRecords: params.maxRecords,
           maxBatchSize: params.maxBatchSize,
+          joinStrategy: params.joinStrategy,
           useFeeMaster: params.useFeeMaster,
           local: params.local,
           signal: params.signal,

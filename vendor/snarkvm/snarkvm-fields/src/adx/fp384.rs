@@ -177,7 +177,7 @@ macro_rules! reduce {
 #[inline(always)]
 pub(crate) fn mul(a: &[u64; 6], b: &[u64; 6], modulus: &[u64; 7]) -> [u64; 6] {
     let (t0, t1, t2, t3, t4, t5): (u64, u64, u64, u64, u64, u64);
-    // SAFETY: the crate compiles this module only when the target enables `adx` and `bmi2`, which
+    // SAFETY: `adx_or!` checks for both `adx` and `bmi2` before calling this code, which
     // `adcx`, `adox` and `mulx` need. The asm reads 6 limbs through `a` and `b` and 7 through
     // `modulus`, as their types guarantee, and writes no memory.
     unsafe {
@@ -222,7 +222,7 @@ pub(crate) fn mul(a: &[u64; 6], b: &[u64; 6], modulus: &[u64; 7]) -> [u64; 6] {
 pub(crate) fn square(a: &[u64; 6], modulus: &[u64; 7]) -> [u64; 6] {
     let (t0, t1, t2, t3, t4, t5): (u64, u64, u64, u64, u64, u64);
     let mut buf = core::mem::MaybeUninit::<[u64; 12]>::uninit();
-    // SAFETY: the crate compiles this module only when the target enables `adx` and `bmi2`, which
+    // SAFETY: `adx_or!` checks for both `adx` and `bmi2` before calling this code, which
     // `adcx`, `adox` and `mulx` need. The asm reads 6 limbs through `a` and 7 through `modulus`, as
     // their types guarantee, and reads and writes only limbs 1 to 11 of `buf`, which it writes
     // before it reads them.
@@ -390,7 +390,7 @@ pub(crate) fn square(a: &[u64; 6], modulus: &[u64; 7]) -> [u64; 6] {
 #[inline(always)]
 pub(crate) fn sum_of_products_2(a: &[[u64; 6]; 2], b: &[[u64; 6]; 2], modulus: &[u64; 7]) -> [u64; 6] {
     let (t0, t1, t2, t3, t4, t5): (u64, u64, u64, u64, u64, u64);
-    // SAFETY: the crate compiles this module only when the target enables `adx` and `bmi2`, which
+    // SAFETY: `adx_or!` checks for both `adx` and `bmi2` before calling this code, which
     // `adcx`, `adox` and `mulx` need. The asm reads 12 limbs through `a` and `b` and 7 through
     // `modulus`, as their types guarantee, and writes no memory.
     unsafe {
@@ -441,7 +441,7 @@ pub(crate) fn sum_of_products_2(a: &[[u64; 6]; 2], b: &[[u64; 6]; 2], modulus: &
 #[inline(always)]
 pub(crate) fn sum_of_products_3(a: &[[u64; 6]; 3], b: &[[u64; 6]; 3], modulus: &[u64; 7]) -> [u64; 6] {
     let (t0, t1, t2, t3, t4, t5): (u64, u64, u64, u64, u64, u64);
-    // SAFETY: the crate compiles this module only when the target enables `adx` and `bmi2`, which
+    // SAFETY: `adx_or!` checks for both `adx` and `bmi2` before calling this code, which
     // `adcx`, `adox` and `mulx` need. The asm reads 18 limbs through `a` and `b` and 7 through
     // `modulus`, as their types guarantee, and writes no memory.
     unsafe {

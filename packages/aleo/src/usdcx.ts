@@ -9,6 +9,8 @@ import {
   waitForUsdcxJoinOutput,
   type ConsolidateUsdcxResult,
   type UsdcxJoinStepHooks,
+  type UsdcxJoinStepPlan,
+  type UsdcxJoinStrategy,
   type UsdcxTransferStepProgress,
 } from "./consolidate";
 import { AleoError } from "./errors";
@@ -458,7 +460,8 @@ async function runConsolidationChain(options: {
   rpc: AleoRpcClient;
   account: AleoDerivedAccount;
   records: readonly AleoUsdcxTokenRecord[];
-  maxBatchSize: number;
+  steps: readonly UsdcxJoinStepPlan[];
+  finalFunction?: string;
   totalSteps: number;
   useFeeMaster?: boolean;
   local?: AleoLocalProving;
@@ -476,7 +479,7 @@ async function runConsolidationChain(options: {
     sdk,
     rpc,
     account,
-    maxBatchSize,
+    steps,
     totalSteps,
     useFeeMaster,
     local,
@@ -486,7 +489,6 @@ async function runConsolidationChain(options: {
     onJoinStep,
     onProgress,
   } = options;
-  const network = rpc.network;
   const checkCancelled = () => {
     if (signal?.aborted || maySubmit?.() === false) throw new AleoError("cancelled");
   };
@@ -502,23 +504,24 @@ async function runConsolidationChain(options: {
 
   let pool: AleoUsdcxTokenRecord[] = [...options.records];
   const transactionIds: string[] = [];
-  let stepIndex = 0;
-
-  while (pool.length > 1) {
-    const nextPool: AleoUsdcxTokenRecord[] = [];
-    let cursor = 0;
-    while (cursor < pool.length) {
-      const remaining = pool.length - cursor;
-      if (remaining === 1) {
-        nextPool.push(pool[cursor]!);
-        cursor += 1;
-        continue;
-      }
+  let nextPool: AleoUsdcxTokenRecord[] = [];
+  let cursor = 0;
+  let round = 1;
+  // Do not let an idle timeout evict setup and proving keys between dependent transactions.
+  const release = local?.prover.keep();
+  try {
+    for (const planned of steps) {
       checkCancelled();
-      const batchSize = Math.min(maxBatchSize, remaining);
+      if (planned.round !== round) {
+        pool = nextPool.concat(pool.slice(cursor));
+        nextPool = [];
+        cursor = 0;
+        round = planned.round;
+      }
+      const { stepIndex, recordCount: batchSize, programName, functionName } = planned;
       const batch = pool.slice(cursor, cursor + batchSize);
       cursor += batchSize;
-      stepIndex += 1;
+      if (batch.length !== batchSize) throw new AleoError("invalid_configuration", undefined, "Invalid join plan");
 
       const step: UsdcxTransferStepProgress = {
         kind: "consolidate",
@@ -528,9 +531,6 @@ async function runConsolidationChain(options: {
       };
       const recordKeys = batch.map((r) => usdcxRecordKey(r));
       const combinedAmount = batch.reduce((sum, r) => sum + r.amount, 0n);
-      const useBareJoin = batchSize === 2;
-      const programName = useBareJoin ? network.usdcxProgram : network.usdcxAutojoinProgram;
-      const functionName = useBareJoin ? USDCX_FUNCTIONS.join : `join_${batchSize}`;
 
       let signed: string | undefined;
       const txId = await executeProgram({
@@ -574,6 +574,18 @@ async function runConsolidationChain(options: {
 
       checkCancelled();
       emitProgress?.({ stage: "confirming", transactionId: txId, step });
+      // Autojoin imports the pinned token program, so the session already has the transfer's code and VK.
+      // Only synthesize public circuit keys; do not sign, look up state, or start spending pending outputs.
+      const token = rpc.network.usdcxProgram;
+      if (local && stepIndex === steps.length && options.finalFunction &&
+          (!local.programs || Object.hasOwn(local.programs[token]?.functions ?? {}, options.finalFunction))) {
+        const circuit = { program: token, function: options.finalFunction };
+        // Best effort. A cold or replaced session will prepare on demand during normal execution.
+        void Promise.resolve().then(() => {
+          checkCancelled();
+          return local.prover.prepare(circuit, { signal });
+        }).catch(() => undefined);
+      }
       const outputRecord = await waitForUsdcxJoinOutput({
         sdk,
         rpc,
@@ -599,10 +611,17 @@ async function runConsolidationChain(options: {
       });
       nextPool.push(outputRecord);
     }
-    pool = nextPool;
+    if (nextPool.length !== 1 || cursor !== pool.length) {
+      throw new AleoError("invalid_configuration", undefined, "Incomplete join plan");
+    }
+    return { record: nextPool[0]!, transactionIds };
+  } finally {
+    try {
+      release?.();
+    } catch {
+      // Cleanup must not mask a submitted transaction or its error.
+    }
   }
-
-  return { record: pool[0]!, transactionIds };
 }
 
 /**
@@ -634,8 +653,10 @@ export async function executeUsdcxTransfer(options: {
   autoConsolidate?: boolean;
   /** Maximum records combined automatically for one transfer (default `16`). */
   maxJoinRecords?: number;
-  /** Optional override for records per join tx (`2`..`10`; defaults to `2` locally, `10` on Provable). */
+  /** Optional batch ceiling. Defaults to 5 on web, 9 native, 10 delegated. */
   maxBatchSize?: number;
+  /** Defaults to balanced. Only used if consolidation is requested. */
+  joinStrategy?: UsdcxJoinStrategy;
   /** Optional pre-scanned unspent private Token records (avoids an extra scan round-trip). */
   records?: readonly AleoUsdcxTokenRecord[];
   /** Finds the records if they are not given. Defaults to a new scanner. */
@@ -742,8 +763,9 @@ export async function executeUsdcxTransfer(options: {
       }
     } else {
       const plan = planUsdcxTransfer(records, amount, {
-        local: Boolean(options.local),
+        local: options.local?.prover.native ? "native" : Boolean(options.local),
         maxBatchSize: options.maxBatchSize,
+        joinStrategy: options.joinStrategy,
         localPrograms: options.local?.programs,
         maxJoinRecords: options.maxJoinRecords,
         excludeRecordKeys: options.excludeRecordKeys,
@@ -770,7 +792,8 @@ export async function executeUsdcxTransfer(options: {
           rpc,
           account,
           records: plan.records,
-          maxBatchSize: plan.maxBatchSize,
+          steps: plan.steps,
+          finalFunction: USDCX_FUNCTIONS[mode],
           totalSteps,
           useFeeMaster: options.useFeeMaster,
           local: options.local,
@@ -836,8 +859,7 @@ export async function executeUsdcxTransfer(options: {
 
 /**
  * Consolidates multiple unspent private `Token` records (up to `maxRecords`, default `16`)
- * down to a single combined record using bare `usdcx_stablecoin.aleo/join` when proving locally
- * (2 records/tx) or `aj_usdcx_stablecoin_2_10.aleo/join_3..join_10` on Provable delegated proving.
+ * down to a single combined record using the same batch planner as automatic transfers.
  */
 export async function consolidateUsdcxRecords(options: {
   sdk: ProvableSdkModule;
@@ -849,8 +871,10 @@ export async function consolidateUsdcxRecords(options: {
   excludeRecordKeys?: readonly string[];
   /** Maximum records to consolidate in one call (default `16`). */
   maxRecords?: number;
-  /** Optional override for records per join tx (`2`..`10`; defaults to `2` locally, `10` on Provable). */
+  /** Optional batch ceiling. Defaults to 5 on web, 9 native, 10 delegated. */
   maxBatchSize?: number;
+  /** Defaults to balanced. Only used if consolidation is requested. */
+  joinStrategy?: UsdcxJoinStrategy;
   useFeeMaster?: boolean;
   local?: AleoLocalProving;
   signal?: AbortSignal;
@@ -877,7 +901,7 @@ export async function consolidateUsdcxRecords(options: {
     throw new AleoError("invalid_configuration", undefined, "maxRecords must be an integer >= 2");
   }
   const maxBatchSize = resolveJoinMaxBatchSize({
-    local: Boolean(options.local),
+    local: options.local?.prover.native ? "native" : Boolean(options.local),
     maxBatchSize: options.maxBatchSize,
     autojoinProgram: network.usdcxAutojoinProgram,
     localPrograms: options.local?.programs,
@@ -920,8 +944,9 @@ export async function consolidateUsdcxRecords(options: {
   }
 
   const schedule = buildJoinSchedule(usable, {
-    local: Boolean(options.local),
+    local: options.local?.prover.native ? "native" : Boolean(options.local),
     maxBatchSize,
+    joinStrategy: options.joinStrategy,
     usdcxProgram: network.usdcxProgram,
     autojoinProgram: network.usdcxAutojoinProgram,
     localPrograms: options.local?.programs,
@@ -943,7 +968,7 @@ export async function consolidateUsdcxRecords(options: {
     rpc,
     account,
     records: usable,
-    maxBatchSize: schedule.maxBatchSize,
+    steps: schedule.steps,
     totalSteps: schedule.joinCount,
     useFeeMaster: options.useFeeMaster,
     local: options.local,

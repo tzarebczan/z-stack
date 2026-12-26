@@ -18,47 +18,53 @@ const BLOCK: usize = 1 << 11;
 /// Parallel chunk size for top-level butterflies.
 const PIECE: usize = 1 << 10;
 
-type Layer = Vec<Fr>;
-static TABLES: RwLock<Vec<(Fr, Arc<Vec<Layer>>)>> = RwLock::new(Vec::new());
+// [z-stack] As on wasm, share the lower-order roots between domains. Never hold the
+// lock over a Rayon join: a stolen task may itself need a table on the same worker.
+type Layer = Arc<Vec<Fr>>;
+static TABLES: RwLock<Vec<Option<(Fr, Layer)>>> = RwLock::new(Vec::new());
 
-/// Returns forward twiddle layers `layers[k]` (length `2^(k-1)`) for root `r` of order `2^log`.
-fn layers(log: usize, root: Fr) -> Arc<Vec<Layer>> {
-    {
-        let guard = TABLES.read().unwrap();
-        if let Some((_, existing)) = guard.iter().find(|(r, t)| *r == root && t.len() > log) {
-            return Arc::clone(existing);
+fn layers(log: usize, root: Fr) -> Vec<Layer> {
+    let mut roots = vec![root; log + 1];
+    for k in (0..log).rev() {
+        roots[k] = roots[k + 1].square();
+    }
+    let known: Vec<_> = {
+        let tables = TABLES.read().unwrap();
+        roots.iter().enumerate().map(|(k, r)| {
+            tables.get(k)?.as_ref().filter(|(key, _)| key == r).map(|(_, layer)| Arc::clone(layer))
+        }).collect()
+    };
+    if known.iter().all(Option::is_some) {
+        return known.into_iter().flatten().collect();
+    }
+    let mut out = Vec::with_capacity(log + 1);
+    for (k, (layer, &r)) in known.into_iter().zip(&roots).enumerate() {
+        if let Some(layer) = layer {
+            out.push(layer);
+            continue;
         }
-    }
-    let mut guard = TABLES.write().unwrap();
-    if let Some((_, existing)) = guard.iter().find(|(r, t)| *r == root && t.len() > log) {
-        return Arc::clone(existing);
-    }
-    let mut out: Vec<Layer> = vec![Vec::new(); log + 1];
-    let mut r = root;
-    for k in (1..=log).rev() {
-        let half = 1usize << (k - 1);
-        let mut tw = vec![Fr::one(); half];
-        if half >= PIECE {
-            tw.par_chunks_mut(PIECE).enumerate().for_each(|(chunk, dst)| {
-                let mut cur = r.pow([(chunk * PIECE) as u64]);
-                for slot in dst {
-                    *slot = cur;
-                    cur *= r;
-                }
-            });
-        } else {
-            let mut cur = Fr::one();
-            for slot in &mut tw {
+        let mut tw = vec![Fr::one(); (1usize << k) / 2];
+        tw.par_chunks_mut(PIECE).enumerate().for_each(|(chunk, dst)| {
+            let mut cur = r.pow([(chunk * PIECE) as u64]);
+            for slot in dst {
                 *slot = cur;
                 cur *= r;
             }
-        }
-        out[k] = tw;
-        r.square_in_place();
+        });
+        out.push(Arc::new(tw));
     }
-    let arc = Arc::new(out);
-    guard.push((root, Arc::clone(&arc)));
-    arc
+    let mut tables = TABLES.write().unwrap();
+    if tables.len() <= log {
+        tables.resize_with(log + 1, || None);
+    }
+    for (slot, (r, layer)) in tables.iter_mut().zip(roots.into_iter().zip(&mut out)) {
+        if let Some((_, existing)) = slot.as_ref().filter(|(key, _)| *key == r) {
+            *layer = Arc::clone(existing);
+        } else {
+            *slot = Some((r, Arc::clone(layer)));
+        }
+    }
+    out
 }
 
 /// Top-down radix-4 DIF butterflies (input natural order -> output bit-reversed order).
@@ -488,9 +494,9 @@ fn bit_reverse(x: &mut [Fr]) {
         return;
     }
     let ptr = x.as_mut_ptr() as usize;
-    (0..n).into_par_iter().chunks(PIECE).for_each(|range| {
+    (0..n / PIECE).into_par_iter().for_each(|chunk| {
         let p = ptr as *mut Fr;
-        for i in range {
+        for i in chunk * PIECE..(chunk + 1) * PIECE {
             let j = i.reverse_bits() >> shift;
             if i < j {
                 // SAFETY: `i < j` guarantees each pair `(i, j)` is swapped by at most one thread.

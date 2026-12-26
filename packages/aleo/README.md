@@ -83,17 +83,33 @@ multiple records, `executeUsdcxTransfer` and `wallet.transferUsdcx` throw `AleoE
 (`autoConsolidate: false`) so callers never silently broadcast unjournaled joins. Pass `autoConsolidate: true`
 (ideally with `onJoinStep` for durable journaling) to automatically join the minimal subset of records first.
 
-- **Pure planning.** `planUsdcxTransfer(records, amount, { local, maxBatchSize, localPrograms, maxJoinRecords, excludeRecordKeys })`
-  performs zero network or WASM work, deduplicates records by `usdcxRecordKey`, and returns
-  `{ records, joinCount, rounds, maxBatchSize, steps }`. Single-record coverage returns `joinCount: 0` (smallest
-  covering record). Multi-record selection picks the minimal record count and tightens the final record to minimize
-  change, capped at `maxJoinRecords` (default `16`).
-- **Hybrid batching.** Local proving defaults to `maxBatchSize: 5` (bare `usdcx_stablecoin.aleo/join` for 2 records,
-  pinned `aj_usdcx_stablecoin_2_10.aleo/join_3..join_5` for 3–5 records — all setup exponent ≤ 18 and `< 900 MiB` peak
-  RAM so iOS Safari and mobile devices stay within 1 GiB). Provable delegated proving defaults to `maxBatchSize: 10`
-  (`aj_usdcx_stablecoin_2_10.aleo/join_3..join_10`, bare `join` for 2 records) so up to 10 records combine in one
-  transaction. Passing `maxBatchSize > 5` with `local: true` is rejected unless the required `join_N` functions are
-  explicitly pinned in `local.programs`.
+```ts
+// The app opts in once. No batch picker or strategy UI is needed.
+await wallet.transferUsdcx({ mode: "private", recipient, amount, local, autoConsolidate: true, onJoinStep });
+```
+
+- **One action, not one atomic transaction.** The deployed `transfer_private` and `transfer_private_to_public`
+  each take one token record. `join` adds two amounts into a record owned by the first input's owner; the
+  `aj_usdcx_stablecoin_2_10.aleo` wrapper checks equal owners and has no recipient. A completed join remains
+  in the sender's wallet even if a later step fails. Never retry an uncertain submission as a new payment.
+- **Preview.** `planUsdcxTransfer(records, amount, { local, joinStrategy, maxBatchSize, localPrograms,
+  maxJoinRecords, excludeRecordKeys })` needs no network or WASM. For previews, `local` is `true` for web,
+  `"native"` for the native bridge and `false` for delegated. Transfer and consolidation calls infer this from
+  `local.prover`. The planner excludes pending and duplicate records, prefers the smallest covering single record,
+  otherwise picks the minimum count (default cap 16). It returns `records`, `joinCount`, `rounds`, `maxBatchSize`,
+  `steps` and `joinBaseFeeMicrocredits`. This last field models only the [mainnet join base fees](https://docs.aleo.org/build/common-uses/record_autojoin#cost-table),
+  not the final payment, fee reserve, a live quote or a custom deployment. Quotes and caps still apply at execution.
+- **Optional `joinStrategy`.** `"balanced"` (default) minimizes modeled fees plus a 2,000 microcredit weight per
+  confirmation. The weight is not charged. `"economy"` minimizes modeled fees; `"fastest"` minimizes sequential
+  join transactions, breaking ties on fees. This is a latency proxy, not a guarantee. Each k-input join removes
+  k−1 records. For ten inputs, balanced uses 4+4+4 on web (14,418 microcredits) or 6+5 on native (15,727).
+  Economy picks 4+4+4 on both. The final payment is separate. Execution follows the same ordered plan as preview.
+- **Ceilings.** `maxBatchSize` is a limit, not a requested batch size. Browser and unknown provers default to 5
+  (targeting under 1 GiB, not guaranteed); native to 9 (setup exponent 19); delegated to 10. Use a lower limit
+  for constrained devices. Custom local pin sets default to the contiguous supported range starting at 2. Local
+  proving requires a pin for each wrapper used; the bare two-record join does not require the wrapper.
+- **Reuse.** The SDK keeps the local session warm through confirmations and can prepare the final transfer's
+  public circuit keys while waiting for the last join. No parallel spending, signing or speculative submission.
 - **No scanner lag between rounds.** Each confirmed join transaction is fetched via `rpc.getConfirmedTransaction(txId)`
   and its output `Token` record is decrypted directly with `decryptJoinedUsdcxRecord` / `waitForUsdcxJoinOutput`
   (verifying owner and sum of inputs, and waiting with bounded backoff for `rpc.getStatePaths` when proving locally).

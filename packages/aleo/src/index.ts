@@ -116,6 +116,7 @@ export {
   ESTIMATED_PRIVATE_TRANSFER_FEE_MICROCREDITS,
   ESTIMATED_UNSHIELD_TRANSFER_FEE_MICROCREDITS,
   LOCAL_MAX_JOIN_BATCH,
+  NATIVE_MAX_JOIN_BATCH,
   buildJoinSchedule,
   decryptJoinedUsdcxRecord,
   dedupeUsdcxRecords,
@@ -130,6 +131,7 @@ export type {
   PlanUsdcxTransferOptions,
   UsdcxJoinStepHooks,
   UsdcxJoinStepPlan,
+  UsdcxJoinStrategy,
   UsdcxTransferPlan,
   UsdcxTransferStepProgress,
 } from "./consolidate";

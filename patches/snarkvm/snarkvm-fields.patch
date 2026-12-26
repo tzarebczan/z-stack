@@ -690,10 +690,96 @@ index 0000000..8a958e9
 +#![allow(unsafe_code)]
 +
 +pub mod fp384;
+diff --git a/snarkvm-fields/src/adx/fp256.rs b/snarkvm-fields/src/adx/fp256.rs
+index 29e48d2..c18c464 100644
+--- a/snarkvm-fields/src/adx/fp256.rs
++++ b/snarkvm-fields/src/adx/fp256.rs
+@@ -83,7 +83,7 @@ macro_rules! reduce {
+ #[inline(always)]
+ pub(crate) fn mul(a: &[u64; 4], b: &[u64; 4], q: &[u64; 5]) -> [u64; 4] {
+     let (t0, t1, t2, t3): (u64, u64, u64, u64);
+-    // SAFETY: The module compiles only with `target_feature = "adx"` and `"bmi2"`, so `mulx`,
++    // SAFETY: `adx_or!` checks for both `adx` and `bmi2` before calling this code, so `mulx`,
+     // `adcx` and `adox` exist. `b` and `q` are references to 4 and 5 limbs, and the assembly reads
+     // only `[rsi]` to `[rsi + 24]` and `[rdi]` to `[rdi + 32]`. It writes no memory and no stack.
+     unsafe {
+@@ -137,7 +137,7 @@ pub(crate) fn mul(a: &[u64; 4], b: &[u64; 4], q: &[u64; 5]) -> [u64; 4] {
+ #[inline(always)]
+ pub(crate) fn square(a: &[u64; 4], q: &[u64; 5]) -> [u64; 4] {
+     let (t0, t1, t2, t3): (u64, u64, u64, u64);
+-    // SAFETY: The module compiles only with `target_feature = "adx"` and `"bmi2"`, so `mulx`,
++    // SAFETY: `adx_or!` checks for both `adx` and `bmi2` before calling this code, so `mulx`,
+     // `adcx` and `adox` exist. `q` is a reference to 5 limbs, and the assembly reads only `[rdi]`
+     // to `[rdi + 32]`. It writes no memory and no stack.
+     unsafe {
+diff --git a/snarkvm-fields/src/adx/fp384.rs b/snarkvm-fields/src/adx/fp384.rs
+index b1f3d44..69f3f6b 100644
+--- a/snarkvm-fields/src/adx/fp384.rs
++++ b/snarkvm-fields/src/adx/fp384.rs
+@@ -177,7 +177,7 @@ macro_rules! reduce {
+ #[inline(always)]
+ pub(crate) fn mul(a: &[u64; 6], b: &[u64; 6], modulus: &[u64; 7]) -> [u64; 6] {
+     let (t0, t1, t2, t3, t4, t5): (u64, u64, u64, u64, u64, u64);
+-    // SAFETY: the crate compiles this module only when the target enables `adx` and `bmi2`, which
++    // SAFETY: `adx_or!` checks for both `adx` and `bmi2` before calling this code, which
+     // `adcx`, `adox` and `mulx` need. The asm reads 6 limbs through `a` and `b` and 7 through
+     // `modulus`, as their types guarantee, and writes no memory.
+     unsafe {
+@@ -222,7 +222,7 @@ pub(crate) fn mul(a: &[u64; 6], b: &[u64; 6], modulus: &[u64; 7]) -> [u64; 6] {
+ pub(crate) fn square(a: &[u64; 6], modulus: &[u64; 7]) -> [u64; 6] {
+     let (t0, t1, t2, t3, t4, t5): (u64, u64, u64, u64, u64, u64);
+     let mut buf = core::mem::MaybeUninit::<[u64; 12]>::uninit();
+-    // SAFETY: the crate compiles this module only when the target enables `adx` and `bmi2`, which
++    // SAFETY: `adx_or!` checks for both `adx` and `bmi2` before calling this code, which
+     // `adcx`, `adox` and `mulx` need. The asm reads 6 limbs through `a` and 7 through `modulus`, as
+     // their types guarantee, and reads and writes only limbs 1 to 11 of `buf`, which it writes
+     // before it reads them.
+@@ -390,7 +390,7 @@ pub(crate) fn square(a: &[u64; 6], modulus: &[u64; 7]) -> [u64; 6] {
+ #[inline(always)]
+ pub(crate) fn sum_of_products_2(a: &[[u64; 6]; 2], b: &[[u64; 6]; 2], modulus: &[u64; 7]) -> [u64; 6] {
+     let (t0, t1, t2, t3, t4, t5): (u64, u64, u64, u64, u64, u64);
+-    // SAFETY: the crate compiles this module only when the target enables `adx` and `bmi2`, which
++    // SAFETY: `adx_or!` checks for both `adx` and `bmi2` before calling this code, which
+     // `adcx`, `adox` and `mulx` need. The asm reads 12 limbs through `a` and `b` and 7 through
+     // `modulus`, as their types guarantee, and writes no memory.
+     unsafe {
+@@ -441,7 +441,7 @@ pub(crate) fn sum_of_products_2(a: &[[u64; 6]; 2], b: &[[u64; 6]; 2], modulus: &
+ #[inline(always)]
+ pub(crate) fn sum_of_products_3(a: &[[u64; 6]; 3], b: &[[u64; 6]; 3], modulus: &[u64; 7]) -> [u64; 6] {
+     let (t0, t1, t2, t3, t4, t5): (u64, u64, u64, u64, u64, u64);
+-    // SAFETY: the crate compiles this module only when the target enables `adx` and `bmi2`, which
++    // SAFETY: `adx_or!` checks for both `adx` and `bmi2` before calling this code, which
+     // `adcx`, `adox` and `mulx` need. The asm reads 18 limbs through `a` and `b` and 7 through
+     // `modulus`, as their types guarantee, and writes no memory.
+     unsafe {
+diff --git a/snarkvm-fields/src/adx/mod.rs b/snarkvm-fields/src/adx/mod.rs
+index 3b5d3f6..9d92236 100644
+--- a/snarkvm-fields/src/adx/mod.rs
++++ b/snarkvm-fields/src/adx/mod.rs
+@@ -23,8 +23,8 @@
+ //! The method needs the top limb of the modulus to be below `2^63 - 1`, as the Rust bodies do.
+ //! Every routine returns its result in `[0, 2p)`; the caller reduces it.
+ //!
+-//! The crate compiles this module only when the target enables `adx` and `bmi2`, for example
+-//! with `-C target-cpu=broadwell` or newer. Otherwise the field types run their Rust bodies.
++//! [z-stack] Only call these routines via `adx_or!`, which checks for both instructions at runtime.
++//! On unsupported machines the field types use their Rust implementations.
+ 
+ #![allow(unsafe_code)]
+ 
 diff --git a/snarkvm-fields/src/fp_256.rs b/snarkvm-fields/src/fp_256.rs
-index 05a63b5..da647d9 100644
+index 05a63b5..03979e5 100644
 --- a/snarkvm-fields/src/fp_256.rs
 +++ b/snarkvm-fields/src/fp_256.rs
+@@ -59,7 +59,7 @@ pub struct Fp256<P: Fp256Parameters>(pub BigInteger, #[doc(hidden)] pub PhantomD
+ 
+ impl<P: Fp256Parameters> Fp256<P> {
+     /// The limbs of the modulus, then `P::INV`, for the assembly in `crate::adx`.
+-    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64", target_feature = "adx", target_feature = "bmi2"))]
++    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+     const ADX_MODULUS: [u64; 5] = {
+         // Without this bound the assembly drops a carry.
+         assert!(P::MODULUS.0[3] < (1 << 63) - 1);
 @@ -400,6 +400,12 @@ impl<P: Fp256Parameters> Field for Fp256<P> {
  
      #[inline]
@@ -746,7 +832,7 @@ index 05a63b5..da647d9 100644
              {
                  (self.0).0 = crate::adx::fp256::mul(&(self.0).0, &(other.0).0, &Self::ADX_MODULUS);
 diff --git a/snarkvm-fields/src/fp_384.rs b/snarkvm-fields/src/fp_384.rs
-index 8f9ee84..1b44e62 100644
+index 8f9ee84..83de197 100644
 --- a/snarkvm-fields/src/fp_384.rs
 +++ b/snarkvm-fields/src/fp_384.rs
 @@ -284,6 +284,17 @@ impl<P: Fp384Parameters> Field for Fp384<P> {
@@ -874,7 +960,7 @@ index 8f9ee84..1b44e62 100644
 -    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64", target_feature = "adx", target_feature = "bmi2"))]
 +    /// The limbs of the modulus, then `P::INV`, for the assembly in `crate::adx` / `crate::aarch64`.
 +    #[cfg(any(
-+        all(target_arch = "x86_64", target_pointer_width = "64", target_feature = "adx", target_feature = "bmi2"),
++        all(target_arch = "x86_64", target_pointer_width = "64"),
 +        target_arch = "aarch64"
 +    ))]
      const ADX_MODULUS: [u64; 7] = {
@@ -897,11 +983,46 @@ index 8f9ee84..1b44e62 100644
              {
                  (self.0).0 = crate::adx::fp384::mul(&(self.0).0, &(other.0).0, &Self::ADX_MODULUS);
 diff --git a/snarkvm-fields/src/lib.rs b/snarkvm-fields/src/lib.rs
-index 5f10fe4..fae9bf1 100644
+index 5f10fe4..fc66765 100644
 --- a/snarkvm-fields/src/lib.rs
 +++ b/snarkvm-fields/src/lib.rs
-@@ -49,6 +49,14 @@ macro_rules! adx_or {
- #[cfg(all(target_arch = "x86_64", target_pointer_width = "64", target_feature = "adx", target_feature = "bmi2"))]
+@@ -22,33 +22,34 @@ extern crate thiserror;
+ #[macro_use]
+ mod macros;
+ 
+-/// Expands to `$asm` when the target can run the assembly in `adx`, and to `$scalar` otherwise.
++/// [z-stack] Portable x86-64 builds can use the same assembly as a build targeting Broadwell.
++/// Both feature checks fold to constants on targets that already require these extensions.
+ macro_rules! adx_or {
+     ($asm:expr, $scalar:expr) => {{
+-        #[cfg(all(
+-            target_arch = "x86_64",
+-            target_pointer_width = "64",
+-            target_feature = "adx",
+-            target_feature = "bmi2"
+-        ))]
+-        {
++        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
++        if std::is_x86_feature_detected!("adx") && std::is_x86_feature_detected!("bmi2") {
+             $asm
++        } else {
++            $scalar
+         }
+-        #[cfg(not(all(
+-            target_arch = "x86_64",
+-            target_pointer_width = "64",
+-            target_feature = "adx",
+-            target_feature = "bmi2"
+-        )))]
++        #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
+         {
+             $scalar
+         }
+     }};
+ }
+ 
+-#[cfg(all(target_arch = "x86_64", target_pointer_width = "64", target_feature = "adx", target_feature = "bmi2"))]
++#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
  mod adx;
  
 +/// [z-stack] Field multiplication in AArch64 assembly for Android & iOS.

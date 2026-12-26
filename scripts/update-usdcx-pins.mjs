@@ -18,8 +18,8 @@ const USDCX = "usdcx_stablecoin.aleo";
 const AUTOJOIN = "aj_usdcx_stablecoin_2_10.aleo";
 const PINNED_FUNCTIONS = {
   [USDCX]: ["transfer_public", "transfer_public_to_private", "transfer_private", "transfer_private_to_public", "join"],
-  // Up to join_5 stays at setupExponent 18 and peaks under 900 MiB on mobile WASM & native ARM64.
-  [AUTOJOIN]: ["join_3", "join_4", "join_5"],
+  // Browser default stops at 5 (exponent 18). Native supports up to 9 (19); 10 needs 20.
+  [AUTOJOIN]: ["join_3", "join_4", "join_5", "join_6", "join_7", "join_8", "join_9"],
 };
 /** Built into the prover. */
 const BUILT_IN = "credits.aleo";

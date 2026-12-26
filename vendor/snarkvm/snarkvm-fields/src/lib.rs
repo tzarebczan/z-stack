@@ -22,31 +22,24 @@ extern crate thiserror;
 #[macro_use]
 mod macros;
 
-/// Expands to `$asm` when the target can run the assembly in `adx`, and to `$scalar` otherwise.
+/// [z-stack] Portable x86-64 builds can use the same assembly as a build targeting Broadwell.
+/// Both feature checks fold to constants on targets that already require these extensions.
 macro_rules! adx_or {
     ($asm:expr, $scalar:expr) => {{
-        #[cfg(all(
-            target_arch = "x86_64",
-            target_pointer_width = "64",
-            target_feature = "adx",
-            target_feature = "bmi2"
-        ))]
-        {
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        if std::is_x86_feature_detected!("adx") && std::is_x86_feature_detected!("bmi2") {
             $asm
+        } else {
+            $scalar
         }
-        #[cfg(not(all(
-            target_arch = "x86_64",
-            target_pointer_width = "64",
-            target_feature = "adx",
-            target_feature = "bmi2"
-        )))]
+        #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
         {
             $scalar
         }
     }};
 }
 
-#[cfg(all(target_arch = "x86_64", target_pointer_width = "64", target_feature = "adx", target_feature = "bmi2"))]
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 mod adx;
 
 /// [z-stack] Field multiplication in AArch64 assembly for Android & iOS.

@@ -98,7 +98,7 @@ impl<F: PrimeField, SM: SNARKMode> AHPForR1CS<F, SM> {
             let shared_domains = if ariths.iter().any(|a| a.row.evaluations.is_empty()) {
                 Some(std::sync::Arc::new((
                     crate::snark::varuna::matrices::domain_elements_in_parallel(&state_i.constraint_domain),
-                    crate::snark::varuna::matrices::domain_elements_in_parallel(&state_i.variable_domain),
+                    crate::snark::varuna::matrices::matrix_columns(&state_i.variable_domain, &state_i.input_domain)?,
                 )))
             } else {
                 None

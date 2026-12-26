@@ -440,33 +440,18 @@ describe("planUsdcxTransfer", () => {
     assert.equal(remote2.steps[0]?.programName, "usdcx_stablecoin.aleo");
     assert.equal(remote2.steps[0]?.functionName, "join");
 
-    // 12 records on local (default batch=5): round 1 = join_5 + join_5 + join(2), round 2 = join_3 -> 4 joins, 2 rounds
+    // Carry two unspent records into the second round instead of needlessly joining them first.
     const recs12 = Array.from({ length: 12 }, (_, i) => makeRecord(i, 10n));
     const local12 = planUsdcxTransfer(recs12, 115n, { local: true });
-    assert.equal(local12.joinCount, 4);
-    assert.equal(local12.rounds, 2);
-    assert.deepEqual(
-      local12.steps.map((s) => `${s.programName}/${s.functionName}`),
-      [
-        "aj_usdcx_stablecoin_2_10.aleo/join_5",
-        "aj_usdcx_stablecoin_2_10.aleo/join_5",
-        "usdcx_stablecoin.aleo/join",
-        "aj_usdcx_stablecoin_2_10.aleo/join_3",
-      ],
-    );
-
-    // 12 records on remote: round 1 = join_10 + join (2), round 2 = join (2) -> 3 joins, 2 rounds
     const remote12 = planUsdcxTransfer(recs12, 115n, { local: false });
-    assert.equal(remote12.joinCount, 3);
-    assert.equal(remote12.rounds, 2);
-    assert.deepEqual(
-      remote12.steps.map((s) => `${s.programName}/${s.functionName}`),
-      [
-        "aj_usdcx_stablecoin_2_10.aleo/join_10",
-        "usdcx_stablecoin.aleo/join",
-        "usdcx_stablecoin.aleo/join",
-      ],
-    );
+    for (const plan of [local12, remote12]) {
+      assert.equal(plan.joinCount, 3);
+      assert.equal(plan.rounds, 2);
+      assert.deepEqual(plan.steps.map((s) => s.functionName), ["join_5", "join_5", "join_4"]);
+      assert.deepEqual(plan.steps.map((s) => s.round), [1, 1, 2]);
+      assert.deepEqual(plan.steps[1]!.inputRecordKeys, recs12.slice(5, 10).map(usdcxRecordKey));
+      assert.equal(plan.steps[2]!.inputRecordKeys, undefined);
+    }
 
     // Explicit maxBatchSize > 5 with local: true is rejected unless join_N is pinned (even for 0-join plans)
     const recs6 = Array.from({ length: 6 }, (_, i) => makeRecord(i, 10n));
@@ -540,7 +525,7 @@ describe("planUsdcxTransfer", () => {
     );
     assert.equal(
       estimatedSelfConsolidationFee(remote12.steps, "unshield"),
-      estimatedJoinStepFee(10) + 2n * estimatedJoinStepFee(2) + 6_000n,
+      2n * estimatedJoinStepFee(5) + estimatedJoinStepFee(4) + 6_000n,
     );
 
     for (const bad of [1, 11, 2.5, NaN]) {
@@ -548,6 +533,59 @@ describe("planUsdcxTransfer", () => {
         () => planUsdcxTransfer(recs5, 45n, { maxBatchSize: bad }),
         (err: unknown) => err instanceof AleoError && err.code === "invalid_configuration",
       );
+    }
+  });
+
+  it("balances ten records by backend, leaving the payment separate", () => {
+    const records = Array.from({ length: 10 }, (_, i) => makeRecord(i, 1n));
+    const sizes = (local: boolean | "native", joinStrategy?: "balanced" | "economy" | "fastest", amount = 10n) =>
+      planUsdcxTransfer(records, amount, { local, joinStrategy }).steps.map((step) => step.recordCount);
+    assert.equal(planUsdcxTransfer(records, 10n, { local: true }).joinBaseFeeMicrocredits, 14_418n);
+    assert.equal(planUsdcxTransfer(records, 10n, { local: "native" }).joinBaseFeeMicrocredits, 15_727n);
+    assert.deepEqual(sizes(true), [4, 4, 4]);
+    assert.deepEqual(sizes("native"), [6, 5]);
+    assert.deepEqual(sizes("native", "economy"), [4, 4, 4]);
+    assert.deepEqual(sizes("native", "fastest", 9n), [9]);
+    assert.deepEqual(sizes("native", "balanced", 9n), [5, 5]);
+    assert.deepEqual(sizes(false, "fastest"), [10]);
+    assert.deepEqual(sizes(false), [6, 5]);
+    for (const opts of [{ local: "native" as const, maxBatchSize: 10 }, { joinStrategy: "unknown" as never }]) {
+      assert.throws(() => planUsdcxTransfer(records, 10n, opts), (e: unknown) =>
+        e instanceof AleoError && e.code === "invalid_configuration");
+    }
+  });
+
+  it("matches exhaustive optimal costs and reduces exactly to one record under every ceiling", () => {
+    const fees = [0, 0, 2123, 3842, 4806, 6658, 9069, 11851, 15006, 18531, 22433];
+    for (const limit of [2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+      for (let n = 2; n <= 16; n++) {
+        const records = Array.from({ length: n }, (_, i) => makeRecord(i, 1n));
+        const candidates: { fee: number; count: number }[] = [];
+        function enumerate(left: number, max: number, fee = 0, count = 0) {
+          if (left === 1) candidates.push({ fee, count });
+          for (let k = 2; k <= Math.min(left, max); k++) enumerate(left - k + 1, k, fee + fees[k]!, count + 1);
+        }
+        enumerate(n, limit);
+        for (const joinStrategy of ["balanced", "economy", "fastest"] as const) {
+          const { steps } = planUsdcxTransfer(records, BigInt(n), { joinStrategy, maxBatchSize: limit });
+          const score = ({ fee, count }: { fee: number; count: number }) =>
+            fee + count * (joinStrategy === "economy" ? 0 : joinStrategy === "balanced" ? 2000 : 1_000_000);
+          const fee = steps.reduce((sum, step) => sum + fees[step.recordCount]!, 0);
+          assert.equal(score({ fee, count: steps.length }), Math.min(...candidates.map(score)));
+          let pool = n, outputs = 0, round = 1;
+          for (const step of steps) {
+            if (step.round !== round) {
+              assert.equal(step.round, ++round);
+              pool += outputs;
+              outputs = 0;
+            }
+            assert.ok(step.recordCount >= 2 && step.recordCount <= limit && step.recordCount <= pool);
+            pool -= step.recordCount;
+            outputs++;
+          }
+          assert.equal(pool + outputs, 1);
+        }
+      }
     }
   });
 
@@ -812,6 +850,34 @@ describe("confirmed-tx record decryption & waitForUsdcxJoinOutput", () => {
 });
 
 describe("executeUsdcxTransfer & consolidateUsdcxRecords", () => {
+  it("holds setup while confirming and treats speculative transfer preparation as optional", async () => {
+    const fx = makeLocalFixture();
+    let holds = 0;
+    const events: string[] = [];
+    fx.prover.keep = () => {
+      holds++;
+      return () => { holds--; };
+    };
+    fx.prover.prepare = async (circuit) => {
+      events.push(circuit === "inclusion" ? circuit : circuit.function);
+      throw new Error("cold prover");
+    };
+    const result = await executeUsdcxTransfer({
+      sdk: makeMockSdk(), rpc: fx.rpc, account: TEST_ACCOUNT, mode: "private", recipient: RECIPIENT,
+      amount: 30n, autoConsolidate: true,
+      records: [makeRecord(0, 10n), makeRecord(1, 10n), makeRecord(2, 10n)],
+      local: { prover: fx.prover, feePayer: fx.sponsorFeePayer, programs: fx.pins },
+      onJoinStep: {
+        onSubmitted: () => { assert.equal(holds, 1); events.push("submitted"); },
+        onConfirmed: () => { assert.equal(holds, 1); events.push("confirmed"); },
+      },
+    });
+    assert.equal(result.joinTransactionIds?.length, 2);
+    assert.equal(holds, 0);
+    assert.deepEqual(events, ["submitted", "confirmed", "submitted", "transfer_private", "confirmed"]);
+    assert.equal(fx.broadcasted.length, 3);
+  });
+
   it("automatically runs multi-round local bare joins (3 records -> 2 joins + 1 transfer) with per-step hooks and zero scanner rescan", async () => {
     const sdk = makeMockSdk();
     const fx = makeLocalFixture();
@@ -930,7 +996,7 @@ describe("executeUsdcxTransfer & consolidateUsdcxRecords", () => {
       );
     }
 
-    // 2. 12 records -> join_10, join, join, then transfer_private
+    // 2. 12 records -> join_5, join_5, join_4, then unshield
     {
       const calls: Array<{ programName: string; functionName: string; inputs: string[] }> = [];
       const ids = [txIdFor(20), txIdFor(21), txIdFor(22), txIdFor(23)];
@@ -957,8 +1023,8 @@ describe("executeUsdcxTransfer & consolidateUsdcxRecords", () => {
             },
           },
         });
-      setConf(ids[0]!, 100n, 1);
-      setConf(ids[1]!, 20n, 2);
+      setConf(ids[0]!, 50n, 1);
+      setConf(ids[1]!, 50n, 2);
       setConf(ids[2]!, 120n, 3);
       const records = Array.from({ length: 12 }, (_, i) => makeRecord(i, 10n));
       const res = await executeUsdcxTransfer({
@@ -974,12 +1040,15 @@ describe("executeUsdcxTransfer & consolidateUsdcxRecords", () => {
       });
       assert.deepEqual(res.joinTransactionIds, ids.slice(0, 3));
       assert.equal(res.transactionId, ids[3]);
+      assert.deepEqual(calls[0]!.inputs, records.slice(0, 5).map((r) => r.recordPlaintext));
+      assert.deepEqual(calls[1]!.inputs, records.slice(5, 10).map((r) => r.recordPlaintext));
+      assert.deepEqual(calls[2]!.inputs.slice(2), records.slice(10).map((r) => r.recordPlaintext));
       assert.deepEqual(
         calls.map((c) => `${c.programName}/${c.functionName}`),
         [
-          "aj_usdcx_stablecoin_2_10.aleo/join_10",
-          "usdcx_stablecoin.aleo/join",
-          "usdcx_stablecoin.aleo/join",
+          "aj_usdcx_stablecoin_2_10.aleo/join_5",
+          "aj_usdcx_stablecoin_2_10.aleo/join_5",
+          "aj_usdcx_stablecoin_2_10.aleo/join_4",
           "usdcx_stablecoin.aleo/transfer_private_to_public",
         ],
       );
@@ -1066,7 +1135,7 @@ describe("executeUsdcxTransfer & consolidateUsdcxRecords", () => {
     assert.equal(fx.broadcasted.length, 0);
     assert.equal(fx.authorizedCalls.length, 0);
 
-    // Delegated without FeeMaster: 10 records -> join_10 (25_000) + transfer_private (5_000) = 30_000 needed; 10_000 fails up front!
+    // Delegated without FeeMaster: reserve join_6 + join_5 + transfer before broadcasting anything.
     const calls: Array<{ programName: string; functionName: string; inputs: string[] }> = [];
     const sdkDelegated = makeMockSdk({ onProvingRequest: (r) => calls.push(r) });
     const fxDelegatedPoor = makeLocalFixture({ publicCredits: 10_000n });

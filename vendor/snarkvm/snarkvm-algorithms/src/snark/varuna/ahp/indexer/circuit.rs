@@ -187,7 +187,7 @@ impl<F: PrimeField, SM: SNARKMode> Circuit<F, SM> {
         let variable_domain = domain(info.num_public_and_private_variables)?;
         let (rows, columns) = (
             crate::snark::varuna::matrices::domain_elements_in_parallel(&constraint_domain),
-            crate::snark::varuna::matrices::domain_elements_in_parallel(&variable_domain),
+            crate::snark::varuna::matrices::matrix_columns(&variable_domain, &domain(info.num_public_inputs)?)?,
         );
         self.compute_matrix_evals_with_domains(matrix, &rows, &columns)
     }
@@ -198,19 +198,10 @@ impl<F: PrimeField, SM: SNARKMode> Circuit<F, SM> {
         &self,
         matrix: usize,
         rows: &[F],
-        columns: &[F],
+        reindexed_columns: &[F],
     ) -> Result<MatrixEvals<F>> {
-        let domain = |size| EvaluationDomain::<F>::new(size).ok_or_else(|| anyhow!("The circuit is too large"));
-        let info = &self.index_info;
         let (matrix, arith) = [(&self.a, &self.a_arith), (&self.b, &self.b_arith), (&self.c, &self.c_arith)][matrix];
-        matrix_evals_in_parallel(
-            matrix,
-            &arith.row.domain(),
-            &domain(info.num_public_and_private_variables)?,
-            &domain(info.num_public_inputs)?,
-            rows,
-            columns,
-        )
+        matrix_evals_in_parallel(matrix, &arith.row.domain(), rows, reindexed_columns)
     }
 }
 

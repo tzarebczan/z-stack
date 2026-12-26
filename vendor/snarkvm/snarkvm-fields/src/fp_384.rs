@@ -719,7 +719,7 @@ impl<P: Fp384Parameters> SubAssign<&'_ Self> for Fp384<P> {
 impl<P: Fp384Parameters> Fp384<P> {
     /// The limbs of the modulus, then `P::INV`, for the assembly in `crate::adx` / `crate::aarch64`.
     #[cfg(any(
-        all(target_arch = "x86_64", target_pointer_width = "64", target_feature = "adx", target_feature = "bmi2"),
+        all(target_arch = "x86_64", target_pointer_width = "64"),
         target_arch = "aarch64"
     ))]
     const ADX_MODULUS: [u64; 7] = {
