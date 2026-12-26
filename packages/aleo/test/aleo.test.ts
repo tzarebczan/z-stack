@@ -25,6 +25,7 @@ import {
   scanUsdcxBalanceWithViewKey,
   selectUsdcxRecord,
   usdcxRecordKey,
+  waitForUsdcxJoinOutput,
   ALEO_PROXY_NOT_FORWARDED_HEADER,
   type AleoUsdcxTokenRecord,
   type ProvableSdkModule,
@@ -682,9 +683,38 @@ describe("@z-stack/aleo RPC, records & transfers", () => {
     assert.equal(await statusOf({ status: "accepted", transaction: mine }), "confirmed");
     assert.equal(await statusOf({ status: "accepted", transaction: { ...mine, id: "at1other" } }), "pending");
     assert.equal(await statusOf({ transaction: mine }), "pending");
-    // Only the fee of a rejected transaction is left, under an ID of its own.
-    assert.equal(await statusOf({ status: "rejected", transaction: { type: "fee", id: "at1fee" } }), "rejected");
-    assert.equal(await statusOf({ status: "rejected", transaction: { type: "execute", id: "at1other" } }), "pending");
+    assert.equal(await statusOf({ status: "rejected", transaction: mine }), "rejected");
+    assert.equal(await statusOf({ status: "rejected", transaction: { type: "fee", id: "at1mine" } }), "rejected");
+  });
+
+  it("keeps unbound or malformed rejections pending even when waiting for a join", async () => {
+    const transactionId = "at1mine";
+    const sdk = createMockSdk();
+    for (const answer of [
+      { status: "rejected", transaction: { type: "fee" } },
+      { status: "rejected", transaction: { type: "fee", id: "at1fee" } },
+      { status: "rejected", transaction: { type: "execute", id: "at1other" } },
+      { status: "rejected", transaction: { type: "fee", id: [transactionId] } },
+      { status: "rejected", transaction: { id: transactionId, type: ["fee"] } },
+      { status: ["rejected"], transaction: { type: "fee", id: transactionId } },
+      { status: "rejected", transaction: null },
+    ]) {
+      const rpc = new AleoRpcClient({ fetch: async () => Response.json(answer) });
+      assert.equal(await rpc.getConfirmedTransaction(transactionId), null);
+      assert.deepEqual(await rpc.getTransactionStatus(transactionId), { transactionId, status: "pending" });
+      await assert.rejects(
+        waitForUsdcxJoinOutput({
+          sdk,
+          rpc,
+          transactionId,
+          viewKey: "AViewKey1mockviewkey",
+          expectedOwner: VALID_ALEO_ADDRESS,
+          expectedAmount: 50n,
+          timeoutMs: 0,
+        }),
+        { code: "submission_unknown", transactionId },
+      );
+    }
   });
 
   it("asks again when a busy server says when, and gives up on one that never answers", async (t) => {

@@ -46,7 +46,9 @@ await executeUsdcxTransfer({ ...transfer, local: { prover, feePayer: { kind: "se
   turn out to be unwanted.
 - **Signing.** The prover's worker also signs the transfer, and the fee if the sender pays it, so it receives the private
   key: let the page's CSP keep scripts to its own origin, and abort `signal` when the wallet locks. The SDK would do it on the page's own thread, and block that for seconds the first time. A prover with its own
-  `createWorker`, such as one in an app, leaves the signing to the SDK.
+  `createWorker`, such as one in an app, leaves the signing to the SDK. Its program reads use the RPC client's
+  transport. Each SDK authorization has a 30-second deadline. Aborting `signal` stops the reads and the wait for
+  signing; a late signature cannot proceed to proving or submission.
 - **Programs.** A node could pass off a program that reveals what USDCx keeps private, so only the deployments in
   `USDCX_PROGRAMS` are accepted, and anything else fails with `unsupported_program`. When USDCx is upgraded, run
   `node scripts/update-usdcx-pins.mjs --save=directory`, review the sources and release a new version. The prover is for

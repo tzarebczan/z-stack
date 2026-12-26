@@ -9,6 +9,7 @@ export interface ProvableAccountInstance {
   privateKey(): { to_string(): string; free?(): void };
   viewKey(): { to_string(): string; free?(): void };
   address(): { to_string(): string; free?(): void };
+  destroy?(): void;
   free?(): void;
 }
 
@@ -42,6 +43,7 @@ export interface ProvableRecordCiphertextStatic {
 }
 
 export interface ProvableProgramManagerInstance {
+  readonly networkClient?: { headers?: Record<string, string>; ctx?: Record<string, string> };
   setAccount(account: ProvableAccountInstance): void;
   provingRequest(options: {
     programName: string;
@@ -159,6 +161,7 @@ export interface ProvableSdkModule {
     host?: string,
     keyProvider?: unknown,
     recordProvider?: unknown,
+    networkClientOptions?: { transport?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> },
   ) => ProvableProgramManagerInstance;
   AleoNetworkClient: new (
     host: string,
