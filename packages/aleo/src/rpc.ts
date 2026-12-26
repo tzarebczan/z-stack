@@ -511,24 +511,31 @@ export class AleoRpcClient {
         return null;
       }
       const record = confirmed as Record<string, unknown>;
-      const statusStr = String(record.status ?? "").toLowerCase();
-      const transaction = (record.transaction ?? {}) as {
+      if (typeof record.status !== "string") return null;
+      const status = record.status.toLowerCase();
+      if (status !== "accepted" && status !== "rejected") return null;
+      const transaction = record.transaction as {
         id?: unknown;
         type?: unknown;
         execution?: { transitions?: unknown };
-      };
-      const matches = transaction.id === transactionId;
+      } | null;
+      // snarkVM can record a rejection under a separate fee ID. Provable's ConfirmedTransactionJSON
+      // has no original ID field; recovering it requires the rejected payload and fee transition.
+      // Until we can verify that binding, a different fee ID must stay pending, even on this URL.
+      if (!transactionId.trim() || transaction?.id !== transactionId) return null;
+      if (
+        transaction.type !== "execute" &&
+        transaction.type !== "deploy" &&
+        !(status === "rejected" && transaction.type === "fee")
+      ) {
+        return null;
+      }
       const heightRaw =
         record.block_height ??
         (record.finalize as Record<string, unknown> | undefined)?.block_height;
       const blockHeight = typeof heightRaw === "number" ? heightRaw : undefined;
-      // A rejected transaction leaves only its fee in the block, as a transaction with an ID of its own.
-      if (statusStr === "rejected" && (matches || transaction.type === "fee")) {
+      if (status === "rejected") {
         return { transactionId, status: "rejected", blockHeight, transitions: [] };
-      }
-      // Anything else, such as an answer about another transaction, settles nothing.
-      if (statusStr !== "accepted" || !matches) {
-        return null;
       }
       const rawTransitions = Array.isArray(transaction.execution?.transitions)
         ? transaction.execution.transitions
