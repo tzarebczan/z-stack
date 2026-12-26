@@ -24,8 +24,8 @@ from [`vendor/snarkvm`](../../vendor/snarkvm/README.md).
 - **Vectorized arithmetic.** With relaxed SIMD (`relaxed` build), field elements use 51-bit limbs in doubles multiplied
   with fused multiply-adds. Not every engine fuses, so `calibrate()` tests for it and otherwise picks the integer kernel, which is
   all the `simd` build has. The browser converts setup points two at a time into the base cache. In low-memory
-  mode it processes up to 16 windows per batch for commitments of at most 65,536 points, eight up to 131,072 points
-  and four above that. This bounds the number of live index arrays without serializing small commitments.
+  mode it splits larger commitments into blocks of at most 65,536 points and processes up to 16 CPU windows
+  per batch. This bounds the base cache and live index arrays without serializing small commitments.
 - **Native arithmetic.** On x86-64, the same binary uses snarkVM's assembly when the CPU supports both ADX and
   BMI2, and the portable Rust code otherwise. ARM64 has a separate implementation. Native transforms reuse the
   smaller layers of roots across domain sizes. All platforms compute the column order once per circuit for the
@@ -33,7 +33,7 @@ from [`vendor/snarkvm`](../../vendor/snarkvm/README.md).
 - **Threads** for everything that splits: witness commitments, transforms and sumcheck rounds.
 - **GPU.** Sums of curve points take well over half of a proof. With WebGPU and threads, the GPU adds points into buckets
   and reduces them for some of the windows while the threads do the rest, and how many follows from the speed of both. It
-  keeps the points it was sent, up to 192 MB of them, or 64 MB on phones and small GPUs. `tryGpu()` first compares its
+  caches up to 192 MiB of points, 64 MiB on small GPUs, or 24 MiB on mobile and low-RAM devices. `tryGpu()` first compares its
   sums with the threads' and measures. A GPU that is wrong, or saves less than a tenth, is not used.
 - **Memory.** Large polynomials are computed when needed and dropped, and large jobs run one after the other. Low-memory
   mode limits concurrency and keeps fewer intermediates. A browser's linear memory excludes GPU and JavaScript

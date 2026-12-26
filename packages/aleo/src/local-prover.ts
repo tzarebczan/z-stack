@@ -9,6 +9,7 @@ import {
   type AleoProofRequest,
   type AleoProverProgress,
   type AleoProverSetup,
+  type CompiledProver,
   type ProverCall,
   type ProverManifest,
   type ProverMessage,
@@ -155,6 +156,7 @@ interface Job {
 interface Session {
   worker: Worker;
   lowMemory?: boolean;
+  compiled?: CompiledProver;
   /** Calls run one at a time, and wait here, so that one that is cancelled never starts. */
   queue: Job[];
   running?: { id: number; job: Job };
@@ -323,7 +325,10 @@ export function createAleoLocalProver(options: AleoLocalProverOptions): AleoLoca
         if (data.fatal) return end(created, failure);
         job.reject(failure);
       } else {
-        if (job.message.call === "start") created.lowMemory = (data.result as AleoProverSetup | null)?.lowMemory;
+        if (job.message.call === "start") {
+          created.lowMemory = (data.result as AleoProverSetup | null)?.lowMemory;
+          if (signs && created.lowMemory) created.compiled = data.compiled;
+        }
         job.done?.(created);
         job.resolve(data.result as never);
       }
@@ -341,6 +346,7 @@ export function createAleoLocalProver(options: AleoLocalProverOptions): AleoLoca
           assetsUrl: options.assetsUrl,
           setupUrl: options.setupUrl,
           setupExponent: created.setupExponent,
+          ...(old?.compiled && { compiled: old.compiled }),
           threads,
           gpu,
         },

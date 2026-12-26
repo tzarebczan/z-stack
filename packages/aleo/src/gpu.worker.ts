@@ -104,7 +104,8 @@ const UNIFORM = 64;
 const STORAGE = 128;
 
 const CACHE = 192 << 20;
-const MOBILE_CACHE = 112 << 20;
+// Four 65,536-point low-memory upload blocks (96 bytes per point).
+const MOBILE_CACHE = 24 << 20;
 const SMALL_CACHE = 64 << 20;
 const SMALL_BINDING = 128 << 20;
 const BUCKET_BYTES = BUCKET_WORDS * 4;
@@ -164,10 +165,10 @@ class Gpu {
     const mobile =
       scope.navigator.userAgentData?.mobile ?? /Android|iPhone|iPad|iPod|Mobile/i.test(scope.navigator.userAgent ?? "");
     const budget =
-      device.limits.maxStorageBufferBindingSize <= SMALL_BINDING || (scope.navigator.deviceMemory ?? 8) <= 4
-        ? SMALL_CACHE
-        : mobile
-          ? MOBILE_CACHE
+      mobile || (scope.navigator.deviceMemory ?? 8) <= 4
+        ? MOBILE_CACHE
+        : device.limits.maxStorageBufferBindingSize <= SMALL_BINDING
+          ? SMALL_CACHE
           : CACHE;
     return new Gpu(device, bucketPipeline, normPrefixPipeline, normInvertPipeline, normFinishPipeline, adapterKey, budget);
   }
@@ -238,22 +239,23 @@ class Gpu {
       basesBuf = cached;
     }
 
-    const indexBuf = this.buffer("index", Math.max(indexBytes, 4), STORAGE | COPY_DST);
-    if (indexBytes > 0) device.queue.writeBuffer(indexBuf, 0, bytes(INDEX, indexBytes));
-
-    const tasksBuf = this.buffer("tasks", Math.max(taskCount * 16, 16), STORAGE | COPY_DST);
-    if (taskCount > 0) device.queue.writeBuffer(tasksBuf, 0, bytes(TASKS, taskCount * 16));
-
     const bucketBytes = Math.max(bucketSlots, 1) * BUCKET_BYTES;
     const outBytes = Math.max(bucketSlots, 1) * POINT_BYTES;
     const normChunks = Math.max(1, Math.ceil(bucketSlots / NORM_BATCH));
-    const prefBytes = (Math.max(bucketSlots, 1) + normChunks) * 48;
+    const prefBytes = Math.max(bucketSlots, 1) * 48;
     const caccBytes = normChunks * 48;
 
+    // Only the first pass reads indices and tasks. Subsequent passes overwrite
+    // those buffers with output and prefix data, respectively. Keep the pass
+    // boundaries: binding one buffer for both roles within a pass is invalid.
+    const indexBuf = this.buffer("index/out", Math.max(indexBytes, outBytes), STORAGE | COPY_SRC | COPY_DST);
+    const tasksBuf = this.buffer("tasks/prefix", Math.max(taskCount * 16, prefBytes), STORAGE | COPY_DST);
+    if (indexBytes > 0) device.queue.writeBuffer(indexBuf, 0, bytes(INDEX, indexBytes));
+    if (taskCount > 0) device.queue.writeBuffer(tasksBuf, 0, bytes(TASKS, taskCount * 16));
+    const outBuf = indexBuf;
+    const prefBuf = tasksBuf;
     const bucketsBuf = this.buffer("buckets", bucketBytes, STORAGE | COPY_DST);
-    const prefBuf = this.buffer("prefix", prefBytes, STORAGE);
     const caccBuf = this.buffer("cacc", caccBytes, STORAGE);
-    const outBuf = this.buffer("out", outBytes, STORAGE | COPY_SRC);
     const statusBuf = this.buffer("status", 4, STORAGE | COPY_SRC | COPY_DST);
     const resultBuf = this.buffer("result", outBytes + 4, MAP_READ | COPY_DST);
     const rangeBuf = this.buffer("range", 16, UNIFORM | COPY_DST);

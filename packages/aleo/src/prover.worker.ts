@@ -7,6 +7,7 @@ import {
   type AleoProofQuote,
   type AleoProverProgress,
   type AleoProverSetup,
+  type CompiledProver,
   type ProverCall,
   type ProverManifest,
   type ProverMessage,
@@ -40,7 +41,7 @@ interface WasmProver {
 }
 
 interface WasmModule {
-  default(options: { module_or_path: Promise<Response>; memory?: WebAssembly.Memory }): Promise<unknown>;
+  default(options: { module_or_path: Promise<Response> | WebAssembly.Module; memory?: WebAssembly.Memory }): Promise<unknown>;
   /** Only in the builds with threads. */
   initThreadPool?(threads: number): Promise<void>;
   calibrate(): string;
@@ -76,6 +77,7 @@ const scope = globalThis as unknown as {
 };
 
 let prover: WasmProver | undefined;
+let compiled: CompiledProver | undefined;
 /** Adds the files for larger circuits. */
 let setUp: ((exponent: number, report: (progress: AleoProverProgress) => void) => Promise<void>) | undefined;
 /** Runs the GPU's share, and holds its memory. */
@@ -220,9 +222,29 @@ async function start(options: ProverStart, report: (progress: AleoProverProgress
   const wasm = (await import(/* @vite-ignore */ /* webpackIgnore: true */ `${directory}/aleo_prover.js`)) as WasmModule;
   const reserved = single ? undefined : reserveMemory(manifest.initialPages[build]);
   const memory = reserved?.memory;
-  const binary = fetch(`${directory}/aleo_prover_bg.wasm`, { redirect: "error" });
-  await wasm.default({ module_or_path: binary, memory });
   const lowMemory = shouldUseLowMemory(reserved?.maxPages);
+  const url = `${directory}/aleo_prover_bg.wasm`;
+  const sha256 = manifest.files?.[build + "/aleo_prover_bg.wasm"];
+  if (lowMemory && !single && sha256 && /^[0-9a-f]{64}$/.test(sha256)) {
+    // A fresh manifest must still select exactly the same code. Bind the first
+    // compile to its advertised digest, then share only the immutable module
+    // with the next worker. Each instance still gets a new heap and Rayon pool.
+    const previous = options.compiled;
+    if (previous?.url === url && previous.sha256 === sha256) {
+      compiled = previous;
+    } else {
+      const digest = btoa(sha256.replace(/../g, (byte) => String.fromCharCode(parseInt(byte, 16))));
+      const response = await fetch(url, { redirect: "error", integrity: "sha256-" + digest });
+      if (!response.ok) throw new Error("The prover's binary is unavailable");
+      const module = response.headers.get("Content-Type") === "application/wasm" && WebAssembly.compileStreaming
+        ? await WebAssembly.compileStreaming(response)
+        : await WebAssembly.compile(await response.arrayBuffer());
+      compiled = { url, sha256, module };
+    }
+    await wasm.default({ module_or_path: compiled.module, memory });
+  } else {
+    await wasm.default({ module_or_path: fetch(url, { redirect: "error" }), memory });
+  }
   wasm.setLowMemory?.(lowMemory);
   // Overlap spawning the Rayon worker pool with creating the prover and loading/verifying the 91 MB setup files.
   const poolReady = single
@@ -526,7 +548,17 @@ scope.onmessage = ({ data }) => {
   const report = (progress: AleoProverProgress) => scope.postMessage({ id: data.id, progress });
   queue = queue.then(async () => {
     try {
-      scope.postMessage({ id: data.id, result: await run(data, report) });
+      const result = await run(data, report);
+      if (data.call === "start" && compiled) {
+        try {
+          scope.postMessage({ id: data.id, result, compiled });
+        } catch {
+          // A browser that can't clone modules can still start the next worker from its URL.
+          scope.postMessage({ id: data.id, result });
+        }
+      } else {
+        scope.postMessage({ id: data.id, result });
+      }
     } catch (error) {
       // A call that Rust refuses throws a plain error. A trap, or memory that ran out, does not.
       const fatal = error instanceof WebAssembly.RuntimeError || error instanceof RangeError;

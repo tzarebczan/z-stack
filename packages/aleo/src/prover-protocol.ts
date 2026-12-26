@@ -8,6 +8,7 @@ export interface ProverManifest {
   /** Pages of 64 KB each build with threads starts with. */
   readonly initialPages: Readonly<Record<"relaxed" | "simd", number>>;
   readonly setup: readonly SetupFile[];
+  readonly files?: Readonly<Record<string, string>>;
 }
 
 export interface SetupFile {
@@ -67,7 +68,15 @@ export interface AleoProverProgress {
   readonly gpuWindows?: number;
 }
 
+/** Only the built-in browser worker reuses compiled code, never an instance or its memory. */
+export interface CompiledProver {
+  readonly url: string;
+  readonly sha256: string;
+  readonly module: WebAssembly.Module;
+}
+
 export interface ProverStart {
+  readonly compiled?: CompiledProver;
   readonly assetsUrl: string;
   readonly setupUrl: string;
   /** See `AleoWarmUpOptions`. */
@@ -115,6 +124,6 @@ export interface ProverResults {
 
 export type ProverMessage =
   | { readonly id: number; readonly progress: AleoProverProgress }
-  | { readonly id: number; readonly result: unknown }
+  | { readonly id: number; readonly result: unknown; readonly compiled?: CompiledProver }
   /** After a fatal error the worker cannot be used any more. */
   | { readonly id: number; readonly error: string; readonly fatal: boolean };

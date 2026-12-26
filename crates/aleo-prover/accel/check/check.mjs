@@ -21,6 +21,8 @@ for (const [kernel, name] of kernels.entries()) {
   wasm.check_powers();
   wasm.check_fr_ops();
   for (const [count, kind] of [[256, 0], [257, 0], [1000, 0], [1000, 2], [5000, 1], [20000, 0]]) wasm.check_msm(count, kind);
+  // Low-memory path: exact block, single-point tail, and multiple blocks with sparse terms.
+  for (const [count, kind] of [[65536, 0], [65537, 0], [131333, 1]]) wasm.check_msm(count, kind);
   wasm.check_identity();
   console.log(`${name}: all checks passed`);
   if (!process.argv.includes("--times")) continue;
