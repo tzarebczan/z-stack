@@ -145,6 +145,8 @@ export async function executeLocalProgram(options: {
   spendsRecords: boolean;
   local: AleoLocalProving;
   signal?: AbortSignal;
+  /** The inner transfer can be prepared before building the wrapper's witness. */
+  burn?: { token: string; afterJoins: boolean };
   /** Optional internal hook capturing the signed transaction JSON right after proving. */
   onProved?: (transaction: string) => void;
   beforeSubmit?: UsdcxBeforeSubmit;
@@ -185,6 +187,7 @@ export async function executeLocalProgram(options: {
     // Keys can take a while to download, so that starts first.
     const warm = prover.warmUp({
       setupExponent: exponent,
+      ...(options.burn?.afterJoins && !prover.native && { reclaimMemory: true }),
       signal: ending.signal,
       onProgress(progress) {
         if (progress.stage === "downloading") onProgress({ ...progress, stage: "downloading" });
@@ -197,7 +200,21 @@ export async function executeLocalProgram(options: {
     const { programs, verifyingKeys } = await pinnedPrograms(rpc, programName, pins, signal);
     checkCancelled();
 
-    const loaded = warm.then(() => prover.load([...programs.values()], verifyingKeys, { signal }));
+    const loaded = warm.then(async ({ lowMemory }) => {
+      await prover.load([...programs.values()], verifyingKeys, { signal });
+      if (!lowMemory || prover.native || !options.burn) return;
+      // Prepare the inner transfer before its wrapper, then inclusion. This avoids synthesizing keys
+      // alongside live witness data, and leaves smaller reusable holes in the linear heap.
+      for (const circuit of [
+        { program: "credits.aleo", function: "fee_public" },
+        { program: options.burn.token, function: "transfer_private_to_public" },
+        { program: programName, function: functionName },
+        "inclusion",
+      ] as const) {
+        checkCancelled();
+        await prover.prepare(circuit, { signal });
+      }
+    });
     loaded.catch(() => undefined);
     const sign = prover.authorize
       ? async (call: AleoCircuit & { inputs: string[] }) => {

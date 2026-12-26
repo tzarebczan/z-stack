@@ -530,6 +530,36 @@ describe("the prover's worker", () => {
     local.dispose();
   });
 
+  it("reclaims only an idle low-memory heap, replaying public pins but not private calls", async () => {
+    for (const lowMemory of [true, false, undefined]) {
+      const local = create(({ call }) => call === "quote" ? undefined : { result: { threads: 2, gpu: false, lowMemory } });
+      const release = local.keep();
+      const program = { source: "program a.aleo;", edition: 1 };
+      await local.load([program], ["vk"]);
+      const old = FakeWorker.all[0]!;
+      const quoted = local.quote("signed", 1);
+      await local.warmUp({ reclaimMemory: true });
+      assert.equal(old.terminated, false);
+      assert.equal(old.calls.at(-1)!.call, "quote");
+      old.onmessage!({ data: { id: old.calls.at(-1)!.id, result: {} } });
+      await quoted;
+      await assert.rejects(local.warmUp({ reclaimMemory: true, signal: AbortSignal.abort() }), failsWith("cancelled"));
+      await local.warmUp();
+      assert.equal(old.terminated, false);
+      await local.warmUp({ reclaimMemory: true });
+      await local.load([program], ["vk"]);
+      assert.equal(old.terminated, !!lowMemory);
+      assert.equal(FakeWorker.all.length, lowMemory ? 2 : 1);
+      if (lowMemory) {
+        const fresh = FakeWorker.all[1]!;
+        assert.deepEqual(fresh.calls.map(({ call }) => call), ["start", "load"]);
+        assert.deepEqual(fresh.calls[1], { id: fresh.calls[1]!.id, call: "load", programs: [program], verifyingKeys: ["vk"] });
+      }
+      release();
+      local.dispose();
+    }
+  });
+
   it("fetches the files for larger circuits only when they are needed", async () => {
     const local = create(() => ({ result: "done" }));
     await local.warmUp({ setupExponent: 16 });

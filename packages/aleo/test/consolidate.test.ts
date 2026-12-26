@@ -1510,6 +1510,38 @@ describe("private USDCx Circle withdrawals", () => {
     assert.equal(fx.broadcasted.length, 2);
   });
 
+  it("prepares the nested transfer before the wrapper on constrained browsers only", async () => {
+    for (const native of [false, true]) {
+      const fx = makeLocalFixture();
+      const prepared: string[] = [];
+      const reclaimed: boolean[] = [];
+      Object.assign(fx.prover, { native });
+      fx.prover.warmUp = async (opts) => {
+        reclaimed.push(!!opts?.reclaimMemory);
+        return { threads: 7, gpu: false, lowMemory: true };
+      };
+      fx.prover.prepare = async (circuit) => {
+        prepared.push(circuit === "inclusion" ? circuit : `${circuit.program}/${circuit.function}`);
+      };
+      await withdrawUsdcx(request(fx));
+      assert.deepEqual(reclaimed, [false, !native]);
+      assert.deepEqual(prepared, native ? [] : [
+        "credits.aleo/fee_public", "usdcx_stablecoin.aleo/transfer_private_to_public",
+        "shielded_usdcx_wrapper.aleo/private_burn", "inclusion",
+      ]);
+    }
+  });
+
+  it("stops before authorizing the burn if preparation is cancelled after a confirmed join", async () => {
+    const fx = makeLocalFixture();
+    const controller = new AbortController();
+    fx.prover.warmUp = async () => ({ threads: 7, gpu: false, lowMemory: true });
+    fx.prover.prepare = async () => controller.abort();
+    await assert.rejects(withdrawUsdcx({ ...request(fx), signal: controller.signal }), error("cancelled"));
+    assert.deepEqual(fx.authorizedCalls.map(c => c.function), ["join"]);
+    assert.equal(fx.broadcasted.length, 1);
+  });
+
   it("routes a single covering record through the wallet to Arc without joins or delegated proving", async () => {
     const fx = makeLocalFixture();
     const wallet = createAleoWallet({ fetch: fx.fetchFn, loadSdk: async () => makeMockSdk(),

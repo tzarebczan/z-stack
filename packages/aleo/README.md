@@ -131,6 +131,11 @@ It requires local proving, the reviewed mainnet programs and an explicit destina
 or `"arc"` (26). These numbers are **not** EVM chain IDs. No delegated fallback, separate public transfer to the
 sender or new program deployment is needed.
 
+After confirmed joins, a low-memory browser can restart an idle worker before the burn. This releases the
+join heap and reloads public setup files (normally cached; they may download again if not). The prover
+prepares the nested transfer before the wrapper and inclusion. It never interrupts another caller's proof.
+Native and high-memory workers keep their session. This is a memory optimization, not a hard heap limit.
+
 ```ts
 import { getUsdcxWithdrawalLimits, parseUsdcx } from "@z-stack/aleo";
 

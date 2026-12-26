@@ -222,7 +222,8 @@ async function start(options: ProverStart, report: (progress: AleoProverProgress
   const memory = reserved?.memory;
   const binary = fetch(`${directory}/aleo_prover_bg.wasm`, { redirect: "error" });
   await wasm.default({ module_or_path: binary, memory });
-  wasm.setLowMemory?.(shouldUseLowMemory(reserved?.maxPages));
+  const lowMemory = shouldUseLowMemory(reserved?.maxPages);
+  wasm.setLowMemory?.(lowMemory);
   // Overlap spawning the Rayon worker pool with creating the prover and loading/verifying the 91 MB setup files.
   const poolReady = single
     ? undefined
@@ -257,7 +258,7 @@ async function start(options: ProverStart, report: (progress: AleoProverProgress
     await fetchSetup(files, options.setupUrl, report)(created, exponent);
   };
   prover = created;
-  return { threads: options.threads, gpu: useGpu };
+  return { threads: options.threads, gpu: useGpu, lowMemory };
 }
 
 /** Spawns the GPU worker early so it compiles its shader while WASM and setup load. */
