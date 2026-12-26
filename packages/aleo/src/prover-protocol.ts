@@ -81,6 +81,8 @@ export interface AleoProverSetup {
   readonly threads: number;
   /** Whether the GPU takes a share of the work. */
   readonly gpu: boolean;
+  /** Browser worker selected the smaller working set. Absent on older and native provers. */
+  readonly lowMemory?: boolean;
 }
 
 /** Whether the GPU takes a share of the work: `auto` if that is faster here, `always` for tests. */

@@ -58,6 +58,8 @@ export interface AleoWarmUpOptions extends AleoProverCallOptions {
    * files: 16 takes 3 MB, 17 takes 16 MB and 19, the default and the most there is, takes 91 MB.
    */
   setupExponent?: number;
+  /** After a batch, allow an idle low-memory browser worker to release its heap before a larger proof. */
+  reclaimMemory?: boolean;
 }
 
 export interface AleoLocalProverOptions {
@@ -152,6 +154,7 @@ interface Job {
 
 interface Session {
   worker: Worker;
+  lowMemory?: boolean;
   /** Calls run one at a time, and wait here, so that one that is cancelled never starts. */
   queue: Job[];
   running?: { id: number; job: Job };
@@ -320,6 +323,7 @@ export function createAleoLocalProver(options: AleoLocalProverOptions): AleoLoca
         if (data.fatal) return end(created, failure);
         job.reject(failure);
       } else {
+        if (job.message.call === "start") created.lowMemory = (data.result as AleoProverSetup | null)?.lowMemory;
         job.done?.(created);
         job.resolve(data.result as never);
       }
@@ -393,6 +397,14 @@ export function createAleoLocalProver(options: AleoLocalProverOptions): AleoLoca
   return {
     async warmUp(call = {}) {
       const wanted = Math.min(call.setupExponent ?? MAX_EXPONENT, MAX_EXPONENT);
+      // WASM memory never shrinks. Preserve programs and verifying keys using the same replay as
+      // cancellation, but never interrupt a proof, queued load or another caller waiting for startup.
+      if (
+        call.reclaimMemory && !call.signal?.aborted && session?.lowMemory &&
+        !session.running && !session.queue.length && !session.waiting.size
+      ) {
+        replace(session);
+      }
       const current = await start(call, wanted);
       if (current.setupExponent < wanted) {
         await post(current, { call: "setup", setupExponent: wanted }, call, (session) => {

@@ -880,6 +880,7 @@ export async function withdrawUsdcx(options: UsdcxWithdrawalOptions): Promise<Us
     if (joinTransactionIds) await checkLimits();
     const transactionId = await executeLocalProgram({
       sdk, rpc, account, programName, functionName, local, signal,
+      burn: { token, afterJoins: Boolean(joinTransactionIds?.length) },
       inputs: [chosen.recordPlaintext, `${amount}u128`, `${domain}u32`, encoded, complianceProof],
       spendsRecords: true,
       onProved: (transaction) => assertWithdrawalBurn(transaction, amount, domain, encoded),
