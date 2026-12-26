@@ -11,6 +11,9 @@ import {
   estimatedJoinStepFee,
   estimatedSelfConsolidationFee,
   executeUsdcxTransfer,
+  withdrawUsdcx,
+  getUsdcxWithdrawalLimits,
+  encodeUsdcxWithdrawalRecipient,
   planUsdcxTransfer,
   usdcxRecordKey,
   waitForUsdcxJoinOutput,
@@ -172,15 +175,32 @@ function makePinnedPrograms(): {
       sha256: sha,
       functions: {
         join: { verifyingKey: "vk_join", setupExponent: 17 },
+        burn_public: { verifyingKey: "vk_token_burn", setupExponent: 16 },
         transfer_private: { verifyingKey: "vk_private", setupExponent: 19 },
         transfer_private_to_public: { verifyingKey: "vk_unshield", setupExponent: 19 },
       },
     },
   };
+  const wrapper = "shielded_usdcx_wrapper.aleo";
+  const bridge = "usdcx_bridge_v2.aleo";
+  sources[bridge] = `import usdcx_stablecoin.aleo;\nprogram ${bridge};\n`;
+  pins[bridge] = {
+    edition: 0,
+    sha256: createHash("sha256").update(sources[bridge]).digest("hex"),
+    functions: { burn_public: { verifyingKey: "vk_public_burn", setupExponent: 17 } },
+  };
+  sources[wrapper] = `import usdcx_stablecoin.aleo;\nimport ${bridge};\nprogram ${wrapper};\n`;
+  pins[wrapper] = {
+    edition: 0,
+    sha256: createHash("sha256").update(sources[wrapper]).digest("hex"),
+    functions: { private_burn: { verifyingKey: "vk_burn", setupExponent: 19 } },
+  };
   return { pins, sources };
 }
 
 function makeLocalFixture(options?: {
+  burnMappings?: Record<string, string>;
+  wrongBurnInput?: number;
   publicCredits?: bigint;
   feePerJoin?: bigint;
   feePerTransfer?: bigint;
@@ -213,7 +233,7 @@ function makeLocalFixture(options?: {
       const commitments =
         call.function === "join"
           ? call.inputs.map((inp) => `${parseNonce(inp)}999field`)
-          : [`${parseNonce(call.inputs[2] ?? "")}999field`];
+          : [`${parseNonce(call.inputs[call.function === "private_burn" ? 0 : 2] ?? "")}999field`];
       const total =
         call.function === "join"
           ? call.inputs.reduce((sum, inp) => sum + parseAmount(inp), 0n)
@@ -252,7 +272,13 @@ function makeLocalFixture(options?: {
       const outAmount = options?.corruptOutputAmount ?? BigInt(parsed.total || "0");
       const outOwner = options?.corruptOutputOwner ?? ADDR;
       const commitment = `${nonce}777field`;
+      const burn = parsed.function === "private_burn" ? authorizedCalls.find(c => c.function === "private_burn") : undefined;
+      const execution = burn && { transitions: [{
+        program: "usdcx_bridge_v2.aleo", function: "burn_public",
+        inputs: burn.inputs.slice(1, 4).map((value, i) => ({ type: "public", value: i === options?.wrongBurnInput ? "0u8" : value })),
+      }] };
       return JSON.stringify({
+        execution,
         id,
         program: parsed.program,
         function: parsed.function,
@@ -269,6 +295,12 @@ function makeLocalFixture(options?: {
 
   const fetchFn: typeof fetch = async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const mapping = url.match(/\/mapping\/(minimum_burn_amount|maximum_burn_amount|bridge_pause|pause)\/true$/);
+    if (mapping) return Response.json(options?.burnMappings?.[mapping[1]!] ?? (mapping[1] === "pause" ? "false" : null));
+    if (url.endsWith("/program/usdcx_bridge_v2.aleo")) return Response.json(sources["usdcx_bridge_v2.aleo"]);
+    if (url.endsWith("/program/usdcx_bridge_v2.aleo/latest_edition")) return Response.json(0);
+    if (url.endsWith("/program/shielded_usdcx_wrapper.aleo")) return Response.json(sources["shielded_usdcx_wrapper.aleo"]);
+    if (url.endsWith("/program/shielded_usdcx_wrapper.aleo/latest_edition")) return Response.json(0);
     if (url.endsWith("/block/height/latest")) return Response.json(14_300_000);
     if (url.endsWith("/stateRoot/latest")) return Response.json(STATE_ROOT);
     if (url.endsWith("/program/usdcx_stablecoin.aleo")) {
@@ -361,6 +393,7 @@ function makeLocalFixture(options?: {
 
   return {
     rpc,
+    fetchFn,
     prover,
     pins,
     sponsorFeePayer,
@@ -1405,5 +1438,156 @@ describe("executeUsdcxTransfer & consolidateUsdcxRecords", () => {
     );
     assert.equal(fxPoor.broadcasted.length, 0);
     assert.equal(fxPoor.authorizedCalls.length, 0);
+  });
+});
+
+describe("private USDCx Circle withdrawals", () => {
+  const recipient = "0x00112233445566778899aabbccddeeff01020304";
+  const encoded = `[${[...Array(12).fill(0), 0, 17, 34, 51, 68, 85, 102, 119, 136, 153, 170, 187, 204, 221, 238, 255, 1, 2, 3, 4].map(n => `${n}u8`).join(", ")}]`;
+  const error = (code: string) => (err: unknown) => err instanceof AleoError && err.code === code;
+  const request = (fx: ReturnType<typeof makeLocalFixture>) => ({
+    sdk: makeMockSdk(), rpc: fx.rpc, account: TEST_ACCOUNT, amount: 7_000_000n, recipient,
+    destination: "ethereum" as const, local: { prover: fx.prover, programs: fx.pins, feePayer: fx.sponsorFeePayer },
+    records: [makeRecord(0, 4_000_000n), makeRecord(1, 6_000_000n)], autoConsolidate: true,
+  });
+
+  it("left-pads 20 unmodified bytes and rejects zero, malformed and mistyped mixed-case addresses", () => {
+    assert.equal(encodeUsdcxWithdrawalRecipient(recipient), encoded);
+    const valid = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
+    assert.equal(encodeUsdcxWithdrawalRecipient(valid), encodeUsdcxWithdrawalRecipient(valid.toLowerCase()));
+    for (const invalid of [valid.replace("5a", "5A"), `0x${"0".repeat(40)}`, recipient + "00", recipient.slice(2),
+      recipient.slice(0, -1), recipient + " ", recipient.replace("1", "g"), "[0u8]", RECIPIENT]) {
+      assert.throws(() => encodeUsdcxWithdrawalRecipient(invalid), error("invalid_evm_address"));
+    }
+  });
+
+  it("reads live limits, distinguishes the mint and burn pause bits and validates the RPC shape", async () => {
+    assert.deepEqual(await getUsdcxWithdrawalLimits(makeLocalFixture().rpc), {
+      minimum: 2_000_000n, maximum: 10_000_000_000_000n, paused: false,
+    });
+    const burnMappings = { minimum_burn_amount: "5u128", maximum_burn_amount: "10u128", bridge_pause: "[true, false]" };
+    const fx = makeLocalFixture({ burnMappings });
+    assert.deepEqual(await getUsdcxWithdrawalLimits(fx.rpc), { minimum: 5n, maximum: 10n, paused: false });
+    burnMappings.bridge_pause = "[false,true]";
+    assert.equal((await getUsdcxWithdrawalLimits(fx.rpc)).paused, true);
+    burnMappings.bridge_pause = "false";
+    await assert.rejects(getUsdcxWithdrawalLimits(fx.rpc), error("invalid_response"));
+    for (const maximum_burn_amount of ["1u64", "0u128", `${1n << 128n}u128`]) {
+      await assert.rejects(getUsdcxWithdrawalLimits(makeLocalFixture({ burnMappings: { maximum_burn_amount } }).rpc), error("invalid_response"));
+    }
+  });
+
+  it("does not interpret a missing RPC route or malformed limits as contract defaults", async () => {
+    for (const [body, status, code] of [["", 404, "rpc_unavailable"], ["", 200, "invalid_response"],
+      ["{}", 200, "invalid_response"]] as const) {
+      const rpc = new AleoRpcClient({ fetch: async (input) => String(input).includes("/minimum_burn_amount/")
+        ? new Response(body, { status }) : Response.json(String(input).includes("/pause/") ? "false" : null) });
+      await assert.rejects(getUsdcxWithdrawalLimits(rpc), error(code));
+    }
+  });
+
+  it("journals a confirmed join, spends its exact output and returns only a burn submission", async () => {
+    const fx = makeLocalFixture({ feePerTransfer: 19_818n });
+    const events: string[] = [];
+    let output: AleoUsdcxTokenRecord | undefined;
+    const result = await withdrawUsdcx({ ...request(fx),
+      onJoinStep: {
+        beforeSubmit: ({ transactionId }) => { events.push(`join:${transactionId}`); },
+        onConfirmed: ({ record }) => { output = record; events.push("confirmed"); },
+      },
+      onRecordSelected: (key) => { assert.equal(key, usdcxRecordKey(output!)); events.push("selected"); },
+      beforeSubmit: ({ transactionId }) => { events.push(`burn:${transactionId}`); },
+    });
+    assert.deepEqual(events, [`join:${txIdFor(1)}`, "confirmed", "selected", `burn:${txIdFor(2)}`]);
+    assert.equal(result.status, "burn_submitted");
+    assert.equal(result.transactionId, txIdFor(2));
+    assert.deepEqual(result.joinTransactionIds, [txIdFor(1)]);
+    const burn = fx.authorizedCalls.at(-1)!;
+    assert.equal(burn.program, "shielded_usdcx_wrapper.aleo");
+    assert.equal(burn.function, "private_burn");
+    assert.deepEqual(burn.inputs.slice(0, 4), [output!.recordPlaintext, "7000000u128", "0u32", encoded]);
+    assert.match(burn.inputs[4]!, /leaf_index/);
+    assert.equal(fx.broadcasted.length, 2);
+  });
+
+  it("routes a single covering record through the wallet to Arc without joins or delegated proving", async () => {
+    const fx = makeLocalFixture();
+    const wallet = createAleoWallet({ fetch: fx.fetchFn, loadSdk: async () => makeMockSdk(),
+      getMnemonic: async () => "abandon ".repeat(11) + "about" });
+    const result = await wallet.withdrawUsdcx({ recipient, amount: 7_000_000n, destination: "arc",
+      records: [makeRecord(0, 9_000_000n)], local: request(fx).local });
+    assert.equal(result.destination, "arc");
+    assert.equal(result.joinTransactionIds, undefined);
+    assert.equal(fx.authorizedCalls.length, 1);
+    assert.equal(fx.authorizedCalls[0]!.inputs[2], "26u32");
+  });
+
+  it("blocks bad destinations, stale programs, unsupported networks and unsafe plans before signing", async () => {
+    const fx = makeLocalFixture();
+    const opt = request(fx);
+    for (const [overrides, code] of [
+      [{ destination: "base" }, "invalid_withdrawal_destination"], [{ recipient: ADDR }, "invalid_evm_address"],
+      [{ amount: 1n }, "withdrawal_out_of_range"], [{ amount: 0n }, "invalid_amount"],
+      [{ rpc: new AleoRpcClient({ network: { name: "testnet" } }) }, "unsupported_program"],
+      [{ local: undefined }, "local_proving_unavailable"], [{ local: { ...opt.local, programs: {} } }, "unsupported_program"],
+      [{ local: { ...opt.local, feePayer: { kind: "self", maxFeeMicrocredits: 10_000n } } }, "fee_exceeds_limit"],
+      [{ autoConsolidate: false }, "record_fragmented"], [{ excludeRecordKeys: [usdcxRecordKey(opt.records[0]!)] }, "record_pending"],
+      [{ records: [makeRecord(1, 9_000_000n, OTHER_ADDR)] }, "invalid_response"],
+      [{ maySubmit: () => false }, "cancelled"],
+    ] as const) {
+      await assert.rejects(withdrawUsdcx({ ...opt, ...overrides } as typeof opt), error(code));
+    }
+    const bridge = "usdcx_bridge_v2.aleo";
+    const partial = { ...fx.pins, [bridge]: { ...fx.pins[bridge]!, functions: {} } };
+    await assert.rejects(withdrawUsdcx({ ...opt, local: { ...opt.local, programs: partial } }), error("unsupported_program"));
+    const programs = { ...fx.pins, "shielded_usdcx_wrapper.aleo": { ...fx.pins["shielded_usdcx_wrapper.aleo"]!, sha256: "00" } };
+    await assert.rejects(withdrawUsdcx({ ...opt, local: { ...opt.local, programs } }), error("unsupported_program"));
+    assert.equal(fx.authorizedCalls.length, 0);
+    assert.equal(fx.broadcasted.length, 0);
+  });
+
+  it("rejects discrepancies in each public burn argument before journaling or broadcasting", async () => {
+    for (const wrongBurnInput of [0, 1, 2]) {
+      const fx = makeLocalFixture({ wrongBurnInput });
+      let journaled = false;
+      await assert.rejects(withdrawUsdcx({ ...request(fx), records: [makeRecord(0, 9_000_000n)],
+        beforeSubmit: () => { journaled = true; } }), error("local_proving_failed"));
+      assert.equal(journaled, false);
+      assert.equal(fx.broadcasted.length, 0);
+    }
+  });
+
+  it("does not retry a declined sponsored burn as self-paid or delegated", async () => {
+    const fx = makeLocalFixture();
+    const opt = request(fx);
+    const feePayer = { kind: "sponsor" as const, async authorizeFee() { throw Error("declined"); } };
+    await assert.rejects(withdrawUsdcx({
+      ...opt, records: [makeRecord(0, 8_000_000n)], local: { ...opt.local, feePayer },
+    }), error("fee_sponsor_unavailable"));
+    assert.deepEqual(fx.authorizedCalls.map((call) => call.function), ["private_burn"]);
+    assert.equal(fx.broadcasted.length, 0);
+  });
+
+  it("keeps the burn local if submission permission is revoked after proving", async () => {
+    const fx = makeLocalFixture();
+    let allowed = true;
+    await assert.rejects(withdrawUsdcx({ ...request(fx), records: [makeRecord(0, 9_000_000n)],
+      beforeSubmit: () => { allowed = false; }, maySubmit: () => allowed }), error("cancelled"));
+    assert.equal(fx.broadcasted.length, 0);
+  });
+
+  it("budgets joins plus burn, enforces the actual fee cap and rechecks pause after confirmation", async () => {
+    const poor = makeLocalFixture({ publicCredits: 21_000n });
+    const paid = (fx: typeof poor) => ({ ...request(fx).local, feePayer: { kind: "self" as const } });
+    await assert.rejects(withdrawUsdcx({ ...request(poor), local: paid(poor) }), error("insufficient_fee_balance"));
+    assert.equal(poor.authorizedCalls.length, 0);
+    const expensive = makeLocalFixture({ feePerTransfer: 20_001n });
+    await assert.rejects(withdrawUsdcx({ ...request(expensive), local: paid(expensive), records: [makeRecord(0, 8_000_000n)] }), error("fee_exceeds_limit"));
+    assert.equal(expensive.broadcasted.length, 0);
+    const burnMappings = { pause: "false" };
+    const fx = makeLocalFixture({ burnMappings });
+    await assert.rejects(withdrawUsdcx({ ...request(fx), onJoinStep: { onConfirmed: () => { burnMappings.pause = "true"; } } }), error("withdrawal_paused"));
+    assert.equal(fx.broadcasted.length, 1);
+    assert.equal(fx.authorizedCalls.length, 1);
   });
 });

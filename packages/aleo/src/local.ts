@@ -91,7 +91,7 @@ interface PinnedPrograms {
 const recentPrograms = new WeakMap<object, Map<string, { found: PinnedPrograms; at: number }>>();
 
 /** A program with its imports, imports first, all of which match their pins, and the verifying keys of their functions. */
-async function pinnedPrograms(
+export async function pinnedPrograms(
   rpc: AleoRpcClient,
   name: string,
   pins: Readonly<Record<string, AleoProgramPin>> = USDCX_PROGRAMS,

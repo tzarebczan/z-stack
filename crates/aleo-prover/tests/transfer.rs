@@ -55,7 +55,7 @@ fn published_sizes_are_right() {
 
     let pins = program_pins();
     let functions = pins["usdcx_stablecoin.aleo"]["functions"].as_object().unwrap();
-    assert_eq!(functions.len(), 5);
+    assert_eq!(functions.len(), 6);
     for (name, function) in functions {
         let exponent = Prover::setup_exponent(function["verifyingKey"].as_str().unwrap()).unwrap();
         assert_eq!(function["setupExponent"], exponent, "{name}");
@@ -66,6 +66,12 @@ fn published_sizes_are_right() {
         let exponent = Prover::setup_exponent(function["verifyingKey"].as_str().unwrap()).unwrap();
         assert!(exponent <= MAX_EXPONENT);
         assert_eq!(function["setupExponent"], exponent, "autojoin/{name}");
+    }
+    for (id, name) in [("usdcx_bridge_v2.aleo", "burn_public"), ("shielded_usdcx_wrapper.aleo", "private_burn")] {
+        let pin = &pins[id]["functions"][name];
+        let exp = Prover::setup_exponent(pin["verifyingKey"].as_str().unwrap()).unwrap();
+        assert!(exp <= MAX_EXPONENT);
+        assert_eq!(pin["setupExponent"], exp);
     }
     // `FEE_EXPONENT` and `INCLUSION_EXPONENT` in packages/aleo/src/local.ts.
     assert_eq!(Prover::builtin_setup_exponents().unwrap(), [16, 19]);
@@ -342,26 +348,14 @@ constructor:
 #[test]
 #[ignore = "needs ALEO_PROGRAM_DIR and the universal setup; see README.md"]
 fn measure_usdcx_join() {
-    use sha2::{Digest, Sha256};
     use snarkvm_console::types::Group;
 
     let count: usize = std::env::var("ALEO_JOIN_INPUTS").unwrap_or_else(|_| "5".into()).parse().unwrap();
     assert!((2..=9).contains(&count));
-    let dir = PathBuf::from(std::env::var_os("ALEO_PROGRAM_DIR").expect("set ALEO_PROGRAM_DIR"));
-    let pins = program_pins();
-    let mut prover = Prover::new().unwrap();
-    assert!(add_setup(&prover, prover.missing_setup_files(MAX_EXPONENT).unwrap()));
     const TOKEN: &str = "usdcx_stablecoin.aleo";
     const AUTOJOIN: &str = "aj_usdcx_stablecoin_2_10.aleo";
-    for id in ["merkle_tree.aleo", "usdcx_multisig_core.aleo", "usdcx_freezelist.aleo", TOKEN, AUTOJOIN] {
-        let pin = &pins[id];
-        let source = std::fs::read_to_string(dir.join(id)).unwrap();
-        assert_eq!(hex::encode(Sha256::digest(source.as_bytes())), pin["sha256"].as_str().unwrap(), "{id}");
-        prover.add_program(&source, pin["edition"].as_u64().unwrap().try_into().unwrap()).unwrap();
-        for function in pin["functions"].as_object().unwrap().values() {
-            prover.add_verifying_key(function["verifyingKey"].as_str().unwrap()).unwrap();
-        }
-    }
+    let mut prover =
+        pinned_prover(["merkle_tree.aleo", "usdcx_multisig_core.aleo", "usdcx_freezelist.aleo", TOKEN, AUTOJOIN]);
 
     // These records and their ledger exist only in this process.
     let rng = &mut TestRng::fixed(3456);
@@ -395,4 +389,77 @@ fn measure_usdcx_join() {
         eprintln!("{function} proved and verified with fee in {:?}", start.elapsed());
         assert_eq!(*tx.fee_transition().unwrap().base_amount().unwrap(), quote.microcredits);
     }
+}
+
+fn pinned_prover<'a>(ids: impl IntoIterator<Item = &'a str>) -> Prover {
+    use sha2::{Digest, Sha256};
+    let dir = PathBuf::from(std::env::var_os("ALEO_PROGRAM_DIR").expect("set ALEO_PROGRAM_DIR"));
+    let pins = program_pins();
+    let prover = Prover::new().unwrap();
+    assert!(add_setup(&prover, prover.missing_setup_files(MAX_EXPONENT).unwrap()));
+    for id in ids {
+        let pin = &pins[id];
+        let source = std::fs::read_to_string(dir.join(id)).unwrap();
+        assert_eq!(hex::encode(Sha256::digest(source.as_bytes())), pin["sha256"].as_str().unwrap(), "{id}");
+        prover.add_program(&source, pin["edition"].as_u64().unwrap().try_into().unwrap()).unwrap();
+        for function in pin["functions"].as_object().unwrap().values() {
+            prover.add_verifying_key(function["verifyingKey"].as_str().unwrap()).unwrap();
+        }
+    }
+
+    prover
+}
+
+/// Actual mainnet code and verifying keys, made-up records and ledger. No submission or Circle settlement.
+#[test]
+#[ignore = "needs ALEO_PROGRAM_DIR and the universal setup; see README.md"]
+fn proves_private_usdcx_withdrawal() {
+    use snarkvm_console::types::Group;
+    const SHIELD: &str = "shielded_usdcx_wrapper.aleo";
+    let mut prover = pinned_prover([
+        "merkle_tree.aleo",
+        "usdcx_multisig_core.aleo",
+        "usdcx_freezelist.aleo",
+        "usdcx_stablecoin.aleo",
+        "usdcx_bridge.aleo",
+        "usdcx_bridge_v2.aleo",
+        SHIELD,
+    ]);
+    let rng = &mut TestRng::fixed(8406);
+    let height = 22_000_000;
+    let fixture: serde_json::Value = serde_json::from_str(include_str!("fixtures/transfer.json")).unwrap();
+    let auth: serde_json::Value = serde_json::from_str(fixture["authorization"].as_str().unwrap()).unwrap();
+    let proof = auth["requests"][0]["inputs"][3].as_str().unwrap().to_owned();
+    let key = PrivateKey::<N>::new(rng).unwrap();
+    let owner = Address::try_from(&key).unwrap();
+    let vk = ViewKey::try_from(&key).unwrap();
+    let nonce = Group::<N>::rand(rng);
+    let rec = format!("{{ owner: {owner}.private, amount: 10000000u128.private, _nonce: {nonce}.public }}");
+    let bytes = (0..32).map(|i| format!("{}u8", if i < 12 { 0 } else { i })).collect::<Vec<_>>();
+    let recipient = format!("[{}]", bytes.join(", "));
+    let inputs = vec![rec, "7000000u128".to_string(), "0u32".to_string(), recipient.clone(), proof];
+    let call = prover.authorize(&key.to_string(), SHIELD, "private_burn", &inputs, rng).unwrap();
+    let quote = prover.quote(&call, height).unwrap();
+    assert_eq!(quote.commitments.len(), 1);
+    assert_eq!(quote.microcredits, 19_818);
+    let trans = call.transitions();
+    let unshield = trans.values().find(|t| t.function_name().to_string() == "transfer_private_to_public").unwrap();
+    let change = unshield.records().filter_map(|(_, r)| r.decrypt(&vk).ok()).next().unwrap();
+    assert!(change.to_string().contains("amount: 3000000u128"));
+    let cm = Field::from_str(&quote.commitments[0]).unwrap();
+    let paths = sample_global_state_paths(&[cm], rng);
+    let fee = aleo_fee_signer::authorize(&key.to_string(), &quote.execution_id, quote.microcredits, rng).unwrap();
+    let tx = prover
+        .prove(call, Some(Authorization::from_str(&fee).unwrap()), &Ledger { height, state_root: None, paths }, rng)
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_str(&tx.to_string()).unwrap();
+    let transitions = json["execution"]["transitions"].as_array().unwrap();
+    let burn =
+        transitions.iter().find(|t| t["program"] == "usdcx_bridge_v2.aleo" && t["function"] == "burn_public").unwrap();
+    assert_eq!(burn["inputs"].as_array().unwrap().len(), 3);
+    for (input, expected) in burn["inputs"].as_array().unwrap().iter().zip(["7000000u128", "0u32", &recipient]) {
+        assert_eq!(input["type"], "public");
+        assert_eq!(input["value"].as_str().unwrap().split_whitespace().collect::<String>(), expected.replace(' ', ""));
+    }
+    assert_eq!(*tx.fee_transition().unwrap().base_amount().unwrap(), quote.microcredits);
 }

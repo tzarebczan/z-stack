@@ -76,3 +76,13 @@ Set `ALEO_JOIN_INPUTS` to 2 through 9. Each test times preparation separately, t
 including the fee. A join combines records only: a payment still needs confirmation and a separate transfer.
 Run each build in a fresh process and alternate their order on the same hardware. For browser comparisons,
 record the kernel, thread count, memory limit and GPU use; Node timings do not predict Chromium timings.
+
+To check the pinned Circle V2 programs, set `ALEO_PROGRAM_DIR` and fetch the sources as above, then run:
+
+```sh
+cargo test --locked --manifest-path crates/aleo-prover/Cargo.toml --profile native \
+  --features snarkvm-algorithms/low-memory --test transfer proves_private_usdcx_withdrawal -- --ignored --exact
+```
+
+The test proves a synthetic private burn including its fee and checks the public destination bytes and private change.
+It cannot test finalization or Circle settlement and does not submit a transaction.

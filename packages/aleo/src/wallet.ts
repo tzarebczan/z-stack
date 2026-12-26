@@ -13,6 +13,9 @@ import {
   consolidateUsdcxRecords,
   executeUsdcxTransfer,
   joinUsdcxRecords,
+  withdrawUsdcx,
+  type UsdcxWithdrawalOptions,
+  type UsdcxWithdrawalResult,
   type UsdcxBalance,
   type UsdcxBeforeSubmit,
   type UsdcxTransferMode,
@@ -87,6 +90,8 @@ export interface AleoWallet {
     statePathAttempts?: number;
     statePathBackoffMs?: number;
   }): Promise<UsdcxTransferResult>;
+  /** Submit a private Circle withdrawal on mainnet. The result tracks the Aleo burn, not destination settlement. */
+  withdrawUsdcx(params: Omit<UsdcxWithdrawalOptions, "sdk" | "account" | "rpc" | "scanner">): Promise<UsdcxWithdrawalResult>;
   /** Convenience helper: shields public USDCx to this wallet's own private Token record. */
   shieldOwnUsdcx(params: {
     amount: bigint;
@@ -309,6 +314,15 @@ export function createAleoWallet(options: AleoWalletOptions): AleoWallet {
           confirmTimeoutMs: params.confirmTimeoutMs,
           statePathAttempts: params.statePathAttempts,
           statePathBackoffMs: params.statePathBackoffMs,
+        }),
+      );
+    },
+
+    async withdrawUsdcx(params) {
+      return withDerivedAccount((account, sdk) =>
+        withdrawUsdcx({
+          ...params, sdk, rpc, account,
+          scanner: params.records ? undefined : scannerFor(account, sdk, params.onScannerRegistered),
         }),
       );
     },

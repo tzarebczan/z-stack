@@ -16,8 +16,12 @@ import { fileURLToPath } from "node:url";
 const API = process.env.ALEO_API || "https://api.provable.com/v2/mainnet";
 const USDCX = "usdcx_stablecoin.aleo";
 const AUTOJOIN = "aj_usdcx_stablecoin_2_10.aleo";
+const SHIELDED = "shielded_usdcx_wrapper.aleo";
+const BRIDGE = "usdcx_bridge_v2.aleo";
 const PINNED_FUNCTIONS = {
-  [USDCX]: ["transfer_public", "transfer_public_to_private", "transfer_private", "transfer_private_to_public", "join"],
+  [SHIELDED]: ["private_burn"],
+  [BRIDGE]: ["burn_public"],
+  [USDCX]: ["transfer_public", "transfer_public_to_private", "transfer_private", "transfer_private_to_public", "join", "burn_public"],
   // Browser default stops at 5 (exponent 18). Native supports up to 9 (19); 10 needs 20.
   [AUTOJOIN]: ["join_3", "join_4", "join_5", "join_6", "join_7", "join_8", "join_9"],
 };
@@ -84,6 +88,14 @@ async function add(id) {
       for (const [, target] of source.matchAll(/^\s*call\s+([^\s]+)/gm)) {
         assert.equal(target, `${USDCX}/join`, `${id} calls unexpected target ${target}`);
       }
+    } else {
+      const fn = id === SHIELDED ? "private_burn" : "burn_public";
+      const body = source.split(`function ${fn}:`)[1]?.split(`finalize ${fn}:`)[0];
+      assert.ok(body, `${id}/${fn} missing`);
+      const calls = [...body.matchAll(/^\s*call\s+([^\s]+)/gm)].map(([, target]) => target);
+      assert.deepEqual(calls, id === SHIELDED
+        ? [`${USDCX}/transfer_private_to_public`, `${BRIDGE}/burn_public`]
+        : [`${USDCX}/burn_public`]);
     }
     const latest = amendments > 0 ? `${id}/${edition}/${amendments - 1}` : id;
     const deployment = await get(`/transaction/${await get(`/find/transactionID/deployment/${latest}`)}`);
@@ -100,6 +112,7 @@ async function add(id) {
 }
 await add(USDCX);
 await add(AUTOJOIN);
+await add(SHIELDED);
 
 const sorted = Object.fromEntries(Object.entries(pins).sort(([a], [b]) => (a < b ? -1 : 1)));
 const text = `/** Written by \`node scripts/update-usdcx-pins.mjs\`. */
