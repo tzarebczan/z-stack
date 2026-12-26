@@ -648,6 +648,43 @@ describe("the prover's worker", () => {
     }
   });
 
+  it("passes only the built-in worker's compiled code to its replacement, never the public warmUp result", async () => {
+    const module = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+    const compiled = { module, url: "https://example.test/prover.wasm", sha256: "a".repeat(64) };
+    const result = { threads: 2, gpu: false, lowMemory: true };
+    const answer = () => ({ result, compiled });
+    class Builtin extends FakeWorker {
+      constructor() {
+        super(answer);
+      }
+    }
+    const original = Object.getOwnPropertyDescriptor(globalThis, "Worker");
+    Object.defineProperty(globalThis, "Worker", { configurable: true, value: Builtin });
+    try {
+      for (const builtin of [true, false]) {
+        FakeWorker.all = [];
+        const local = builtin
+          ? createAleoLocalProver({ assetsUrl: "/aleo-prover", setupUrl: "/setup", threads: 2 })
+          : create(answer);
+        const startup = (i: number) => FakeWorker.all[i]!.calls[0] as unknown as { options: { compiled?: unknown } };
+        try {
+          assert.deepEqual(await local.warmUp(), result);
+          assert.equal(startup(0).options.compiled, undefined);
+          assert.deepEqual(await local.warmUp({ reclaimMemory: true }), result);
+          assert.equal(startup(1).options.compiled, builtin ? compiled : undefined);
+          local.dispose();
+          await local.warmUp();
+          assert.equal(startup(2).options.compiled, undefined);
+        } finally {
+          local.dispose();
+        }
+      }
+    } finally {
+      if (original) Object.defineProperty(globalThis, "Worker", original);
+      else Reflect.deleteProperty(globalThis, "Worker");
+    }
+  });
+
   it("fetches the files for larger circuits only when they are needed", async () => {
     const local = create(() => ({ result: "done" }));
     await local.warmUp({ setupExponent: 16 });

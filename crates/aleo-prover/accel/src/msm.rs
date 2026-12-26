@@ -48,7 +48,7 @@ pub(crate) fn store<K: Kernel>(x: &K::V, y: &K::V) -> [Pt; 2] {
 }
 
 /// Runtime memory-mode flag: when `true` (iOS / <=4 GB phones / <=1 GiB WASM memory), uses 1-slot base cache
-/// (64 MiB cap) and bounded batches of windows. When `false` (plenty of RAM), keeps both SRS
+/// (8 MiB cap) and bounded batches of windows. When `false` (plenty of RAM), keeps both SRS
 /// base arrays cached (2 slots) and runs outer windows in parallel for maximum throughput.
 static LOW_MEMORY: AtomicBool = AtomicBool::new(false);
 
@@ -676,6 +676,21 @@ fn window<K: Kernel>(bases: &[Pt], (index, counts): &(Vec<u32>, Vec<u32>)) -> G1
 pub fn msm<K: Kernel>(bases: &[G1Affine], scalars: &[BigInteger256]) -> Option<G1Projective> {
     assert!(scalars.len() <= bases.len() && scalars.len() < NEG as usize);
     let bases = &bases[..scalars.len()];
+    // Keep the CPU conversion (128 B/point), GPU upload (96 B/point), recoding and
+    // bucket indices bounded together. Use the same MSM on consecutive slices of
+    // the original inputs; even a one-point tail must contribute to the sum.
+    const BLOCK: usize = 1 << 16;
+    if is_low_memory() && scalars.len() > BLOCK {
+        let mut sum = G1Projective::zero();
+        for (points, terms) in bases.chunks(BLOCK).zip(scalars.chunks(BLOCK)) {
+            sum += msm_block::<K>(points, terms)?;
+        }
+        return Some(sum);
+    }
+    msm_block::<K>(bases, scalars)
+}
+
+fn msm_block<K: Kernel>(bases: &[G1Affine], scalars: &[BigInteger256]) -> Option<G1Projective> {
     let c_cpu = window_bits(scalars.len());
 
     #[cfg(target_feature = "atomics")]
@@ -693,6 +708,9 @@ pub fn msm<K: Kernel>(bases: &[G1Affine], scalars: &[BigInteger256]) -> Option<G
             .map(|w| sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx))
             .collect();
         let request = crate::gpu::request(turn, bases, &sorted);
+        // The request owns the contiguous upload. Don't keep a second copy of all GPU
+        // indices alive while allocating the CPU's points and per-window scratch.
+        drop(sorted);
         let start = js_sys::Date::now();
         let mut points: Option<(Arc<Vec<Pt>>, usize)> = None;
         let rest: Vec<G1Projective> = if n_gpu < layout.len() {
@@ -712,7 +730,13 @@ pub fn msm<K: Kernel>(bases: &[G1Affine], scalars: &[BigInteger256]) -> Option<G
                     Some(loaded) => loaded,
                     None => load_bases::<K>(bases)?,
                 };
-                sorted.par_iter().map(|w| window::<K>(&loaded[off..off + bases.len()], w)).collect()
+                // Only a failed GPU request needs these windows sorted again. Keep the
+                // original layout: the last GPU window isn't necessarily the top one.
+                let pts = &loaded[off..off + bases.len()];
+                (0..n_gpu)
+                    .into_par_iter()
+                    .map(|w| window::<K>(pts, &sort_window_at(&recoded, layout[w].0, layout[w].1, w == last_idx)))
+                    .collect()
             }
         };
         sums.extend(rest);
