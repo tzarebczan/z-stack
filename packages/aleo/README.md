@@ -123,3 +123,42 @@ await wallet.transferUsdcx({ mode: "private", recipient, amount, local, autoCons
 ## Peer Dependency
 
 Install `@provablehq/sdk` (`^0.13.0`) in the consuming app to enable Aleo account derivation, record scanning, and proving.
+
+## Withdraw private USDCx to USDC
+
+`wallet.withdrawUsdcx` submits the Aleo side of a [Circle xReserve withdrawal](https://docs.aleo.org/build/common-uses/usdcx_bridge).
+It requires local proving, the reviewed mainnet programs and an explicit destination: `"ethereum"` (Circle domain 0)
+or `"arc"` (26). These numbers are **not** EVM chain IDs. No delegated fallback, separate public transfer to the
+sender or new program deployment is needed.
+
+```ts
+import { getUsdcxWithdrawalLimits, parseUsdcx } from "@z-stack/aleo";
+
+// Show the destination, full address, amount, privacy implications and fees before approval.
+const limits = await getUsdcxWithdrawalLimits(wallet.rpc);
+const amount = parseUsdcx("7.00"); // 7_000_000 micro-USDCx
+if (limits.paused || amount < limits.minimum || amount > limits.maximum) throw Error("Withdrawal unavailable");
+const burn = await wallet.withdrawUsdcx({
+  destination: "ethereum", recipient: approvedEvmAddress, amount, local,
+  records, excludeRecordKeys, autoConsolidate: true, onJoinStep, onRecordSelected,
+  beforeSubmit: ({ transactionId }) => journalBurn(transactionId), maySubmit, signal,
+});
+// burn.status === "burn_submitted". Persist burn.transactionId and reconcile it on Aleo.
+```
+
+- **Irreversible destination.** Confirm the entire `0x` address and network with the user. The SDK rejects zero,
+  non-20-byte and incorrectly checksummed mixed-case addresses. Single-case addresses carry no checksum. It left-pads
+  the bytes with 12 zeros, preserving order, then checks the public V2 burn arguments in the proven transaction before
+  broadcasting. It cannot verify that the user controls the destination or that a recipient contract accepts USDC.
+- **Public disclosure.** `shielded_usdcx_wrapper.aleo/private_burn` spends one private record and credits the wrapper,
+  which calls `usdcx_bridge_v2.aleo/burn_public`. The amount, destination domain and EVM address are public, including
+  to a fee sponsor. The sender's change remains private. Normal compliance checks and scanner disclosures apply.
+- **Consolidation and fees.** The same opt-in planner and per-join journaling apply. Without `autoConsolidate`,
+  fragmentation fails before signing. Self-paid joins budget the burn as well (19,818 microcredits at the pinned
+  editions). The actual quote must still fit the per-transaction cap. A sponsor must explicitly support bridge burns.
+  The SDK checks minimum, maximum and pause state before spending and again after joins. Finalization can still reject
+  a burn, and earlier joins and their fees remain in effect.
+- **Settlement.** The returned ID and `wallet.getTransactionStatus` concern Aleo only. An accepted broadcast is not a
+  confirmed burn. A confirmed burn is not evidence of USDC delivery. Track destination settlement separately. On
+  `submission_unknown`, reconcile the journaled ID rather than constructing a replacement withdrawal. This path has
+  been tested with synthetic records and ledger state, not a live cross-chain withdrawal.

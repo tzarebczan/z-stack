@@ -13,14 +13,25 @@ import {
   type UsdcxJoinStrategy,
   type UsdcxTransferStepProgress,
 } from "./consolidate";
+import {
+  assertWithdrawalBurn,
+  BRIDGE,
+  encodeUsdcxWithdrawalRecipient,
+  getUsdcxWithdrawalLimits,
+  SHIELDED_USDCX_PROGRAM,
+  withdrawalDomain,
+  type UsdcxWithdrawalDestination,
+} from "./bridge";
+import { USDCX_PROGRAMS } from "./usdcx-programs";
 import { AleoError } from "./errors";
-import { assertLocalNetwork, executeLocalProgram, prepareLocalProgram, type AleoLocalProving } from "./local";
+import { assertLocalNetwork, executeLocalProgram, pinnedPrograms, prepareLocalProgram, type AleoLocalProving } from "./local";
 import type { AleoProverProgress } from "./prover-protocol";
 import { aleoExplorerTxUrl, networkEndpoint } from "./network";
 import type { AleoRpcClient } from "./rpc";
 import {
   AleoRecordScanner,
   selectUsdcxRecord,
+  parseUsdcxTokenPlaintext,
   usdcxRecordKey,
   type AleoUsdcxTokenRecord,
 } from "./scanner";
@@ -624,21 +635,7 @@ async function runConsolidationChain(options: {
   }
 }
 
-/**
- * Executes an ARC-22 USDCx transfer, proven by Provable (+ FeeMaster by default) or, with `local`, on this device.
- *
- * When `mode` is `"private"` or `"unshield"` and no single record covers `amount`, pass
- * `autoConsolidate: true` (ideally with `onJoinStep` for durable journaling) to automatically
- * consolidate the minimal subset of records first; by default (`false`) this throws
- * `AleoError("record_fragmented")`.
- *
- * Supported modes:
- * - `"private"`: `transfer_private(recipient, amount, tokenRecord, complianceProof)`
- * - `"public"`: `transfer_public(recipient, amount)`
- * - `"shield"`: `transfer_public_to_private(recipient, amount)`
- * - `"unshield"`: `transfer_private_to_public(recipient, amount, tokenRecord, complianceProof)`
- */
-export async function executeUsdcxTransfer(options: {
+interface TransferOptions {
   sdk: ProvableSdkModule;
   rpc: AleoRpcClient;
   account: AleoDerivedAccount;
@@ -689,8 +686,237 @@ export async function executeUsdcxTransfer(options: {
   statePathAttempts?: number;
   /** Initial backoff for `getStatePaths` retries in ms (default `1000`). */
   statePathBackoffMs?: number;
-}): Promise<UsdcxTransferResult> {
-  const { sdk, rpc, account, mode, amount, signal, beforeSubmit, onScannerRegistered, onProgress } =
+}
+
+// Mainnet private_burn base fee at the pinned editions. A preflight estimate, not authority to pay.
+const WITHDRAWAL_FEE = 19_818n;
+
+async function privateSpend(options: Omit<TransferOptions, "mode">, mode: "private" | "unshield" | "withdraw") {
+  const { sdk, rpc, account, amount, signal, onScannerRegistered, onProgress } = options;
+  const network = rpc.network;
+  const checkCancelled = () => {
+    if (signal?.aborted || options.maySubmit?.() === false) throw new AleoError("cancelled");
+  };
+  let joinTransactionIds: readonly string[] | undefined;
+  let transferStep: UsdcxTransferStepProgress | undefined;
+  let records = options.records;
+  if (!records) {
+    onProgress?.({ stage: "scanning" });
+    const scanner =
+      options.scanner ??
+      new AleoRecordScanner({
+        sdk,
+        network,
+        viewKey: account.viewKey,
+        onRegistered: onScannerRegistered,
+      });
+    records = await scanner.findUnspentUsdcxRecords(network.usdcxProgram, {
+      waitForSync: true,
+      signal,
+    });
+  }
+
+  if (mode === "withdraw") {
+    // Snapshot inputs before the first join; never turn stale or foreign scanner data into a partial withdrawal.
+    records = records.filter((r) => !r.spent).map((r) => {
+      const record = { ...r };
+      const parsed = parseUsdcxTokenPlaintext(record.recordPlaintext);
+      if (record.programName !== network.usdcxProgram || (record.recordName && record.recordName !== "Token") ||
+          parsed?.owner !== account.address || parsed.amount !== record.amount ||
+          (record.owner && record.owner !== account.address)) throw new AleoError("invalid_response");
+      return record;
+    });
+  }
+  let chosen: AleoUsdcxTokenRecord;
+  if (options.autoConsolidate !== true) {
+    const uniqueRecords = dedupeUsdcxRecords(records);
+    const excluded = new Set(options.excludeRecordKeys ?? []);
+    const usable = excluded.size
+      ? uniqueRecords.filter((record) => !excluded.has(usdcxRecordKey(record)))
+      : uniqueRecords;
+    try {
+      chosen = selectUsdcxRecord(usable, amount);
+    } catch (error) {
+      // Distinguish "you cannot afford this" from "the record that would cover it is
+      // still in flight", so the UI can ask the user to wait instead of to consolidate.
+      if (usable.length !== uniqueRecords.length) {
+        try {
+          selectUsdcxRecord(uniqueRecords, amount);
+        } catch {
+          throw error;
+        }
+        throw new AleoError("record_pending", error);
+      }
+      throw error;
+    }
+  } else {
+    const plan = planUsdcxTransfer(records, amount, {
+      local: options.local?.prover.native ? "native" : Boolean(options.local),
+      maxBatchSize: options.maxBatchSize,
+      joinStrategy: options.joinStrategy,
+      localPrograms: options.local?.programs,
+      maxJoinRecords: options.maxJoinRecords,
+      excludeRecordKeys: options.excludeRecordKeys,
+      usdcxProgram: network.usdcxProgram,
+      autojoinProgram: network.usdcxAutojoinProgram,
+    });
+    if (plan.joinCount === 0) {
+      chosen = plan.records[0]!;
+    } else {
+      // Check total self-paid ALEO balance up front before burning any fee on joins.
+      const selfPaid = options.local
+        ? options.local.feePayer.kind === "self"
+        : options.useFeeMaster === false;
+      if (selfPaid) {
+        const publicCredits = await rpc.getPublicCreditsBalance(account.address, signal);
+        checkCancelled();
+        const required = mode === "withdraw"
+          ? estimatedSelfConsolidationFee(plan.steps) + WITHDRAWAL_FEE
+          : estimatedSelfConsolidationFee(plan.steps, mode);
+        if (publicCredits < required) {
+          throw new AleoError("insufficient_fee_balance");
+        }
+      }
+      const totalSteps = plan.joinCount + 1;
+      const consolidated = await runConsolidationChain({
+        sdk,
+        rpc,
+        account,
+        records: plan.records,
+        steps: plan.steps,
+        finalFunction: mode === "withdraw" ? undefined : USDCX_FUNCTIONS[mode],
+        totalSteps,
+        useFeeMaster: options.useFeeMaster,
+        local: options.local,
+        signal,
+        maySubmit: options.maySubmit,
+        proverFetch: options.proverFetch,
+        onJoinStep: options.onJoinStep,
+        onProgress,
+        confirmPollIntervalMs: options.confirmPollIntervalMs,
+        confirmTimeoutMs: options.confirmTimeoutMs,
+        statePathAttempts: options.statePathAttempts,
+        statePathBackoffMs: options.statePathBackoffMs,
+      });
+      checkCancelled();
+      chosen = consolidated.record;
+      joinTransactionIds = consolidated.transactionIds;
+      transferStep = { kind: "transfer", index: totalSteps, total: totalSteps };
+    }
+  }
+
+  checkCancelled();
+  options.onRecordSelected?.(usdcxRecordKey(chosen));
+
+  onProgress?.(
+    transferStep
+      ? { stage: "building_proof", step: transferStep }
+      : { stage: "building_proof" },
+  );
+  const complianceProof = await resolveFreezelistProof(sdk, rpc, account.address, signal);
+  checkCancelled();
+
+  return { chosen, complianceProof, joinTransactionIds, transferStep };
+}
+
+export interface UsdcxWithdrawalOptions extends Omit<TransferOptions, "mode" | "local" | "useFeeMaster" | "proverFetch"> {
+  /** The recipient and amount are public in the nested V2 burn. */
+  destination: UsdcxWithdrawalDestination;
+  /** No delegated fallback for withdrawals. */
+  local: AleoLocalProving;
+}
+
+export interface UsdcxWithdrawalResult extends Omit<UsdcxTransferResult, "mode"> {
+  readonly destination: UsdcxWithdrawalDestination;
+  /** The Aleo burn was submitted. This is neither finalization nor receipt of USDC. */
+  readonly status: "burn_submitted";
+}
+
+/** Submit a private USDCx burn for Circle xReserve. See the bridge guide before using real funds. */
+export async function withdrawUsdcx(options: UsdcxWithdrawalOptions): Promise<UsdcxWithdrawalResult> {
+  // Keep the approved destination, amount and local route stable across async callbacks.
+  options = { ...options };
+  const { sdk, rpc, account, amount, signal, local, recipient, destination, onProgress } = options;
+  const domain = withdrawalDomain(destination);
+  const encoded = encodeUsdcxWithdrawalRecipient(recipient);
+  if (typeof amount !== "bigint" || amount <= 0n || amount >= 1n << 128n) throw new AleoError("invalid_amount");
+  if (!local?.prover || !local.feePayer) throw new AleoError("local_proving_unavailable");
+  const checkCancelled = () => {
+    if (signal?.aborted || options.maySubmit?.() === false) throw new AleoError("cancelled");
+  };
+  const checkLimits = async () => {
+    checkCancelled();
+    const limits = await getUsdcxWithdrawalLimits(rpc, signal);
+    checkCancelled();
+    if (limits.paused) throw new AleoError("withdrawal_paused");
+    if (amount < limits.minimum || amount > limits.maximum) throw new AleoError("withdrawal_out_of_range");
+  };
+  await checkLimits();
+  // Check support before spending on consolidation. executeLocalProgram rechecks pins and the actual fee.
+  const programName = SHIELDED_USDCX_PROGRAM;
+  const functionName = "private_burn";
+  const pins = local.programs ?? USDCX_PROGRAMS;
+  const token = rpc.network.usdcxProgram;
+  // A custom pin set may include an imported source without authorizing every function in it.
+  for (const [id, name] of [
+    [programName, functionName],
+    [token, "transfer_private_to_public"],
+    [BRIDGE, "burn_public"],
+    [token, "burn_public"],
+  ] as const) {
+    if (!Object.hasOwn(pins[id]?.functions ?? {}, name) || !pins[id]?.functions[name]?.verifyingKey) {
+      throw new AleoError("unsupported_program");
+    }
+  }
+  if (local.feePayer.kind === "self" && (local.feePayer.maxFeeMicrocredits ?? WITHDRAWAL_FEE) < WITHDRAWAL_FEE) {
+    throw new AleoError("fee_exceeds_limit");
+  }
+  await pinnedPrograms(rpc, programName, pins, signal);
+  checkCancelled();
+  // Keep the session across the final state refresh too, even with a short or zero idle timeout.
+  const release = local.prover.keep();
+  try {
+    const { chosen, complianceProof, joinTransactionIds, transferStep } = await privateSpend(options, "withdraw");
+    if (joinTransactionIds) await checkLimits();
+    const transactionId = await executeLocalProgram({
+      sdk, rpc, account, programName, functionName, local, signal,
+      inputs: [chosen.recordPlaintext, `${amount}u128`, `${domain}u32`, encoded, complianceProof],
+      spendsRecords: true,
+      onProved: (transaction) => assertWithdrawalBurn(transaction, amount, domain, encoded),
+      beforeSubmit: options.beforeSubmit,
+      maySubmit: options.maySubmit,
+      onProgress: onProgress ? (p) => onProgress(transferStep ? { ...p, step: transferStep } : p) : undefined,
+    });
+    return {
+      transactionId, destination, recipient, amount, status: "burn_submitted",
+      explorerUrl: aleoExplorerTxUrl(rpc.network, transactionId),
+      ...(joinTransactionIds ? { joinTransactionIds } : {}),
+    };
+  } finally {
+    try {
+      release();
+    } catch {
+      // A cleanup failure must never disguise a broadcast.
+    }
+  }
+}
+
+/**
+ * Executes an ARC-22 USDCx transfer, proven by Provable (+ FeeMaster by default) or, with `local`, on this device.
+ *
+ * When `mode` is `"private"` or `"unshield"` and no single record covers `amount`, pass
+ * `autoConsolidate: true` (ideally with `onJoinStep` for durable journaling) to automatically
+ * consolidate the minimal subset of records first; by default (`false`) this throws
+ * `AleoError("record_fragmented")`.
+ *
+ * Supported modes:
+ * - `"private"`: `transfer_private(recipient, amount, tokenRecord, complianceProof)`
+ * - `"public"`: `transfer_public(recipient, amount)`
+ * - `"shield"`: `transfer_public_to_private(recipient, amount)`
+ * - `"unshield"`: `transfer_private_to_public(recipient, amount, tokenRecord, complianceProof)`
+ */
+export async function executeUsdcxTransfer(options: TransferOptions): Promise<UsdcxTransferResult> {
+  const { sdk, rpc, account, mode, amount, signal, beforeSubmit, onProgress } =
     options;
   const recipient = assertValidAleoAddress(options.recipient);
   if (amount <= 0n) {
@@ -722,110 +948,10 @@ export async function executeUsdcxTransfer(options: {
     inputs = [recipient, amountLiteral];
   } else {
     // Private or unshield: requires an unspent Token record + Sealance freezelist proof.
-    let records = options.records;
-    if (!records) {
-      onProgress?.({ stage: "scanning" });
-      const scanner =
-        options.scanner ??
-        new AleoRecordScanner({
-          sdk,
-          network,
-          viewKey: account.viewKey,
-          onRegistered: onScannerRegistered,
-        });
-      records = await scanner.findUnspentUsdcxRecords(network.usdcxProgram, {
-        waitForSync: true,
-        signal,
-      });
-    }
-
-    let chosen: AleoUsdcxTokenRecord;
-    if (options.autoConsolidate !== true) {
-      const uniqueRecords = dedupeUsdcxRecords(records);
-      const excluded = new Set(options.excludeRecordKeys ?? []);
-      const usable = excluded.size
-        ? uniqueRecords.filter((record) => !excluded.has(usdcxRecordKey(record)))
-        : uniqueRecords;
-      try {
-        chosen = selectUsdcxRecord(usable, amount);
-      } catch (error) {
-        // Distinguish "you cannot afford this" from "the record that would cover it is
-        // still in flight", so the UI can ask the user to wait instead of to consolidate.
-        if (usable.length !== uniqueRecords.length) {
-          try {
-            selectUsdcxRecord(uniqueRecords, amount);
-          } catch {
-            throw error;
-          }
-          throw new AleoError("record_pending", error);
-        }
-        throw error;
-      }
-    } else {
-      const plan = planUsdcxTransfer(records, amount, {
-        local: options.local?.prover.native ? "native" : Boolean(options.local),
-        maxBatchSize: options.maxBatchSize,
-        joinStrategy: options.joinStrategy,
-        localPrograms: options.local?.programs,
-        maxJoinRecords: options.maxJoinRecords,
-        excludeRecordKeys: options.excludeRecordKeys,
-        usdcxProgram: network.usdcxProgram,
-        autojoinProgram: network.usdcxAutojoinProgram,
-      });
-      if (plan.joinCount === 0) {
-        chosen = plan.records[0]!;
-      } else {
-        // Check total self-paid ALEO balance up front before burning any fee on joins.
-        const selfPaid = options.local
-          ? options.local.feePayer.kind === "self"
-          : options.useFeeMaster === false;
-        if (selfPaid) {
-          const publicCredits = await rpc.getPublicCreditsBalance(account.address, signal);
-          checkCancelled();
-          if (publicCredits < estimatedSelfConsolidationFee(plan.steps, mode)) {
-            throw new AleoError("insufficient_fee_balance");
-          }
-        }
-        const totalSteps = plan.joinCount + 1;
-        const consolidated = await runConsolidationChain({
-          sdk,
-          rpc,
-          account,
-          records: plan.records,
-          steps: plan.steps,
-          finalFunction: USDCX_FUNCTIONS[mode],
-          totalSteps,
-          useFeeMaster: options.useFeeMaster,
-          local: options.local,
-          signal,
-          maySubmit: options.maySubmit,
-          proverFetch: options.proverFetch,
-          onJoinStep: options.onJoinStep,
-          onProgress,
-          confirmPollIntervalMs: options.confirmPollIntervalMs,
-          confirmTimeoutMs: options.confirmTimeoutMs,
-          statePathAttempts: options.statePathAttempts,
-          statePathBackoffMs: options.statePathBackoffMs,
-        });
-        checkCancelled();
-        chosen = consolidated.record;
-        joinTransactionIds = consolidated.transactionIds;
-        transferStep = { kind: "transfer", index: totalSteps, total: totalSteps };
-      }
-    }
-
-    checkCancelled();
-    options.onRecordSelected?.(usdcxRecordKey(chosen));
-
-    onProgress?.(
-      transferStep
-        ? { stage: "building_proof", step: transferStep }
-        : { stage: "building_proof" },
-    );
-    const complianceProof = await resolveFreezelistProof(sdk, rpc, account.address, signal);
-    checkCancelled();
-
-    inputs = [recipient, amountLiteral, chosen.recordPlaintext, complianceProof];
+    const spend = await privateSpend(options, mode);
+    joinTransactionIds = spend.joinTransactionIds;
+    transferStep = spend.transferStep;
+    inputs = [recipient, amountLiteral, spend.chosen.recordPlaintext, spend.complianceProof];
   }
 
   const transactionId = await executeProgram({

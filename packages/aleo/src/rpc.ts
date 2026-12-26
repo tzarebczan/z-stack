@@ -150,6 +150,7 @@ async function fetchJsonOrNull<T>(
   url: string,
   fetchFn: FetchLike,
   signal?: AbortSignal,
+  strict = false,
 ): Promise<T | null> {
   // Reads can be repeated, so a server that is busy or briefly away is asked again, when it says to if it does.
   let { response, text } = await get(url, fetchFn, signal);
@@ -160,10 +161,11 @@ async function fetchJsonOrNull<T>(
     if (signal?.aborted) throw new AleoError("cancelled");
     ({ response, text } = await get(url, fetchFn, signal));
   }
-  if (response.status === 404) return null;
+  if (response.status === 404 && !strict) return null;
   if (!response.ok) {
     throw new AleoError("rpc_unavailable", undefined, `HTTP ${response.status}`);
   }
+  if (strict && !text.trim()) throw new AleoError("invalid_response");
   if (!text.trim() || text.trim() === "null") return null;
   try {
     return JSON.parse(text) as T;
@@ -205,6 +207,8 @@ export class AleoRpcClient {
     mappingName: string,
     key: string,
     signal?: AbortSignal,
+    /** Require an explicit null to use a program default, never a missing RPC route or an empty response. */
+    strict = false,
   ): Promise<string | null> {
     return aleoOperation(async () => {
       const value = await fetchJsonOrNull<string>(
@@ -213,7 +217,9 @@ export class AleoRpcClient {
         ),
         this.fetchFn,
         signal,
+        strict,
       );
+      if (strict && value !== null && typeof value !== "string") throw new AleoError("invalid_response");
       return value === null ? null : String(value);
     });
   }

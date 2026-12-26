@@ -37,6 +37,7 @@
     "prepack": "node ../../scripts/check-package.mjs aleo"
   },
   "dependencies": {
+    "@noble/hashes": "2.4.0",
     "@scure/bip39": "2.4.0"
   },
   "peerDependencies": {

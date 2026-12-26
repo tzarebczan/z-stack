@@ -3,6 +3,10 @@ const messages = {
   cancelled: "The Aleo action was cancelled.",
   invalid_configuration:
     "Choose an explicit HTTPS Aleo endpoint, or HTTP on loopback for development.",
+  invalid_evm_address: "Enter a nonzero 20-byte EVM address. Check the spelling and capitalization.",
+  invalid_withdrawal_destination: "Choose Ethereum or Arc for this USDC withdrawal.",
+  withdrawal_paused: "USDCx withdrawals are paused.",
+  withdrawal_out_of_range: "The amount is outside the current USDCx withdrawal limits.",
   invalid_address: "Enter a valid Aleo address (starts with aleo1).",
   invalid_amount: "Enter a valid USDCx amount.",
   invalid_mnemonic: "Invalid recovery phrase.",

@@ -140,6 +140,7 @@ export {
   ALEO_PROXY_NOT_FORWARDED_HEADER,
   consolidateUsdcxRecords,
   executeUsdcxTransfer,
+  withdrawUsdcx,
   prepareUsdcxTransfer,
   generateFreezelistProof,
   joinUsdcxRecords,
@@ -151,7 +152,12 @@ export type {
   UsdcxTransferMode,
   UsdcxTransferProgress,
   UsdcxTransferResult,
+  UsdcxWithdrawalOptions,
+  UsdcxWithdrawalResult,
 } from "./usdcx";
 
 export { createAleoWallet, scanUsdcxBalanceWithViewKey } from "./wallet";
 export type { AleoWallet, AleoWalletOptions } from "./wallet";
+
+export { encodeUsdcxWithdrawalRecipient, getUsdcxWithdrawalLimits } from "./bridge";
+export type { UsdcxWithdrawalDestination, UsdcxWithdrawalLimits } from "./bridge";
