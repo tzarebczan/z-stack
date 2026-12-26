@@ -1,0 +1,6 @@
+{
+  "extends": "../../../packages/aleo/tsconfig.json",
+  "compilerOptions": { "allowImportingTsExtensions": true, "erasableSyntaxOnly": true, "lib": ["ES2024", "DOM", "DOM.Iterable"] },
+  "include": ["."],
+  "exclude": ["*.test.ts"]
+}

@@ -1,0 +1,40 @@
+{
+  "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+  "path": "m/44'/683'/0'/0'",
+  "account": {
+    "seed": "c253767bf33bfafba853567bf7d613abfb48bdab5b2a2b5b734b1530ff2402cd",
+    "address": "aleo1lkjecukweu9uhw9jch8ycvhzlmpnw0lv87kwe4lx8a9ev0228sfq6hf9tv",
+    "privateKeySha256": "3cef7bfed28eb2ae4d70bade63491083e5f4145fb84cca339090504d64520ea4",
+    "viewKeySha256": "db447ecc8ba1f65d1acb026fe11b802b31860fb307c87af8584eefa6d4069568"
+  },
+  "edge": [
+    {
+      "seed": "0000000000000000000000000000000000000000000000000000000000000000",
+      "address": "aleo136hx49mdevlqlnrlkhr2alxwn45qtpxv64jwrzk4rv39sclw6yxsms49ms",
+      "privateKeySha256": "e6130984d65b946543bb2ee0d611e5869504afbae070f9e1391ba305cbb0c688",
+      "viewKeySha256": "92d40d7cb0fb1d742d8e2f639a0831a43e5465dd4c577492dbd8804511821825"
+    },
+    {
+      "seed": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "address": "aleo1y8gp8ruy7ytdzt3yu74zkd9480vh77acj5eddte0p8ytfyclfu9qkewagx",
+      "privateKeySha256": "37ae67147aaf5d7c5338f0b4ac960cd908a5372ddc9dcf122576a5bffcce26d4",
+      "viewKeySha256": "deff369cf46d579b015e5c7f91d2b661beae5086ad9b13143e70ddc57597aade"
+    },
+    {
+      "seed": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "address": "aleo1nxl6ymg85vyh3z5y486rp82cgkeyvun8qwqxdncl8489s9ht55qqqc6fll",
+      "privateKeySha256": "c6afaad10cfc535be672538b1740b5151ea0e4b1c01252136bed82e271fb987a",
+      "viewKeySha256": "1b159d2096d43bc03b1b07479c0f2980916b8ef1cca675fd24d5092d0bdaa3e5"
+    }
+  ],
+  "freezeList": {
+    "tree": [
+      "0",
+      "0",
+      "3642222252059314292809609689035560016959342421640560347114299934615987159853"
+    ],
+    "root": "3642222252059314292809609689035560016959342421640560347114299934615987159853field",
+    "proof": "[{siblings: [0field, 0field, 0field, 0field, 0field, 0field, 0field, 0field, 0field, 0field, 0field, 0field, 0field, 0field, 0field, 0field], leaf_index: 1u32}, {siblings: [0field, 0field, 0field, 0field, 0field, 0field, 0field, 0field, 0field, 0field, 0field, 0field, 0field, 0field, 0field, 0field], leaf_index: 1u32}]"
+  },
+  "height": 25297816
+}

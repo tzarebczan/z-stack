@@ -1,0 +1,28 @@
+# Proves what the signer signed, with this repository's own prover. Apart, because the prover needs patched snarkVM
+# crates and the signer does not.
+[package]
+name = "aleo-signer-check"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+aleo-prover = { path = "../../aleo-prover" }
+aleo-signer = { path = ".." }
+anyhow = "1"
+serde_json = "1"
+snarkvm-console = { version = "=5.1.0", default-features = false, features = ["test-helpers"] }
+snarkvm-synthesizer-process = "=5.1.0"
+
+[profile.release]
+debug = false
+
+[workspace]
+
+[patch.crates-io]
+snarkvm-algorithms = { path = "../../../vendor/snarkvm/snarkvm-algorithms" }
+snarkvm-fields = { path = "../../../vendor/snarkvm/snarkvm-fields" }
+colored = { path = "../stubs/colored" }
+dirs = { path = "../stubs/dirs" }

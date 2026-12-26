@@ -1,0 +1,7 @@
+[package]
+name = "colored"
+version = "3.1.1"
+edition = "2024"
+description = "Stands in for the MPL-2.0 crate of this name, which snarkVM only uses to colour messages"
+license = "Apache-2.0"
+publish = false
