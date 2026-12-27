@@ -1,6 +1,6 @@
 # Contributing to z-stack
 
-Use Node.js 22.18+, pnpm 12.6.0, Rust 1.91, wasm-pack 0.15.0, and
+Use Node.js 22.18+, pnpm 12.6.0, Rust 1.98, wasm-pack 0.15.0, and
 `nightly-2026-09-22` with `rust-src` for threaded WASM. See the
 [README setup](README.md#build-from-source). All required source patches
 are checked in; no separate fork checkout is needed.
@@ -42,6 +42,10 @@ links are never substituted for the packaged SDK. Browser jobs verify the
 archive checksums before installing. The remote-backup virtual-authenticator
 scenario runs in Chromium, where Playwright exposes the required CDP interface.
 
+The SDK and browser jobs share npm's download cache, not installed dependencies.
+Only a push to `main` can save downloads after the SDK checks. Standalone offline
+installs still use explicit empty caches. The browser jobs can run on a cache miss.
+
 The SDK job compiles the production examples and their browser fixtures once.
 Browser jobs install fresh archive consumers, verify their inputs and compiled
 file checksums, and reuse those same-run builds. Missing or changed builds fail;
@@ -52,9 +56,17 @@ Production ST/MT engines can be reused when all Rust inputs, both compiler build
 and wasm-pack match exactly. CI verifies the source fingerprint, module bytes
 and generated bindings before package builds, then runs the full SDK and browser
 tests. Only `main` runs passing every required job write engine caches. A Rust or compiler
-change requires a rebuild. Native dependency caches include the hash of
+change requires a rebuild. On an exact engine cache hit the SDK restores Cargo
+sources without compiled targets. Both paths still run `cargo fetch --locked`,
+verify the engines and check licenses. Native dependency caches include the hash of
 `.github/ci/native-profile.toml`, so profile changes create a fresh cache. The
 first successful `main` run fills new cache entries for subsequent runs.
+
+All jobs in `ci.yml` run on GitHub-hosted Ubuntu 24.04. Do not attach a private
+runner to this public repository. Future routing needs a separately approved
+broker enforcing repository identity, reviewed default-branch pushes only,
+and disposable workers matching the CI toolchains. PRs, forks and releases must
+stay hosted. A runner label or workflow condition alone cannot enforce isolation.
 
 The native job summary records each Cargo command's elapsed time, CPU time
 and exit status, alongside the exact cache hit and runner CPU/memory capacity.

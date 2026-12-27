@@ -14,6 +14,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # Match the workspace MSRV and rust-toolchain.toml.
+  Z_STACK_RUST_TOOLCHAIN: "1.98"
   # Same release used for the verified local production MT build.
   Z_STACK_WASM_MT_TOOLCHAIN: nightly-2026-09-22
   Z_STACK_WASM_PACK_VERSION: "0.15.0"
@@ -69,7 +71,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.91"
+          toolchain: ${{ env.Z_STACK_RUST_TOOLCHAIN }}
           targets: wasm32-unknown-unknown
           components: rustfmt, clippy
       # PRs restore main's cache; only main saves, so PRs cannot evict it.
@@ -99,9 +101,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .cache/native-compiler
-          key: native-compiler-v1-${{ runner.os }}-${{ runner.arch }}-rust-1.91-sccache-0.18.0-${{ hashFiles('.github/ci/native-profile.toml') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.cargo/config.toml', '.github/workflows/ci.yml', 'crates/**/*.rs', 'crates/**/Cargo.toml', 'vendor/zakura/**') }}
+          key: native-compiler-v1-${{ runner.os }}-${{ runner.arch }}-rust-${{ env.Z_STACK_RUST_TOOLCHAIN }}-sccache-0.18.0-${{ hashFiles('.github/ci/native-profile.toml') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.cargo/config.toml', '.github/workflows/ci.yml', 'crates/**/*.rs', 'crates/**/Cargo.toml', 'vendor/zakura/**') }}
           restore-keys: |
-            native-compiler-v1-${{ runner.os }}-${{ runner.arch }}-rust-1.91-sccache-0.18.0-${{ hashFiles('.github/ci/native-profile.toml') }}-
+            native-compiler-v1-${{ runner.os }}-${{ runner.arch }}-rust-${{ env.Z_STACK_RUST_TOOLCHAIN }}-sccache-0.18.0-${{ hashFiles('.github/ci/native-profile.toml') }}-
       - name: Enable native compiler reuse
         env:
           EXACT_CACHE_HIT: ${{ steps.compiler-cache.outputs.cache-hit }}
@@ -179,22 +181,12 @@ jobs:
           node-version: "22.23.3"
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.91"
+          toolchain: ${{ env.Z_STACK_RUST_TOOLCHAIN }}
           targets: wasm32-unknown-unknown
       - name: Threaded WASM toolchain
         run: |
           rustup toolchain install "$Z_STACK_WASM_MT_TOOLCHAIN" --profile minimal --component rust-src
           rustup target add wasm32-unknown-unknown --toolchain "$Z_STACK_WASM_MT_TOOLCHAIN"
-      - id: rust-cache
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          key: ${{ env.Z_STACK_WASM_MT_TOOLCHAIN }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Record exact Rust cache hit
-        env:
-          EXACT_CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
-        run: |
-          printf '%s\n' "Exact Rust cache hit: ${EXACT_CACHE_HIT:-unavailable}" >> "$GITHUB_STEP_SUMMARY"
       - id: wasm-inputs
         name: Fingerprint production engine inputs and compilers
         run: node scripts/ci-wasm-cache.mjs key
@@ -213,6 +205,20 @@ jobs:
           EXACT_CACHE_HIT: ${{ steps.wasm-cache.outputs.cache-hit }}
         run: |
           printf '%s\n' "Production WASM cache hit: ${EXACT_CACHE_HIT:-false}" >> "$GITHUB_STEP_SUMMARY"
+      - id: rust-cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # An exact engine hit needs crate sources for offline checks, not
+          # compiled targets. Different path sets have separate cache versions.
+          cache-targets: ${{ steps.wasm-cache.outputs.cache-hit != 'true' }}
+          cache-bin: false
+          key: ${{ env.Z_STACK_WASM_MT_TOOLCHAIN }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Record exact Rust cache hit
+        env:
+          EXACT_CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+        run: |
+          printf '%s\n' "Exact Rust cache hit: ${EXACT_CACHE_HIT:-unavailable}" >> "$GITHUB_STEP_SUMMARY"
       # Prebuilt, checksum-verified binary instead of compiling it every run.
       - uses: taiki-e/install-action@ab6895351a88b908e96a4697860d4ffea5e57dbe # v2.87.27
         if: steps.wasm-cache.outputs.cache-hit != 'true'
@@ -250,7 +256,7 @@ jobs:
           pnpm pack:sdk
           pnpm pack:base
           pnpm pack:gift-cards
-          pnpm pack:solana
+          # pack:swaps packs and checks Solana first, then bundles that archive.
           pnpm pack:swaps
           cd artifacts
           sha256sum *.tgz > SHA256SUMS
@@ -271,6 +277,16 @@ jobs:
           pnpm docs:api
           pnpm check:patches
           pnpm check:licenses
+      # Share only npm download data, never node_modules, npm logs or app builds.
+      - id: consumer-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with: &consumer-downloads
+          path: ${{ runner.temp }}/consumer-npm/_cacache
+          key: consumer-npm-v1-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('package.json', 'pnpm-lock.yaml', 'packages/*/package.json', 'examples/*/package.json') }}
+      - name: Verify fresh installed consumers and prepare browser builds
+        env:
+          npm_config_cache: ${{ runner.temp }}/consumer-npm
+        run: |
           export Z_STACK_CONSUMER_BUILDS="$GITHUB_WORKSPACE/.cache/consumer-builds"
           Z_STACK_CONSUMER_BUILD_MODE=prepare node scripts/test-packages.mjs --archives=artifacts
           Z_STACK_CONSUMER_BUILD_MODE=prepare node scripts/test-base-package.mjs --archives=artifacts
@@ -279,6 +295,12 @@ jobs:
           Z_STACK_CONSUMER_BUILD_MODE=prepare node scripts/test-gift-cards-package.mjs --archives=artifacts
       - name: Browser diagnostic app production build
         run: pnpm web:build
+      - name: Save consumer downloads for the browser matrix and later runs
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.consumer-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/consumer-npm/_cacache
+          key: ${{ steps.consumer-cache.outputs.cache-primary-key }}
       - name: Reviewable API reference
         uses: actions/upload-artifact@v4
         with:
@@ -349,8 +371,11 @@ jobs:
         env:
           BROWSER: ${{ matrix.browser }}
         run: pnpm exec playwright install --with-deps "$BROWSER"
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with: *consumer-downloads
       - name: Installed SDK and optional Base consumers
         env:
+          npm_config_cache: ${{ runner.temp }}/consumer-npm
           BROWSER: ${{ matrix.browser }}
           Z_STACK_CONSUMER_BUILD_MODE: restore
           Z_STACK_CONSUMER_BUILDS: ${{ github.workspace }}/.cache/consumer-builds
